@@ -15,4 +15,5 @@ highlighting and copy conversions.
 - A command that never checks for interrupts cannot be stopped. Restart starts
   a new session, but cannot end the old thread.
 - `input`, `explore` and other commands that read the process's own terminal
-  do not work: jake's stdin is `/dev/null` (see ADR 0002).
+  do not work: jake's stdin is `/dev/null` (see ADR 0002). jake replaces
+  `input`, `input list` and `explore` with its own (see ADR 0007).

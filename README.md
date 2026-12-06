@@ -166,6 +166,32 @@ free while you explore; `--peek` is not supported yet. Anywhere but the end
 of a pipeline, `explore` passes its input on unchanged. See
 [ADR 0007](docs/adr/0007-explore-does-not-wait.md).
 
+### Notebooks
+
+The Transcript works as a notebook. Each finished Entry has two buttons
+beside its time: **Rerun** runs it again in its place, and **Edit** puts its
+source in the prompt, where Enter runs the edited pipeline in its place and
+then reruns every Entry after it, top to bottom, so later results follow the
+change. A line above the prompt says what Enter will do; **Cancel** lets the
+edit go. **Session > Run Every Entry Again** reruns them all from the first.
+
+Reruns run on the Session as it is now, as typing the pipeline again would:
+they change variables, `$env`, the directory and `$ans`, and run hooks, but
+add nothing to history. If one fails or is stopped, the Entries after it
+keep their old output and say `not run again`. Comparisons are not rerun.
+See [ADR 0008](docs/adr/0008-reruns-change-the-session.md).
+
+**File > Save Notebook As** (cmd-shift-s) writes the Transcript to a
+`.jakenb` file: each source, and its output as NUON values where it can and
+as text where it cannot. **File > Open Notebook** (cmd-shift-o) replaces the
+Transcript with a saved one. Nothing runs: each Entry shows its saved output,
+marked `from notebook`, until it is rerun. Opened Entries have no Stages or
+Live button until then, and colors from `ls`, as well as Charts and the
+Explorer, come back as plain Tables. **File > Export as Nushell Script**
+writes the sources alone as a `.nu` file, and **File > Export as Markdown**
+writes each source as a code block with its output under it, tables as
+Markdown tables.
+
 ### Drawn or Text
 
 Every table Block has two views:
@@ -213,6 +239,9 @@ only `GIT_PAGER` is set.
   **File > Export Result As** writes the Result with `save`, in the format
   the file's extension names.
 - **File > Save Transcript As** writes the whole transcript as text.
+- **File > Save Notebook As**, **Open Notebook** and the two **Export as**
+  items save and open the Transcript as a notebook, a script or Markdown;
+  see [Notebooks](#notebooks).
 
 ## Keys
 
@@ -230,6 +259,8 @@ editor.
 | cmd-o | Open data file |
 | cmd-e | Export result |
 | cmd-s | Save transcript |
+| cmd-shift-s | Save notebook |
+| cmd-shift-o | Open notebook |
 | cmd-shift-c | Copy result as text |
 | cmd-shift-x | Expand or collapse the last block |
 | cmd-shift-t | Show the last table Drawn or as Text |

@@ -28,6 +28,8 @@ gpui::assets::icon_assets!(
         Maximize2,
         Minimize2,
         Moon,
+        Pencil,
+        RotateCcw,
         Settings2,
         Square,
         Sun,
@@ -163,6 +165,7 @@ fn main() {
 /// Every function here only runs under that feature, for development.
 #[cfg(feature = "snapshot")]
 mod snapshot {
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use gpui::component::Root;
@@ -361,6 +364,12 @@ mod snapshot {
         // to the picture, and the clipboard is put back as it was.
         let saved_clipboard =
             std::env::var_os("JAKE_SNAPSHOT_CLIPBOARD").map(|_| cx.read_from_clipboard());
+        // With `JAKE_SNAPSHOT_OPEN=file.jakenb`, that notebook is opened
+        // before the first line runs; with `JAKE_SNAPSHOT_SAVE`, the
+        // Transcript is saved as a notebook, script or Markdown, as the
+        // path's extension says, before the picture is taken.
+        let mut open = std::env::var_os("JAKE_SNAPSHOT_OPEN").map(PathBuf::from);
+        let save = std::env::var_os("JAKE_SNAPSHOT_SAVE").map(PathBuf::from);
         cx.spawn(async move |cx| {
             let mut script = script.into_iter().peekable();
             let mut interacted = false;
@@ -369,6 +378,18 @@ mod snapshot {
                     .timer(Duration::from_millis(250))
                     .await;
                 if !workspace.read_with(cx, |workspace, _| workspace.idle()) {
+                    continue;
+                }
+                if let Some(path) = open.take() {
+                    let workspace = workspace.clone();
+                    let _ = handle.update(cx, |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_notebook_from(path, window, cx)
+                        });
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1000))
+                        .await;
                     continue;
                 }
                 let Some(source) = script.next() else {
@@ -389,6 +410,18 @@ mod snapshot {
             }
             if !interacted {
                 interact(handle, cx).await;
+            }
+            if let Some(path) = save {
+                let workspace = workspace.clone();
+                let _ = handle.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        match path.extension().and_then(|extension| extension.to_str()) {
+                            Some("nu") => workspace.export_script_to(path, window, cx),
+                            Some("md") => workspace.export_markdown_to(path, window, cx),
+                            Some(_) | None => workspace.save_notebook_to(path, window, cx),
+                        }
+                    });
+                });
             }
             cx.background_executor()
                 .timer(Duration::from_millis(900))

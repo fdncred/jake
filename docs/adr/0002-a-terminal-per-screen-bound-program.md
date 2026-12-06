@@ -30,4 +30,5 @@ refusing them and without turning the whole window into a terminal emulator.
 - jake's own stdin reads from the null device (`/dev/null`, `NUL`), so a
   launch from a shell never hangs waiting on that shell's terminal. Programs in a Terminal Block read
   their own pseudo-terminal, but Nushell commands that read the process's
-  terminal, such as `input` and `explore`, get nothing.
+  terminal, such as `input` and `explore`, get nothing. jake replaces
+  `input`, `input list` and `explore` with its own (see ADR 0007).

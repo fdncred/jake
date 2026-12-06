@@ -15,6 +15,7 @@ pub mod engine;
 pub mod format;
 pub mod live;
 pub mod model;
+pub mod notebook;
 pub mod profile;
 pub mod refine;
 pub mod settings;

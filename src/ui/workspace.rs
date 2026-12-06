@@ -50,6 +50,7 @@ use crate::stages::{self, Pipeline};
 
 mod compare;
 mod live;
+mod notebook;
 
 /// Height of the title bar that holds the toolbar.
 const TITLE_BAR_HEIGHT: f32 = 44.;
@@ -134,6 +135,8 @@ struct Entry {
     watchable: bool,
     /// Set while it runs again on its own.
     live: Option<live::Live>,
+    /// Set when its output may not be what its source gives now.
+    outdated: Option<notebook::Outdated>,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -164,6 +167,7 @@ impl Entry {
             stage_output: None,
             watchable: false,
             live: None,
+            outdated: None,
         }
     }
 }
@@ -205,6 +209,10 @@ pub struct Workspace {
     next_local_block: u64,
     /// A result picked to compare, waiting for a second.
     comparing: Option<compare::Pick>,
+    /// Entries running again, one at a time.
+    reruns: notebook::Reruns,
+    /// The Entry whose source the prompt is editing.
+    editing: Option<EntryId>,
     /// The menus, drawn in the title bar where the OS has no menu bar of
     /// its own to put them in.
     #[cfg(not(target_os = "macos"))]
@@ -240,7 +248,11 @@ impl Workspace {
                 &editor,
                 window,
                 |this, _, event: &PromptEvent, window, cx| match event {
-                    PromptEvent::Submit(source) => this.run(source.clone(), window, cx),
+                    PromptEvent::Submit(source) => {
+                        if !this.submit_edit(source.clone(), window, cx) {
+                            this.run(source.clone(), window, cx);
+                        }
+                    }
                     PromptEvent::Changed => this.schedule_analysis(cx),
                 },
             ),
@@ -272,6 +284,8 @@ impl Workspace {
             analysis: None,
             next_local_block: u64::MAX,
             comparing: None,
+            reruns: notebook::Reruns::default(),
+            editing: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
             _subscriptions: subscriptions,
@@ -371,8 +385,12 @@ impl Workspace {
                 reply,
             } => self.add_ask(entry, block, *question, reply, window, cx),
             EngineEvent::Finished(finished) => {
-                self.close_asks(finished.entry, window, cx);
+                let (entry, status) = (finished.entry, finished.status);
+                self.close_asks(entry, window, cx);
                 self.on_finished(*finished, cx);
+                // Sent from here, where the Session it finished on is known
+                // and nothing is idle in between.
+                self.after_rerun(entry, status, window, cx);
             }
             EngineEvent::Prompt(prompt) => {
                 self.prompt = *prompt;
@@ -1385,12 +1403,14 @@ impl Workspace {
         self.entries.clear();
         self.selected_table = None;
         self.comparing = None;
+        self.drop_reruns();
         self.list.reset(0);
         cx.notify();
     }
 
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.comparing = None;
+        self.drop_reruns();
         self.engine.interrupt();
         self.engine.shutdown();
         match engine::spawn(self.boot.clone()) {
@@ -1847,6 +1867,10 @@ impl Workspace {
                 )
             }
         };
+        // Output opened from a notebook, or waiting behind an Entry running
+        // again, says so in place of how long it took.
+        let chip = Self::outdated_label(entry, &look).unwrap_or(chip);
+        let notebook_buttons = self.notebook_buttons(entry, cx);
         let has_source = !entry.source_text.is_empty();
         let stages_button = (entry.pipeline.is_some()
             && matches!(entry.state, EntryState::Done { .. }))
@@ -1945,6 +1969,7 @@ impl Workspace {
                                         .children(compare_button)
                                         .children(live_button)
                                         .children(stages_button)
+                                        .children(notebook_buttons)
                                         .child(chip),
                                 ),
                         )
@@ -2186,6 +2211,7 @@ impl Workspace {
                 .flex_col()
                 .gap_1()
                 .children(self.comparing_bar(cx))
+                .children(self.editing_bar(cx))
                 .children(self.live_stages.clone())
                 .child(
                     div()
@@ -2383,6 +2409,23 @@ impl Render for Workspace {
                 cx.listener(|this, _: &actions::SaveTranscript, window, cx| {
                     this.save_transcript(window, cx)
                 }),
+            )
+            .on_action(cx.listener(|this, _: &actions::OpenNotebook, window, cx| {
+                this.open_notebook(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::SaveNotebook, window, cx| {
+                this.save_notebook(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::ExportScript, window, cx| {
+                this.export_script(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::ExportMarkdown, window, cx| {
+                    this.export_markdown(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::RerunAll, window, cx| this.rerun_all(window, cx)),
             )
             .on_action(cx.listener(|this, _: &actions::CopyAsText, window, cx| {
                 this.copy_as(Conversion::Table, window, cx)

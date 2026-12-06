@@ -52,6 +52,18 @@ rows added, removed and changed, matched by a key column when there is one,
 or lines added and removed. Nothing runs to make it, so it is not history.
 _Avoid_: Diff, delta
 
+**Rerun**:
+An Entry run again in its place, with its source as it was or edited, on the
+Session as it is now. Unlike a Live Entry's runs, it changes the Session, as
+typing the pipeline again would, but it adds no history.
+_Avoid_: Replay, re-execute
+
+**Notebook**:
+A Transcript saved to a file: each Entry's source and the output it showed.
+Opening one shows that output without running anything, until its Entries
+are rerun.
+_Avoid_: Session file, workbook, cells
+
 ## Output
 
 **Card**:

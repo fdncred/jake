@@ -21,7 +21,7 @@ use crate::ui::text::{TextKind, TextView};
 
 /// A result picked to compare, waiting for the one to compare it with.
 pub(super) struct Pick {
-    entry: EntryId,
+    pub(super) entry: EntryId,
     /// The result as it was when picked.
     side: Arc<Side>,
 }

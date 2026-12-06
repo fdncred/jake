@@ -95,10 +95,29 @@ impl Session {
     /// * `entry` - The id the UI gave it.
     /// * `source` - The pipeline text.
     pub(crate) fn run_entry(&mut self, entry: EntryId, source: &str) {
+        self.evaluate(entry, source, true);
+    }
+
+    /// Runs an Entry again in its place. Hooks, `$ans` and the Session
+    /// change as for [`Session::run_entry`]; only history is left alone.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - The Entry.
+    /// * `source` - Its pipeline, possibly edited.
+    pub(crate) fn rerun_entry(&mut self, entry: EntryId, source: &str) {
+        self.evaluate(entry, source, false);
+    }
+
+    fn evaluate(&mut self, entry: EntryId, source: &str, history: bool) {
         self.bridge.set_entry(entry);
         self.result = None;
         self.engine_state.reset_signals();
-        let saved = self.save_history(source);
+        let saved = if history {
+            self.save_history(source)
+        } else {
+            None
+        };
         if let Err(err) =
             hook::eval_pre_execution_hooks(&mut self.engine_state, &mut self.stack, source)
         {
@@ -902,6 +921,36 @@ mod tests {
             EngineEvent::Block { block: Block { body: Body::Text(lines), .. }, .. }
                 if crate::model::plain_text(lines) == "6"
         )));
+    }
+
+    #[test]
+    fn an_edited_entry_run_again_changes_what_later_entries_read() {
+        let (mut session, receiver) = session();
+        session.run_entry(EntryId(1), "let x = 2");
+        session.run_entry(EntryId(2), "$x * 10");
+        let _ = events(&receiver);
+
+        session.rerun_entry(EntryId(1), "let x = 5");
+        session.rerun_entry(EntryId(2), "$x * 10");
+
+        let events = events(&receiver);
+        let texts: Vec<(EntryId, String)> = events
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::Block {
+                    entry,
+                    block:
+                        Block {
+                            body: Body::Text(lines),
+                            ..
+                        },
+                    ..
+                } => Some((*entry, crate::model::plain_text(lines))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec![(EntryId(2), "50".to_string())]);
+        assert_eq!(finished(&events).entry, EntryId(1));
     }
 
     #[test]

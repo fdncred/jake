@@ -34,8 +34,13 @@ const ENGINE_STACK_BYTES: usize = 64 * 1024 * 1024;
 /// A request from the UI.
 #[derive(Debug)]
 pub(crate) enum Request {
-    /// Run one submitted pipeline.
-    Eval { entry: EntryId, source: String },
+    /// Run one pipeline: a submitted one, kept as history, or an Entry's
+    /// run again, which is not.
+    Eval {
+        entry: EntryId,
+        source: String,
+        history: bool,
+    },
     /// Stop the thread.
     Shutdown,
 }
@@ -347,6 +352,23 @@ impl EngineHandle {
         let _ = self.requests.send(Request::Eval {
             entry,
             source: source.into(),
+            history: true,
+        });
+    }
+
+    /// Queues an Entry's pipeline to run again in its place, on the
+    /// Session as it is now. Unlike [`EngineHandle::eval`], it adds nothing
+    /// to history.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - The Entry, whose Blocks the UI has cleared.
+    /// * `source` - Its pipeline, possibly edited.
+    pub fn rerun(&self, entry: EntryId, source: impl Into<String>) {
+        let _ = self.requests.send(Request::Eval {
+            entry,
+            source: source.into(),
+            history: false,
         });
     }
 
@@ -442,7 +464,16 @@ pub fn spawn(
             };
             while let Ok(request) = request_rx.recv() {
                 match request {
-                    Request::Eval { entry, source } => session.run_entry(entry, &source),
+                    Request::Eval {
+                        entry,
+                        source,
+                        history: true,
+                    } => session.run_entry(entry, &source),
+                    Request::Eval {
+                        entry,
+                        source,
+                        history: false,
+                    } => session.rerun_entry(entry, &source),
                     Request::Shutdown => break,
                 }
             }
