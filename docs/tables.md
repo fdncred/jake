@@ -44,8 +44,7 @@ both views honor them:
 <img src="images/nested-tables.png" width="724" alt="table --expand draws nested records as tables in their cells">
 
 Anywhere else, `table` returns text as usual, so `ls | table | save ls.txt`
-saves the text. `$ans` after `ls | table` is the list, not its text. See
-[ADR 0004](adr/0004-table-passes-screen-bound-data-on.md).
+saves the text. `$ans` after `ls | table` is the list, not its text.
 
 When `$env.config.table.abbreviated_row_count` is set, a table shows its
 first and last rows around a "... N more rows" divider, as `nu` does.

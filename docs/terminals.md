@@ -10,8 +10,7 @@ and paints its screen inside the Entry as a Terminal Block. `vim`, `htop`,
 A program counts as Screen-bound when both its stdout and its stderr would
 reach the screen. Anything else runs exactly as in `nu`, with no terminal:
 `^cmd | lines`, `let x = (^cmd)`, `^cmd o> file` and `^cmd e>| ...` all
-capture the output as usual. See
-[ADR 0002](adr/0002-a-terminal-per-screen-bound-program.md).
+capture the output as usual.
 
 ## While it runs
 

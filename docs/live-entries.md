@@ -37,5 +37,4 @@ overlap; the next waits for the last to finish.
   a terminal, have no **Live** button.
 
 Live Entries differ from [Reruns](notebooks.md), which run on the Session
-itself and change it. See
-[ADR 0006](adr/0006-live-entries-rerun-a-copy.md).
+itself and change it.

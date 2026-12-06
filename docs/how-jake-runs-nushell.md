@@ -22,8 +22,7 @@ After each Entry the Session thread sends the UI a read-only copy of the
 Session, cheap to clone because Nushell's tables are shared. The UI works from
 that copy for everything it needs without waiting on the Session thread:
 completions, highlighting, Signature Help, Command Search, the Scope Panel,
-opening nested values, and turning values into text for copying. See
-[ADR 0001](adr/0001-nushell-runs-in-process.md).
+opening nested values, and turning values into text for copying.
 
 ## Starting up
 
@@ -109,7 +108,6 @@ program's output through an `alacritty_terminal` emulator, and the UI paints
 the emulated screen as a Terminal Block at the size of the Grid. Keys go
 back to the program as an xterm would send them. When the program exits, the
 Block becomes its final screen as text. See
-[ADR 0002](adr/0002-a-terminal-per-screen-bound-program.md) and
 [Programs in a terminal](terminals.md).
 
 ## Copies of the Session
@@ -124,17 +122,14 @@ Three features run a pipeline again, and they differ in where:
 
 The copies are why a Live Entry can tick while you type, and why opening the
 Stage Strip can't delete a file. The cost is that they repeat side effects
-when you do let them run. See ADRs [0005](adr/0005-probes-run-stages-again.md),
-[0006](adr/0006-live-entries-rerun-a-copy.md) and
-[0008](adr/0008-reruns-change-the-session.md).
+when you do let them run.
 
 ## Pictures
 
 To save a Picture, jake puts a copy of the Block, without its height cap, in
 a window that is never shown, and reads that window back from the GPU with
 GPUI's `render_to_image`. So a Picture matches what the Transcript draws,
-data bars, charts and theme included. See
-[ADR 0009](adr/0009-pictures-are-read-back-from-the-gpu.md).
+data bars, charts and theme included.
 
 ## Where the code is
 

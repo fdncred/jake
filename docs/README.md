@@ -5,8 +5,7 @@ with its window. They don't teach Nushell. Where jake behaves as `nu` does,
 they say so and move on.
 
 The capitalized words, such as Entry, Block, Stage and Session, have exact
-meanings, defined in [GLOSSARY.md](../GLOSSARY.md). The reasons behind the
-bigger design decisions are in [adr](adr).
+meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
 
 ## Using jake
 

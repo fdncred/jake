@@ -15,8 +15,6 @@ its column, and cmd-c copies them in the Copy Format picked under
 - as aligned plain text;
 - as TSV, for spreadsheets.
 
-See [ADR 0003](adr/0003-copy-reads-the-text-layer.md).
-
 ## The Result
 
 Copy As and Export act on the Result: the selected cells if there are any,
@@ -55,5 +53,4 @@ device pixels on a side, so:
 
 The notification after saving says when any of that happened. Terminal
 Blocks and questions can't be saved as Pictures. On Linux nothing can, since
-GPUI can't read a window back there. See
-[ADR 0009](adr/0009-pictures-are-read-back-from-the-gpu.md).
+GPUI can't read a window back there.

@@ -40,9 +40,6 @@ nothing to the Transcript, even when you run that Stage on purpose.
 A Probe keeps at most 10,000 items of a list and 1 MiB of a byte stream.
 Stages after a list that was cut see only what was kept.
 
-See [ADR 0005](adr/0005-probes-run-stages-again.md) for why Stages work this
-way.
-
 ## While you type
 
 Above the Prompt Editor, a strip previews the same counts for the pipeline

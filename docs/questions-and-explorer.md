@@ -52,4 +52,4 @@ prompt stays free while you explore, and the Entry has a result like any
 other: Compare, copy, export and the Text view all see the level shown. For
 the same reason `explore --peek`, which returns the cell under the cursor,
 isn't supported yet. Anywhere but the end of a pipeline, `explore` passes its
-input on unchanged. See [ADR 0007](adr/0007-explore-does-not-wait.md).
+input on unchanged.

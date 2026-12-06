@@ -48,8 +48,7 @@ Copying always gives you text.
 
 The [documentation](docs/README.md) covers each of these, and
 [how jake runs Nushell](docs/how-jake-runs-nushell.md) inside itself.
-[GLOSSARY.md](GLOSSARY.md) defines the words jake uses, and
-[docs/adr](docs/adr) records why it works the way it does.
+[GLOSSARY.md](GLOSSARY.md) defines the words jake uses.
 
 ## Building
 

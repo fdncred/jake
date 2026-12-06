@@ -34,8 +34,7 @@ Session reflects the Rerun, not the Transcript's order. Rerun an Entry
 halfway up, and what it set is still in place for the next Entry you type.
 
 This is the opposite choice from [Live Entries](live-entries.md), which run
-on a copy and change nothing. See
-[ADR 0008](adr/0008-reruns-change-the-session.md).
+on a copy and change nothing.
 
 ## Saving and opening
 

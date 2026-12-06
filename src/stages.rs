@@ -4,7 +4,7 @@
 //!
 //! Running a Stage again repeats whatever it does, so only Stages made of
 //! commands that read and compute run without asking; see
-//! [`command_is_safe`] and ADR 0005.
+//! [`command_is_safe`].
 
 use std::io::Read as _;
 use std::ops::Range;
