@@ -46,6 +46,8 @@ use crate::settings::{
 };
 use crate::stages::{self, Pipeline};
 
+mod live;
+
 /// Height of the title bar that holds the toolbar.
 const TITLE_BAR_HEIGHT: f32 = 44.;
 /// Height of the status bar.
@@ -111,6 +113,11 @@ struct Entry {
     stages: Option<Entity<StageStrip>>,
     /// The Block that shows one Stage's output, above the others.
     stage_output: Option<StageOutput>,
+    /// Whether it can run again on its own: it has a result and asks for
+    /// no input.
+    watchable: bool,
+    /// Set while it runs again on its own.
+    live: Option<live::Live>,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -138,6 +145,8 @@ impl Entry {
             result: None,
             stages: None,
             stage_output: None,
+            watchable: false,
+            live: None,
         }
     }
 }
@@ -376,6 +385,18 @@ impl Workspace {
                 duration: finished.duration,
             };
             self.entries[index].result = finished.result;
+            let entry = &self.entries[index];
+            // A program that had a terminal would get none when run again.
+            // An Entry with no result, such as `cd`, is watched only when it
+            // is a pipeline, such as a filter that found nothing yet.
+            self.entries[index].watchable = (finished.result.is_some() || entry.pipeline.is_some())
+                && !entry
+                    .blocks
+                    .iter()
+                    .any(|view| matches!(view, BlockView::Terminal(_)))
+                && entry.snapshot.as_ref().is_some_and(|snapshot| {
+                    !crate::live::asks_for_input(&snapshot.engine_state, &entry.source_text)
+                });
             if let Some(result) = finished.result {
                 let entry = &self.entries[index];
                 let view =
@@ -1714,6 +1735,8 @@ impl Workspace {
                 .tooltip("Show what each Stage of the pipeline passed on")
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_stages(id, cx)))
         });
+        let live_button = self.live_button(entry.id, cx);
+        let live_bar = self.live_bar(entry.id, cx);
         let stage_output = entry.stage_output.as_ref();
         let blocks: Vec<AnyElement> = entry
             .blocks
@@ -1791,6 +1814,7 @@ impl Workspace {
                                         .items_center()
                                         .gap_2()
                                         .text_size(look.font_size * 0.8)
+                                        .children(live_button)
                                         .children(stages_button)
                                         .child(chip),
                                 ),
@@ -1817,6 +1841,7 @@ impl Workspace {
                                 )),
                         )
                     })
+                    .children(live_bar)
                     .children(entry.stages.clone())
                     .children(blocks),
             )

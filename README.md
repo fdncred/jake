@@ -99,6 +99,23 @@ shows the change. See
 While you type a pipeline, a strip above the prompt previews the same counts
 for its Stages that are safe to run.
 
+### Live Entries
+
+The **Live** button on an Entry runs its pipeline again on its own: every 1,
+2, 5, 10 or 30 seconds, or whenever a file in its directory changes. Each
+result replaces the last, and table cells that changed are marked until the
+next run. A line under the source says when it last ran and how much
+changed; **Stop** there, or in the menu, ends it and keeps the last result.
+
+A rerun repeats what the pipeline does, writes included. It runs on a copy
+of the Session as it was when the Entry was submitted, so it sees neither
+later definitions nor a later `cd`, and nothing it does reaches the
+Session, history or `$ans`. Its `print` output is dropped, and a failed run
+keeps the last result and shows the error in the line. Pipelines that call
+`input` or `explore`, and Entries that ran a program in a terminal, have no
+**Live** button. See
+[ADR 0006](docs/adr/0006-live-entries-rerun-a-copy.md).
+
 ### Drawn or Text
 
 Every table Block has two views:

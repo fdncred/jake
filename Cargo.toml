@@ -51,6 +51,9 @@ dirs = "6.0"
 log = "0.4"
 # The diagnostic trait nushell's parse and compile errors implement.
 miette = "7"
+# Watches a Live Entry's directory. Already in the tree via nushell's `watch`;
+# the FSEvents backend is named so macOS does not fall back to polling.
+notify-debouncer-full = { version = "0.7.0", default-features = false, features = ["macos_fsevent"] }
 lscolors = { version = "0.21", default-features = false, features = ["nu-ansi-term"] }
 # The style type nushell's StyleComputer and highlighter return.
 nu-ansi-term = "0.50"

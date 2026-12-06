@@ -9,8 +9,10 @@ pub mod chart;
 #[cfg(windows)]
 pub mod console;
 pub mod copy;
+pub mod diff;
 pub mod engine;
 pub mod format;
+pub mod live;
 pub mod model;
 pub mod profile;
 pub mod refine;

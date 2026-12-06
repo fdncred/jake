@@ -38,6 +38,8 @@ pub struct Palette {
     pub danger_soft: Hsla,
     /// Finished entries.
     pub success: Hsla,
+    /// A wash behind what changed when a Live Entry ran again.
+    pub changed: Hsla,
     ansi: [Hsla; 16],
 }
 
@@ -75,6 +77,7 @@ impl Palette {
             danger,
             danger_soft: wash(danger, 0.07),
             success: hex(0x2E8B3E),
+            changed: wash(hex(0xB7791F), 0.22),
             ansi: [
                 hex(0x1D2025),
                 hex(0xC8372D),
@@ -115,6 +118,7 @@ impl Palette {
             danger,
             danger_soft: wash(danger, 0.08),
             success: hex(0x7BD88F),
+            changed: wash(hex(0xE3B341), 0.24),
             ansi: [
                 hex(0x3B4048),
                 hex(0xFF6B6B),

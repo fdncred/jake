@@ -111,6 +111,15 @@ impl TextView {
     }
 
     /// Adds lines at the end, as a stream delivers them.
+    /// Shows `lines` in place of what it showed, as a Live Entry's new
+    /// result, keeping its scroll position.
+    pub fn replace(&mut self, lines: Vec<Line>, value: Option<Arc<Value>>) {
+        self.lines.clear();
+        self.columns = 0;
+        self.value = value;
+        self.append(lines);
+    }
+
     pub fn append(&mut self, lines: Vec<Line>) {
         self.columns = lines
             .iter()

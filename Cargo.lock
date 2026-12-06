@@ -4815,6 +4815,7 @@ dependencies = [
  "log",
  "lscolors",
  "miette 7.6.0",
+ "notify-debouncer-full",
  "nu-ansi-term",
  "nu-cli",
  "nu-cmd-base",

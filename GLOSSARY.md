@@ -33,6 +33,13 @@ The one Nushell environment, variables and working directory that every Entry
 in a window shares. Restart replaces it with a fresh one.
 _Avoid_: Shell, engine, kernel
 
+**Live Entry**:
+An Entry that runs its pipeline again on its own, every few seconds or when a
+file in its directory changes, on a copy of the Session as it was when the
+Entry was submitted. Each result replaces the last, with the cells that
+changed marked.
+_Avoid_: Watch, auto-refresh, polling
+
 ## Output
 
 **Card**:
