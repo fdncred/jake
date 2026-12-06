@@ -23,6 +23,7 @@ gpui::assets::icon_assets!(
         Download,
         Eraser,
         FolderOpen,
+        GitCompare,
         LoaderCircle,
         Maximize2,
         Minimize2,

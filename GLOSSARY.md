@@ -40,6 +40,12 @@ Entry was submitted. Each result replaces the last, with the cells that
 changed marked.
 _Avoid_: Watch, auto-refresh, polling
 
+**Comparison**:
+An Entry showing what differs between the results of two other Entries:
+rows added, removed and changed, matched by a key column when there is one,
+or lines added and removed. Nothing runs to make it, so it is not history.
+_Avoid_: Diff, delta
+
 ## Output
 
 **Card**:

@@ -46,6 +46,7 @@ use crate::settings::{
 };
 use crate::stages::{self, Pipeline};
 
+mod compare;
 mod live;
 
 /// Height of the title bar that holds the toolbar.
@@ -91,9 +92,21 @@ enum EntryState {
     },
 }
 
+/// What made an Entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum EntryKind {
+    /// A pipeline that was run.
+    #[default]
+    Pipeline,
+    /// Two results compared. Nothing ran, so it is no history and nothing
+    /// can run it again.
+    Comparison,
+}
+
 /// One submitted pipeline and its output.
 struct Entry {
     id: EntryId,
+    kind: EntryKind,
     source: Vec<Line>,
     source_text: SharedString,
     prompt: Prompt,
@@ -134,6 +147,7 @@ impl Entry {
     fn new(id: EntryId, source: Vec<Line>, source_text: SharedString, state: EntryState) -> Self {
         Self {
             id,
+            kind: EntryKind::Pipeline,
             source,
             source_text,
             prompt: Prompt::default(),
@@ -186,6 +200,8 @@ pub struct Workspace {
     /// The id the next Block jake makes itself gets; it counts down from
     /// the top, away from the engine's ids.
     next_local_block: u64,
+    /// A result picked to compare, waiting for a second.
+    comparing: Option<compare::Pick>,
     /// The menus, drawn in the title bar where the OS has no menu bar of
     /// its own to put them in.
     #[cfg(not(target_os = "macos"))]
@@ -252,6 +268,7 @@ impl Workspace {
             live_stages: None,
             analysis: None,
             next_local_block: u64::MAX,
+            comparing: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
             _subscriptions: subscriptions,
@@ -349,11 +366,7 @@ impl Workspace {
                 self.prompt = *prompt;
                 cx.notify();
             }
-            EngineEvent::Clear => {
-                self.entries.clear();
-                self.selected_table = None;
-                self.list.reset(0);
-            }
+            EngineEvent::Clear => self.clear_transcript(cx),
             EngineEvent::Quit(code) => {
                 cx.quit();
                 std::process::exit(code);
@@ -1256,7 +1269,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Empties the Transcript, forgetting a result picked to compare.
+    fn clear_transcript(&mut self, cx: &mut Context<Self>) {
+        self.entries.clear();
+        self.selected_table = None;
+        self.comparing = None;
+        self.list.reset(0);
+        cx.notify();
+    }
+
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.comparing = None;
         self.engine.interrupt();
         self.engine.shutdown();
         match engine::spawn(self.boot.clone()) {
@@ -1585,26 +1608,14 @@ impl Workspace {
         let mut out = String::new();
         for entry in &self.entries {
             if !entry.source_text.is_empty() {
-                out.push_str(&plain_text(&[indicator(&entry.prompt)]));
+                if entry.kind == EntryKind::Pipeline {
+                    out.push_str(&plain_text(&[indicator(&entry.prompt)]));
+                }
                 out.push_str(&entry.source_text);
                 out.push('\n');
             }
             for block in &entry.blocks {
-                let whole_table = |view: &Entity<TableView>| {
-                    let table = view.read(cx).table();
-                    match table.rows.len().checked_sub(1) {
-                        Some(bottom) => copy::aligned(
-                            table,
-                            crate::model::CellRange {
-                                top: 0,
-                                bottom,
-                                left: 0,
-                                right: table.column_count().saturating_sub(1),
-                            },
-                        ),
-                        None => String::new(),
-                    }
-                };
+                let whole_table = |view: &Entity<TableView>| copy::whole(view.read(cx).table());
                 let text = match block {
                     BlockView::Table(view) => whole_table(view),
                     BlockView::Chart(view) => whole_table(view.read(cx).table()),
@@ -1736,6 +1747,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_stages(id, cx)))
         });
         let live_button = self.live_button(entry.id, cx);
+        let compare_button = self.compare_button(entry.id, cx);
         let live_bar = self.live_bar(entry.id, cx);
         let stage_output = entry.stage_output.as_ref();
         let blocks: Vec<AnyElement> = entry
@@ -1814,6 +1826,7 @@ impl Workspace {
                                         .items_center()
                                         .gap_2()
                                         .text_size(look.font_size * 0.8)
+                                        .children(compare_button)
                                         .children(live_button)
                                         .children(stages_button)
                                         .child(chip),
@@ -1827,13 +1840,17 @@ impl Workspace {
                                 .text_size(look.font_size)
                                 .line_height(look.line_height())
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(div().flex_shrink_0().text_color(palette.accent).child(
-                                    self.render_lines(
-                                        format!("i{entry_id}"),
-                                        &[indicator(&entry.prompt)],
-                                        &look,
-                                    ),
-                                ))
+                                .when(entry.kind == EntryKind::Pipeline, |this| {
+                                    this.child(
+                                        div().flex_shrink_0().text_color(palette.accent).child(
+                                            self.render_lines(
+                                                format!("i{entry_id}"),
+                                                &[indicator(&entry.prompt)],
+                                                &look,
+                                            ),
+                                        ),
+                                    )
+                                })
                                 .child(self.render_lines(
                                     format!("s{entry_id}"),
                                     &entry.source,
@@ -1941,12 +1958,7 @@ impl Workspace {
                             .small()
                             .icon(Icon::new(gpui::assets::IconName::Eraser))
                             .tooltip("Clear the transcript")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.entries.clear();
-                                this.selected_table = None;
-                                this.list.reset(0);
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_transcript(cx))),
                     )
                     .child(div().w(px(1.)).h(px(18.)).mx_1().bg(palette.border))
                     .child(
@@ -2057,6 +2069,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap_1()
+                .children(self.comparing_bar(cx))
                 .children(self.live_stages.clone())
                 .child(
                     div()
@@ -2292,12 +2305,9 @@ impl Render for Workspace {
                     this.restart(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &actions::ClearTranscript, _, cx| {
-                this.entries.clear();
-                this.selected_table = None;
-                this.list.reset(0);
-                cx.notify();
-            }))
+            .on_action(
+                cx.listener(|this, _: &actions::ClearTranscript, _, cx| this.clear_transcript(cx)),
+            )
             .on_action(cx.listener(|this, _: &actions::ToggleTheme, window, cx| {
                 this.toggle_theme(window, cx)
             }))

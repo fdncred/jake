@@ -2,7 +2,7 @@
 //! with rectangular cell selection for copying. With `table --expand`,
 //! nested lists and records are tables drawn inside their cells.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -23,6 +23,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::Look;
 use crate::chart::Extent;
+use crate::diff::{Mark, Marks};
 use crate::model::{Align, BlockId, Cell, CellRange, Column, Row, Table, TableKind};
 use crate::profile::{self, Profile};
 use crate::refine::{self, Refinement};
@@ -107,9 +108,9 @@ pub struct TableView {
     bars: Vec<Option<Extent>>,
     /// The last profile shown, as (data column, rows it counted, profile).
     profile: Option<(usize, usize, Arc<Profile>)>,
-    /// The cells, as (row, data column), that changed when a Live Entry
-    /// last ran again.
-    changed: HashSet<(usize, usize)>,
+    /// Cells marked as changed by a Live Entry's last run, or as added or
+    /// removed in a Comparison.
+    marks: Marks,
 }
 
 impl EventEmitter<TableEvent> for TableView {}
@@ -153,33 +154,33 @@ impl TableView {
             menu_target: None,
             bars: bar_extents(&table),
             profile: None,
-            changed: HashSet::new(),
+            marks: Marks::new(),
             table,
         }
     }
 
     /// Shows `table` in place of what it showed, as a Live Entry's new
-    /// result, with `changed` cells marked. Everything measured from the
-    /// old rows is measured again; the scroll position, size and menus stay.
+    /// result, with `marks` on its cells. Everything measured from the old
+    /// rows is measured again; the scroll position, size and menus stay.
     ///
     /// # Arguments
     ///
     /// * `table` - The new rows.
     /// * `value` - The value they show.
-    /// * `changed` - The cells, as (row, data column), to mark.
-    pub fn replace(
-        &mut self,
-        table: Table,
-        value: Option<Arc<Value>>,
-        changed: HashSet<(usize, usize)>,
-    ) {
+    /// * `marks` - The cells to mark.
+    pub fn replace(&mut self, table: Table, value: Option<Arc<Value>>, marks: Marks) {
         let mut fresh = Self::new(self.id, table, value, self.abbreviated);
         fresh.title = self.title.take();
         fresh.expanded = self.expanded;
         fresh.refinable = self.refinable;
         fresh.scroll = self.scroll.clone();
-        fresh.changed = changed;
+        fresh.marks = marks;
         *self = fresh;
+    }
+
+    /// Marks cells, as a Comparison does.
+    pub fn set_marks(&mut self, marks: Marks) {
+        self.marks = marks;
     }
 
     /// A data column's profile, worked out again only when rows have
@@ -693,12 +694,18 @@ impl TableView {
                 .when(lines && rule.vertical && column > 0, |this| {
                     this.border_l(px(rule.weight)).border_color(palette.border)
                 })
-                .when(
-                    !selected
-                        && column
-                            .checked_sub(usize::from(self.table.index))
-                            .is_some_and(|data_column| self.changed.contains(&(row, data_column))),
-                    |this| this.bg(palette.changed),
+                .when_some(
+                    column
+                        .checked_sub(usize::from(self.table.index))
+                        .and_then(|data_column| self.marks.get(&(row, data_column)))
+                        .filter(|_| !selected),
+                    |this, mark| {
+                        this.bg(match mark {
+                            Mark::Changed => palette.changed,
+                            Mark::Added => palette.added,
+                            Mark::Removed => palette.removed,
+                        })
+                    },
                 )
                 .when(selected, |this| this.bg(palette.accent_soft))
                 .when(nested, |this| this.cursor_pointer())

@@ -116,6 +116,26 @@ keeps the last result and shows the error in the line. Pipelines that call
 **Live** button. See
 [ADR 0006](docs/adr/0006-live-entries-rerun-a-copy.md).
 
+### Comparing results
+
+**Compare** on one Entry, then **Compare with** on another, adds a
+Comparison Entry that shows what differs between their results. A line above
+the prompt names the result picked first; pick it again, or **Cancel**, to
+let it go. Each side is taken as it is when picked, so a Live Entry can be
+compared with how it was a moment ago.
+
+Two tables are compared row by row. Rows are matched by the leftmost column
+both have whose values are all different and none empty, such as `name` for
+`ls` or the keys of two records; without one, by position. Only rows that
+differ are shown, after a `change` column: `added`, `removed`, or a pair of
+`was` and `now` rows with the cells that changed marked. A line above says
+how rows were matched, how many changed, were added, were removed or are the
+same, and which columns only one side has.
+
+Anything else is compared line by line, a table as its aligned text: lines
+only the first has are marked `-`, lines only the second has `+`, with three
+lines of context around each change.
+
 ### Drawn or Text
 
 Every table Block has two views:

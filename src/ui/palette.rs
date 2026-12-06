@@ -40,6 +40,10 @@ pub struct Palette {
     pub success: Hsla,
     /// A wash behind what changed when a Live Entry ran again.
     pub changed: Hsla,
+    /// A wash behind what a Comparison found new.
+    pub added: Hsla,
+    /// A wash behind what a Comparison found gone.
+    pub removed: Hsla,
     ansi: [Hsla; 16],
 }
 
@@ -78,6 +82,8 @@ impl Palette {
             danger_soft: wash(danger, 0.07),
             success: hex(0x2E8B3E),
             changed: wash(hex(0xB7791F), 0.22),
+            added: wash(hex(0x2E8B3E), 0.16),
+            removed: wash(hex(0xC8372D), 0.14),
             ansi: [
                 hex(0x1D2025),
                 hex(0xC8372D),
@@ -119,6 +125,8 @@ impl Palette {
             danger_soft: wash(danger, 0.08),
             success: hex(0x7BD88F),
             changed: wash(hex(0xE3B341), 0.24),
+            added: wash(hex(0x7BD88F), 0.18),
+            removed: wash(hex(0xFF6B6B), 0.16),
             ansi: [
                 hex(0x3B4048),
                 hex(0xFF6B6B),

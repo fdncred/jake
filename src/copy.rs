@@ -296,6 +296,22 @@ pub fn aligned(table: &Table, range: CellRange) -> String {
     lines.join("\n")
 }
 
+/// A whole table as aligned plain text, as the Transcript copies it.
+pub fn whole(table: &Table) -> String {
+    match table.rows.len().checked_sub(1) {
+        Some(bottom) => aligned(
+            table,
+            CellRange {
+                top: 0,
+                bottom,
+                left: 0,
+                right: table.column_count().saturating_sub(1),
+            },
+        ),
+        None => String::new(),
+    }
+}
+
 /// Header and rows of a cell range, tab-separated.
 ///
 /// # Arguments

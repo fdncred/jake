@@ -49,6 +49,8 @@ async-channel = "2.5"
 # Where settings live. Already in the tree via nushell.
 dirs = "6.0"
 log = "0.4"
+# Line diffs for comparing two results. Already in the tree via nushell.
+similar = "2.7"
 # The diagnostic trait nushell's parse and compile errors implement.
 miette = "7"
 # Watches a Live Entry's directory. Already in the tree via nushell's `watch`;

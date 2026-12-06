@@ -4835,6 +4835,7 @@ dependencies = [
  "reedline",
  "serde",
  "serde_json",
+ "similar",
  "sysinfo 0.39.6",
  "thiserror 2.0.21",
  "unicode-width 0.2.3",
