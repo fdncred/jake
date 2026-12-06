@@ -1,0 +1,87 @@
+# Settings and keys
+
+## Settings
+
+![The window in the light theme](images/light.png)
+
+The **Settings** menu sets:
+
+- the appearance: match the system, light or dark;
+- the table style: Card, Lines of `table.mode`, or Card in monospace;
+- whether tables open Drawn or as Text;
+- whether drawn tables show Data Bars;
+- the Table Width;
+- the Copy Format for table cells;
+- whether the Prompt Editor shows Signature Help and parse errors.
+
+It also opens jake's own settings file. **Session > Edit config.nu** and
+**Edit env.nu** open your Nushell config, the same files `nu` loads.
+
+The settings file is `settings.json` in jake's configuration directory:
+
+| Platform | Path |
+| --- | --- |
+| macOS | `~/Library/Application Support/jake/settings.json` |
+| Windows | `%APPDATA%\jake\settings.json` |
+| Linux | `~/.config/jake/settings.json` |
+
+```json
+{
+  "theme": "system",
+  "table_style": "card",
+  "copy_format": "table",
+  "table_view": "drawn",
+  "table_width": 0,
+  "font_size": 14.0,
+  "mono_font": "",
+  "block_max_height": 0.65,
+  "data_bars": false,
+  "signature_help": true
+}
+```
+
+A few settings exist only in the file, or take more values there than the
+menu offers:
+
+- `mono_font`, left empty, picks the first installed of JetBrains Mono, Fira
+  Code, Cascadia, Monaspace, SF Mono, Menlo, Consolas, DejaVu Sans Mono and
+  Liberation Mono, preferring their Nerd Font builds.
+- `block_max_height` is the fraction of the Transcript a Block may take
+  before it scrolls.
+- `table_view` is `drawn` or `text`.
+- `table_width` is the columns `table` may use, or 0 for no limit. The menu
+  offers a few widths, and the file takes any.
+- `font_size` is the base text size in points. cmd-= and cmd-- change it,
+  and cmd-0 sets it back to 14.
+
+## Keys
+
+On Windows and Linux, read ctrl for cmd. Quit and close the window there with
+ctrl-shift-q and ctrl-shift-w, since ctrl-w deletes a word in the Prompt
+Editor.
+
+| Key | Action |
+| --- | --- |
+| Enter | Run the pipeline; an unfinished one (an open bracket or quote) continues on a new line |
+| Up, Down | History, from the first or last line of the editor |
+| Tab, shift-Tab | Complete; cycle through the menu |
+| ctrl-c, cmd-. | Interrupt; off macOS, ctrl-c copies instead when something is selected |
+| cmd-k, ctrl-l | Clear the Transcript |
+| cmd-o | Open data file |
+| cmd-e | Export result |
+| cmd-s | Save transcript |
+| cmd-shift-s | Save notebook |
+| cmd-shift-o | Open notebook |
+| cmd-shift-c | Copy result as text |
+| cmd-shift-x | Expand or collapse the last Block |
+| cmd-shift-t | Show the last table Drawn or as Text |
+| cmd-shift-e | Show or hide the Scope Panel |
+| cmd-shift-p | Search commands |
+| Esc | Close the completion menu, or hide Signature Help |
+| cmd-shift-d | Toggle light and dark |
+| cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
+| cmd-l (ctrl-shift-l off macOS) | Focus the Prompt Editor |
+| cmd-shift-r | Restart Nushell |
+
+While a Terminal Block has focus, keys go to its program instead. See
+[Programs in a terminal](terminals.md#while-it-runs).

@@ -1,0 +1,91 @@
+# Development
+
+## Building
+
+```sh
+cargo run --release
+cargo test --workspace
+```
+
+Linux builds need the development packages GPUI links against. On Debian and
+Ubuntu:
+
+```sh
+sudo apt install clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+    libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libx11-xcb-dev
+```
+
+A release build on Windows is a GUI program, so it opens no console window.
+The console programs it starts share one hidden console instead of each
+opening a window. A debug build keeps its console, for logs.
+
+`crates/jake-term` is the pseudo-terminal and screen emulator behind Terminal
+Blocks. It knows nothing about GPUI or Nushell, and has its own tests.
+
+## Logs
+
+jake logs warnings and errors to the terminal it was started from, except
+those of Nushell's parser. That parser logs an error for some unfinished
+input, which the Prompt Editor parses as you type, and `nu` shows none of its
+logs unless asked. `RUST_LOG` changes this as usual, and
+`RUST_LOG=nu_parser=error` brings the parser's logs back.
+
+## Tracking Nushell's main branch
+
+jake builds against Nushell's `main` branch through `[patch.crates-io]`, so
+it runs the same Nushell as a `nu` built from main and loads the same config.
+To move to the latest main, update, then pin reedline to the revision that
+Nushell commit locks, since reedline's own main may have moved past it:
+
+```nu
+cargo update
+let nushell = open Cargo.lock | from toml | get package
+    | where name == nu-cli | first | get source | split row '#' | last
+let reedline = http get $"https://raw.githubusercontent.com/nushell/nushell/($nushell)/Cargo.lock"
+    | from toml | get package | where name == reedline | first | get source
+    | split row '#' | last
+cargo update -p reedline --precise $reedline
+```
+
+When Nushell main changes its version, change the `nu-*` versions in
+`Cargo.toml` to match. A `config.nu` written for a much newer or older `nu`
+can report errors at startup.
+
+## Snapshot mode
+
+Building with `--features snapshot` adds a mode that runs pipelines, saves
+the window as a PNG and quits, without taking focus. It's how the images in
+these docs were made. Snapshot runs neither read nor write your Nushell
+history.
+
+```sh
+cargo build --features snapshot
+JAKE_SNAPSHOT=out.png JAKE_SNAPSHOT_RUN=$'ls\nversion' ./target/debug/jake
+```
+
+Each line of `JAKE_SNAPSHOT_RUN` runs as an Entry, one after the other. The
+other variables, in the order the snapshot uses them:
+
+| Variable | What it does |
+| --- | --- |
+| `JAKE_SNAPSHOT_OPEN=file.jakenb` | Opens a notebook before the first line runs |
+| `JAKE_SNAPSHOT_AFTER=ms` | Takes the picture that long after the last line starts, while it still runs |
+| `JAKE_SNAPSHOT_PROMPT=text` | Puts text in the Prompt Editor |
+| `JAKE_SNAPSHOT_SCROLL=x,y,dx,dy` | Scrolls the wheel at a point |
+| `JAKE_SNAPSHOT_DRAG=x1,y1,x2,y2` | Drags the mouse |
+| `JAKE_SNAPSHOT_CLICKS='x,y;x,y'` | Clicks; `x,y,right` uses the right button and `x,y,hover` only moves there |
+| `JAKE_SNAPSHOT_KEYS='h i enter'` | Types keys |
+| `JAKE_SNAPSHOT_SAVE=path` | Saves a notebook, script, Markdown or Picture, as the extension says |
+| `JAKE_SNAPSHOT_CLIPBOARD=1` | Saves what was copied next to the PNG, then restores your clipboard |
+
+Points are in the window's logical pixels; the PNG is at the display's
+scale, so twice as large on a Retina screen. An unfocused window doesn't
+redraw on its own, so the snapshot draws twice just before the capture.
+Something that draws later, such as a long Markdown document still parsing,
+needs a `hover` click first to force an earlier frame.
+
+The title bar and status bar show the working directory, and the
+Scope Panel lists the environment, `JAKE_SNAPSHOT_*` included. For images
+meant to be shared, run from a neutral directory with a clean environment,
+such as `env -i HOME=... PATH=...`, and `hide-env` the snapshot variables in
+a first line followed by `clear`.

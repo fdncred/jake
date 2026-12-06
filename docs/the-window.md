@@ -1,0 +1,99 @@
+# The window
+
+![jake's window with a table and a chart in the Transcript](images/window.png)
+
+From top to bottom, the window holds the toolbar, the Transcript, the Prompt
+Editor and the status bar. The Scope Panel can open on the right.
+
+## Toolbar
+
+The toolbar sits at the right end of the title bar. Its buttons, left to
+right, open a data file, export the Result, copy the Result as a format you
+pick, stop the running pipeline, clear the Transcript, show or hide the
+[Scope Panel](scope-panel.md), switch between light and dark, and set the
+table style, view, width and copy format.
+
+## The Transcript
+
+Each pipeline you run adds an Entry to the bottom of the Transcript. An Entry
+shows the prompt it ran under, its source with Nushell's highlighting, and
+the Blocks of its output.
+
+A rail down the left edge of the Entry turns green while it runs and red if
+it fails. The chip at the top right counts the running time, then shows how
+long the pipeline took and its exit code when that isn't 0. Next to it are
+the Entry's buttons:
+
+| Button | What it does | Page |
+| --- | --- | --- |
+| Compare | Picks this result to compare with another | [Comparisons](comparisons.md) |
+| Live | Reruns the pipeline every few seconds or when files change | [Live Entries](live-entries.md) |
+| Stages | Shows what each command of the pipeline passed on | [Stages](stages.md) |
+| Edit (pencil) | Puts the source in the prompt to change and run again in place | [Notebooks](notebooks.md) |
+| Rerun (arrow) | Runs the Entry again in its place | [Notebooks](notebooks.md) |
+
+An Entry only gets the buttons that make sense for it. Stages needs more
+than one command, and a pipeline that calls `input` or `explore`, or ran a
+program in a terminal, has no Live button.
+
+## Blocks
+
+A Block is one piece of an Entry's output. What the pipeline returns decides
+which kind it gets:
+
+| What the pipeline returns | How it is drawn |
+| --- | --- |
+| A list of records, or a record | A [table](tables.md) in the chosen style, with `color_config` colors |
+| A string, number, date and so on | Text, styled as `table` would style it |
+| Text whose content type is `text/markdown` | [Formatted Markdown](markdown.md) |
+| A streaming list or byte stream | Rows and lines appear as they arrive; binary as a hex dump |
+| An error | Nushell's own report, on a red wash |
+| An external program writing to the screen | A live [Terminal Block](terminals.md), frozen to text when it exits |
+| `input` or `input list` | An [Ask Block](questions-and-explorer.md) that waits for your answer |
+| Nothing to draw, such as an empty list | A one-line Note |
+
+`print` adds a Block for each value it prints. Printed text joins the text
+Block before it, the way lines printed one after another read in a terminal.
+`clear` empties the Transcript, as the toolbar's Clear button and cmd-k do.
+
+![An error report in the Transcript](images/error.png)
+
+Under each Block a footer counts its rows, columns or lines and holds its
+buttons. **Text** and **Drawn** switch a table's view, **Chart** draws it as
+a chart, and **Source** and **Preview** switch a Markdown Block.
+
+A Block taller than about two thirds of the Transcript scrolls inside that
+height. **Expand**, in its footer, grows it to the full height of the
+Transcript, and **Collapse** shrinks it back. cmd-shift-x does the same for
+the last Block. The `block_max_height` setting changes the fraction.
+
+## The Prompt Editor
+
+The Prompt Editor draws your `$env.config.prompt`: the left and right
+prompts and the indicator, as `nu` draws them. A background job's
+`commandline set-prompt` repaints it, as in `nu`.
+
+Below the prompt is a multi-line editor with Nushell's highlighting. Enter
+runs the pipeline. When the pipeline is unfinished, with a bracket or quote
+still open, Enter adds a new line instead. Up and Down walk history from the
+first or last line of the editor, Tab completes, and shift-Tab cycles back
+through the completion menu. History is the same file `nu` reads and writes.
+
+Above the editor, a strip can preview what each Stage of the pipeline being
+typed passes on. See [Stages](stages.md#while-you-type). Signature Help floats
+over the editor while the caret is in a command's arguments. See
+[Help while typing](help-while-typing.md).
+
+## The status bar
+
+From left to right the status bar shows whether jake is ready or running,
+the working directory, the size of the cell selection, the last exit code and
+duration, the table style and copy format, and the Nushell version.
+
+## Restarting
+
+**Session > Restart Nushell** (cmd-shift-r) replaces the Session with a fresh
+one, loading your config again. The Transcript stays, and an Entry that was
+still running is marked interrupted. A command that never
+checks for interrupts can't be stopped. Restart leaves it running in the
+background, since jake can't end the thread it runs on.
