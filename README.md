@@ -56,8 +56,22 @@ on the end, goes into the prompt editor, where you can read it, change it and
 press Enter: `ls | where size > 1kb` becomes
 `ls | where size > 1kb | where type == file`. Picking another item while the
 editor still holds that pipeline adds to it. A trailing `table` is dropped
-first, and values are written as NUON literals. The output of a Stage shown
+first, as is a trailing `chart`, and values are written as NUON literals. The output of a Stage shown
 from the Stage Strip refines the same way, from that Stage.
+
+### Charts
+
+End a pipeline with `chart` to draw its rows as a chart instead of a table:
+`ls | chart`, `ls | chart bar --x name --y size`, `history | chart line`.
+The kinds are `bar`, `line`, `histogram` and `scatter`. Left out, the kind
+and columns come from the data: a column of dates makes a line, a column of
+names makes bars and two columns of numbers make a scatter. The menus along
+the chart's top change the kind and columns, and its **Table** button shows
+the rows as a table again. Every table has a **Chart** button too. A chart of
+a stream grows as rows arrive. A bar chart draws its first 200 rows; a
+histogram counts every row. Sizes, durations and dates on the axes read as
+they do in the table. Anywhere but the end of a pipeline, `chart` passes its
+input on unchanged.
 
 ### Stages
 

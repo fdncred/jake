@@ -18,6 +18,7 @@ use jake::ui::{Look, Workspace, actions};
 gpui::assets::icon_assets!(
     ExtraIcons,
     [
+        ChartColumn,
         Copy,
         Download,
         Eraser,

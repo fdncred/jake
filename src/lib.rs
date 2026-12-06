@@ -5,6 +5,7 @@
 //! graphically, with plain text under every block for copying.
 
 pub mod ansi;
+pub mod chart;
 #[cfg(windows)]
 pub mod console;
 pub mod copy;

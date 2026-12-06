@@ -237,8 +237,8 @@ pub fn for_field(field: &str) -> Vec<Refinement> {
 }
 
 /// The pipeline a refinement is added to: the source, without a trailing
-/// `table` (which would turn the data into text) or anything after the last
-/// Stage, such as a comment.
+/// `table` or `chart` (which only say how to show the data) or anything
+/// after the last Stage, such as a comment.
 ///
 /// # Arguments
 ///
@@ -250,13 +250,15 @@ pub fn base<'a>(source: &'a str, pipeline: Option<&Pipeline>, through: Option<us
         return source.trim_end();
     };
     let last = through.unwrap_or(pipeline.stages.len().saturating_sub(1));
-    let ends_in_table = through.is_none()
+    let ends_in_display = through.is_none()
         && last > 0
-        && pipeline
-            .stages
-            .get(last)
-            .is_some_and(|stage| stage.label.split_whitespace().next() == Some("table"));
-    let last = if ends_in_table { last - 1 } else { last };
+        && pipeline.stages.get(last).is_some_and(|stage| {
+            matches!(
+                stage.label.split_whitespace().next(),
+                Some("table" | "chart")
+            )
+        });
+    let last = if ends_in_display { last - 1 } else { last };
     pipeline
         .stages
         .get(last)
@@ -419,14 +421,18 @@ mod tests {
     }
 
     #[test]
-    fn the_base_drops_a_trailing_table_and_comments() {
+    fn the_base_drops_a_trailing_table_or_chart_and_comments() {
         let engine_state = &test_snapshot().engine_state;
         let source = "let x = 1\nls | where size > 1kb | table -e  # look";
+        let charted = "ls | chart bar";
         let pipeline = crate::stages::split(engine_state, source);
+        let chart_pipeline = crate::stages::split(engine_state, charted);
 
         let whole = base(source, pipeline.as_ref(), None);
         let first = base(source, pipeline.as_ref(), Some(0));
+        let uncharted = base(charted, chart_pipeline.as_ref(), None);
 
+        assert_eq!(uncharted, "ls");
         assert_eq!(whole, "let x = 1\nls | where size > 1kb");
         assert_eq!(first, "let x = 1\nls");
         assert_eq!(base("ls  \n", None, None), "ls");

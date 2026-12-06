@@ -14,7 +14,9 @@ use nu_protocol::engine::{EngineState, Stack};
 use nu_protocol::{Config, PipelineMetadata, Record, TableIndexMode, Value};
 
 use crate::ansi;
-use crate::model::{Align, Body, Cell, Column, Row, Table, TableKind, TableRequest, TextStyle};
+use crate::model::{
+    Align, Body, Cell, Column, Row, Table, TableKind, TableRequest, TextStyle, ValueKind, numeric,
+};
 
 /// Bytes of a binary value shown as a hex dump before it is cut short.
 const BINARY_PREVIEW_BYTES: usize = 4096;
@@ -240,9 +242,8 @@ impl<'a> Formatter<'a> {
                     Cell {
                         text: key.clone().into(),
                         style: header_style,
-                        align: None,
-                        nested: None,
-                        expanded: None,
+                        kind: ValueKind::String,
+                        ..Cell::default()
                     },
                     self.cell(value, Some(key), depth),
                 ],
@@ -303,6 +304,8 @@ impl<'a> Formatter<'a> {
             align: None,
             nested: nested.then(|| Arc::new(value.clone())),
             expanded,
+            kind: ValueKind::of(value),
+            number: numeric(value),
         }
     }
 
@@ -380,8 +383,7 @@ impl<'a> Formatter<'a> {
             text: self.config.table.missing_value_symbol.clone().into(),
             style: self.named_style("empty"),
             align: Some(Align::Center),
-            nested: None,
-            expanded: None,
+            ..Cell::default()
         }
     }
 

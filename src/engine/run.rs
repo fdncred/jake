@@ -480,6 +480,9 @@ impl Session {
     fn store_ans(&mut self, value: Value, mut metadata: Option<PipelineMetadata>) {
         if let Some(metadata) = metadata.as_mut() {
             metadata.custom.remove(TableRequest::METADATA_KEY);
+            metadata
+                .custom
+                .remove(crate::chart::ChartRequest::METADATA_KEY);
         }
         let budget = self
             .stack
@@ -1118,6 +1121,31 @@ mod tests {
 
         let width: usize = texts(&events(&receiver))[0].parse().expect("a number");
         assert!(width <= 40, "{width}");
+    }
+
+    #[test]
+    fn chart_at_the_end_tags_the_table_and_passes_through_elsewhere() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "[[a b]; [x 1]] | chart bar --y b");
+        let tagged = events(&receiver);
+        session.run_entry(EntryId(2), "[1 2] | chart | length");
+        let piped = events(&receiver);
+        session.run_entry(EntryId(3), "[1] | chart pie");
+        let unknown = events(&receiver);
+
+        let request =
+            crate::chart::ChartRequest::from_metadata(tables(&tagged)[0].metadata.as_deref());
+        assert_eq!(
+            request,
+            Some(crate::chart::ChartRequest {
+                kind: Some("bar".into()),
+                x: None,
+                y: Some("b".into()),
+            })
+        );
+        assert_eq!(texts(&piped), ["2"]);
+        assert_eq!(finished(&unknown).status, Status::Failed);
     }
 
     #[test]

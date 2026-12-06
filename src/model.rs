@@ -186,8 +186,107 @@ pub enum Align {
     Center,
 }
 
+/// What kind of value a cell holds, for charts and column profiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ValueKind {
+    /// `int`.
+    Int,
+    /// `float`.
+    Float,
+    /// `filesize`.
+    Filesize,
+    /// `duration`.
+    Duration,
+    /// `datetime`.
+    Date,
+    /// `string`, and text such as globs.
+    String,
+    /// `bool`.
+    Bool,
+    /// `nothing`, or a column a record lacks.
+    #[default]
+    Nothing,
+    /// A list.
+    List,
+    /// A record.
+    Record,
+    /// Anything else, such as binary or a closure.
+    Other,
+}
+
+impl ValueKind {
+    /// The kind of `value`.
+    pub fn of(value: &Value) -> Self {
+        match value {
+            Value::Int { .. } => Self::Int,
+            Value::Float { .. } => Self::Float,
+            Value::Filesize { .. } => Self::Filesize,
+            Value::Duration { .. } => Self::Duration,
+            Value::Date { .. } => Self::Date,
+            Value::String { .. } | Value::Glob { .. } => Self::String,
+            Value::Bool { .. } => Self::Bool,
+            Value::Nothing { .. } => Self::Nothing,
+            Value::List { .. } => Self::List,
+            Value::Record { .. } => Self::Record,
+            Value::Range { .. }
+            | Value::Closure { .. }
+            | Value::Error { .. }
+            | Value::Binary { .. }
+            | Value::CellPath { .. }
+            | Value::Custom { .. } => Self::Other,
+        }
+    }
+
+    /// Its name, as `describe` says it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::Filesize => "filesize",
+            Self::Duration => "duration",
+            Self::Date => "datetime",
+            Self::String => "string",
+            Self::Bool => "bool",
+            Self::Nothing => "nothing",
+            Self::List => "list",
+            Self::Record => "record",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Where a value sits on a number line, for charts: numbers as they are,
+/// sizes in bytes, durations in nanoseconds and dates in seconds since 1970
+/// by their own clock, so an axis reads the times the table shows whatever
+/// their offsets. `None` for values with no such place.
+pub fn numeric(value: &Value) -> Option<f64> {
+    // `as f64` rounds integers past 2^53, which no chart can tell apart.
+    match value {
+        Value::Int { val, .. } => Some(*val as f64),
+        Value::Float { val, .. } => Some(*val),
+        Value::Filesize { val, .. } => Some(val.get() as f64),
+        Value::Duration { val, .. } => Some(*val as f64),
+        Value::Date { val, .. } => nu_protocol::jiff::tz::Offset::UTC
+            .to_timestamp(val.to_civil())
+            .ok()
+            .map(|wall_clock| wall_clock.as_nanosecond() as f64 / 1e9),
+        Value::Bool { .. }
+        | Value::String { .. }
+        | Value::Glob { .. }
+        | Value::Range { .. }
+        | Value::Record { .. }
+        | Value::List { .. }
+        | Value::Closure { .. }
+        | Value::Error { .. }
+        | Value::Binary { .. }
+        | Value::CellPath { .. }
+        | Value::Custom { .. }
+        | Value::Nothing { .. } => None,
+    }
+}
+
 /// One table cell.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Cell {
     /// What `table` would print for the value, without escapes.
     pub text: SharedString,
@@ -200,6 +299,10 @@ pub struct Cell {
     /// The nested value as a table drawn inside the cell, when `--expand`
     /// reached it.
     pub expanded: Option<Arc<Table>>,
+    /// What kind of value it holds.
+    pub kind: ValueKind,
+    /// The value on a number line, for charts; see [`numeric`].
+    pub number: Option<f64>,
 }
 
 impl Cell {
@@ -668,10 +771,7 @@ mod tests {
     fn table() -> Table {
         let cell = |text: &str| Cell {
             text: text.to_string().into(),
-            style: TextStyle::default(),
-            align: None,
-            nested: None,
-            expanded: None,
+            ..Cell::default()
         };
         Table {
             kind: TableKind::List,

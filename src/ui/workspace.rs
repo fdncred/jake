@@ -24,12 +24,14 @@ use gpui::{
 use nu_protocol::Value;
 
 use super::actions::{self, CONTEXT};
+use super::chart::{ChartEvent, ChartView};
 use super::editor::{PromptEditor, PromptEvent, highlight_lines};
 use super::inspector::{StageStrip, StripEvent, StripMode};
 use super::table::{TableEvent, TableView};
 use super::terminal::{TerminalEvent, TerminalView};
 use super::text::{TextEvent, TextKind, TextView, styled_line};
 use super::{Look, TableLines};
+use crate::chart::ChartRequest;
 use crate::copy::{self, Conversion};
 use crate::engine::{
     self, BootOptions, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot, Status,
@@ -60,7 +62,20 @@ enum BlockView {
     Table(Entity<TableView>),
     Text(Entity<TextView>),
     Terminal(Entity<TerminalView>),
+    Chart(Entity<ChartView>),
     Note(SharedString),
+}
+
+impl BlockView {
+    /// The value the Block shows, once known.
+    fn value(&self, cx: &App) -> Option<Arc<Value>> {
+        match self {
+            Self::Table(view) => view.read(cx).value().cloned(),
+            Self::Text(view) => view.read(cx).value().cloned(),
+            Self::Chart(view) => view.read(cx).table().read(cx).value().cloned(),
+            Self::Terminal(_) | Self::Note(_) => None,
+        }
+    }
 }
 
 /// Where an Entry stands.
@@ -363,15 +378,21 @@ impl Workspace {
             self.entries[index].result = finished.result;
             if let Some(result) = finished.result {
                 let entry = &self.entries[index];
-                let view = entry
-                    .blocks
-                    .iter()
-                    .chain(&entry.alternates)
-                    .find(|view| view_id(view, cx) == Some(result))
-                    .and_then(|view| match view {
-                        BlockView::Table(table) => Some(BlockView::Table(table.clone())),
-                        BlockView::Text(_) | BlockView::Terminal(_) | BlockView::Note(_) => None,
-                    });
+                let view =
+                    entry
+                        .blocks
+                        .iter()
+                        .chain(&entry.alternates)
+                        .find_map(|view| match view {
+                            BlockView::Table(table) if table.read(cx).id() == result => {
+                                Some(BlockView::Table(table.clone()))
+                            }
+                            BlockView::Table(_)
+                            | BlockView::Text(_)
+                            | BlockView::Terminal(_)
+                            | BlockView::Chart(_)
+                            | BlockView::Note(_) => None,
+                        });
                 if let Some(view) = view {
                     self.set_refinable(&view, cx);
                 }
@@ -442,6 +463,7 @@ impl Workspace {
                 BlockView::Table(_)
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
+                | BlockView::Chart(_)
                 | BlockView::Note(_) => None,
             })
     }
@@ -456,6 +478,7 @@ impl Workspace {
                 BlockView::Table(_)
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
+                | BlockView::Chart(_)
                 | BlockView::Note(_) => None,
             })
     }
@@ -472,6 +495,7 @@ impl Workspace {
                 BlockView::Table(_)
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
+                | BlockView::Chart(_)
                 | BlockView::Note(_) => None,
             })
     }
@@ -598,8 +622,14 @@ impl Workspace {
         let abbreviated = cx.global::<Look>().abbreviated_rows;
         let text = table.text.take();
         let request = table.request.clone();
+        let chart = ChartRequest::from_metadata(table.metadata.as_deref());
         let drawn = cx.new(|_| TableView::new(id, table, value.clone(), abbreviated));
         self.watch_table(&drawn, entry, cx);
+        if let Some(request) = chart {
+            let chart = self.chart_view(entry, &drawn, request, cx);
+            self.entries[index].alternates.push(BlockView::Table(drawn));
+            return BlockView::Chart(chart);
+        }
         match text {
             Some(lines) => {
                 self.entries[index].alternates.push(BlockView::Table(drawn));
@@ -607,6 +637,49 @@ impl Workspace {
             }
             None => BlockView::Table(drawn),
         }
+    }
+
+    /// A chart of a drawn table's rows, which can switch back to the table.
+    fn chart_view(
+        &mut self,
+        entry: EntryId,
+        table: &Entity<TableView>,
+        request: ChartRequest,
+        cx: &mut Context<Self>,
+    ) -> Entity<ChartView> {
+        let id = table.read(cx).id();
+        let chart = cx.new(|cx| ChartView::new(id, table.clone(), request, cx));
+        cx.subscribe(&chart, move |this, _, event: &ChartEvent, cx| match event {
+            ChartEvent::ShowTable => {
+                this.swap_in(entry, id, |view| matches!(view, BlockView::Table(_)), cx);
+            }
+        })
+        .detach();
+        chart
+    }
+
+    /// Shows a table Block as a chart: the one kept aside, else a new one
+    /// with the kind and columns chosen from the data.
+    fn show_chart(&mut self, entry: EntryId, block: BlockId, cx: &mut Context<Self>) {
+        if self.swap_in(entry, block, |view| matches!(view, BlockView::Chart(_)), cx) {
+            return;
+        }
+        let (Some(index), Some(table)) = (self.position(entry), self.table(entry, block, cx))
+        else {
+            return;
+        };
+        let chart = self.chart_view(entry, &table, ChartRequest::default(), cx);
+        let Some(at) = self.entries[index]
+            .blocks
+            .iter()
+            .position(|view| view_id(view, cx) == Some(block))
+        else {
+            return;
+        };
+        let shown = std::mem::replace(&mut self.entries[index].blocks[at], BlockView::Chart(chart));
+        self.set_aside(index, shown, cx);
+        self.list.remeasure_items(index..index + 1);
+        cx.notify();
     }
 
     /// A fresh id for a Block jake makes itself, such as a nested value.
@@ -624,11 +697,7 @@ impl Workspace {
             .iter()
             .chain(&entry.alternates)
             .find(|view| view_id(view, cx) == Some(result))
-            .and_then(|view| match view {
-                BlockView::Table(table) => table.read(cx).value().cloned(),
-                BlockView::Text(text) => text.read(cx).value().cloned(),
-                BlockView::Terminal(_) | BlockView::Note(_) => None,
-            })
+            .and_then(|view| view.value(cx))
     }
 
     /// Opens or closes an Entry's Stage strip.
@@ -835,6 +904,7 @@ impl Workspace {
                     this.open_nested(entry, &view, title.clone(), value.clone(), cx)
                 }
                 TableEvent::ShowText => this.show_text(entry, view.read(cx).id(), cx),
+                TableEvent::ShowChart => this.show_chart(entry, view.read(cx).id(), cx),
                 TableEvent::Refine(refinement) => {
                     this.refine(entry, view.read(cx).id(), refinement, cx)
                 }
@@ -1004,6 +1074,7 @@ impl Workspace {
                 BlockView::Table(_)
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
+                | BlockView::Chart(_)
                 | BlockView::Note(_) => None,
             })
         });
@@ -1029,6 +1100,7 @@ impl Workspace {
                 BlockView::Table(_)
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
+                | BlockView::Chart(_)
                 | BlockView::Note(_) => None,
             }));
         }
@@ -1384,11 +1456,11 @@ impl Workspace {
             }
         }
         self.entries.iter().rev().find_map(|entry| {
-            entry.blocks.iter().rev().find_map(|block| match block {
-                BlockView::Table(view) => view.read(cx).value().map(|v| v.as_ref().clone()),
-                BlockView::Text(view) => view.read(cx).value().map(|v| v.as_ref().clone()),
-                BlockView::Terminal(_) | BlockView::Note(_) => None,
-            })
+            entry
+                .blocks
+                .iter()
+                .rev()
+                .find_map(|block| block.value(cx).map(|value| Value::clone(&value)))
         })
     }
 
@@ -1497,23 +1569,24 @@ impl Workspace {
                 out.push('\n');
             }
             for block in &entry.blocks {
-                let text = match block {
-                    BlockView::Table(view) => {
-                        let view = view.read(cx);
-                        let table = view.table();
-                        match table.rows.len().checked_sub(1) {
-                            Some(bottom) => copy::aligned(
-                                table,
-                                crate::model::CellRange {
-                                    top: 0,
-                                    bottom,
-                                    left: 0,
-                                    right: table.column_count().saturating_sub(1),
-                                },
-                            ),
-                            None => String::new(),
-                        }
+                let whole_table = |view: &Entity<TableView>| {
+                    let table = view.read(cx).table();
+                    match table.rows.len().checked_sub(1) {
+                        Some(bottom) => copy::aligned(
+                            table,
+                            crate::model::CellRange {
+                                top: 0,
+                                bottom,
+                                left: 0,
+                                right: table.column_count().saturating_sub(1),
+                            },
+                        ),
+                        None => String::new(),
                     }
+                };
+                let text = match block {
+                    BlockView::Table(view) => whole_table(view),
+                    BlockView::Chart(view) => whole_table(view.read(cx).table()),
                     BlockView::Text(view) => view.read(cx).plain_text(),
                     BlockView::Terminal(view) => view.read(cx).plain_text(),
                     BlockView::Note(note) => note.to_string(),
@@ -1531,7 +1604,7 @@ impl Workspace {
             entry.blocks.iter().rev().find_map(|block| match block {
                 BlockView::Table(view) => Some((entry.id, Ok(view.clone()))),
                 BlockView::Text(view) => Some((entry.id, Err(view.clone()))),
-                BlockView::Terminal(_) | BlockView::Note(_) => None,
+                BlockView::Terminal(_) | BlockView::Chart(_) | BlockView::Note(_) => None,
             })
         });
         match last {
@@ -1650,6 +1723,7 @@ impl Workspace {
                     BlockView::Table(view) => view.clone().into_any_element(),
                     BlockView::Text(view) => view.clone().into_any_element(),
                     BlockView::Terminal(view) => view.clone().into_any_element(),
+                    BlockView::Chart(view) => view.clone().into_any_element(),
                     BlockView::Note(note) => div()
                         .text_color(palette.faint)
                         .italic()
@@ -2347,6 +2421,7 @@ fn view_id(view: &BlockView, cx: &App) -> Option<BlockId> {
         BlockView::Table(table) => Some(table.read(cx).id()),
         BlockView::Text(text) => Some(text.read(cx).id()),
         BlockView::Terminal(terminal) => Some(terminal.read(cx).id()),
+        BlockView::Chart(chart) => Some(chart.read(cx).id()),
         BlockView::Note(_) => None,
     }
 }

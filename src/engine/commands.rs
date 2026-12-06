@@ -15,6 +15,7 @@ use nu_protocol::engine::StateWorkingSet;
 use nu_protocol::shell_error::generic::GenericError;
 
 use super::{Bridge, EngineEvent};
+use crate::chart::{ChartKind, ChartRequest};
 use crate::format::Formatter;
 use crate::model::{Block, Body, Line, TableRequest};
 
@@ -57,6 +58,7 @@ pub(crate) fn add_jake_commands(engine_state: &mut EngineState, bridge: Arc<Brid
         inner: external,
         bridge,
     }));
+    working_set.add_decl(Box::new(Chart));
     let delta = working_set.render();
     engine_state
         .merge_delta(delta)
@@ -296,6 +298,102 @@ impl Command for Table {
         }
         let width = self.bridge.table_width();
         run_table(engine_state, stack, call.head, &request, width, input)
+    }
+}
+
+/// `chart`: jake's own command. At the end of a Screen-bound pipeline it
+/// notes what kind of chart to draw on the data and passes it on, as `table`
+/// does with its flags; the Block then opens as a chart. Anywhere else it
+/// passes its input on untouched.
+#[derive(Clone)]
+struct Chart;
+
+impl Command for Chart {
+    fn name(&self) -> &str {
+        "chart"
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build("chart")
+            .input_output_types(vec![(Type::Any, Type::Any)])
+            .optional(
+                "kind",
+                SyntaxShape::String,
+                "bar, line, histogram or scatter; chosen from the data when left out.",
+            )
+            .named(
+                "x",
+                SyntaxShape::String,
+                "The column along the bottom.",
+                Some('x'),
+            )
+            .named("y", SyntaxShape::String, "The column of values.", Some('y'))
+            .category(Category::Chart)
+    }
+
+    fn description(&self) -> &str {
+        "Draw a list or record as a chart in jake's transcript."
+    }
+
+    fn extra_description(&self) -> &str {
+        "Only at the end of a pipeline whose output reaches the screen; anywhere else the \
+         input passes through unchanged. The chart's menus change its kind and columns."
+    }
+
+    fn search_terms(&self) -> Vec<&str> {
+        vec!["plot", "graph", "bar", "line", "histogram", "scatter"]
+    }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Chart file sizes as bars",
+                example: "ls | chart bar --x name --y size",
+                result: None,
+            },
+            Example {
+                description: "Chart how a column's values spread",
+                example: "ls | chart histogram --y size",
+                result: None,
+            },
+        ]
+    }
+
+    fn run(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let kind: Option<Spanned<String>> = call.opt(engine_state, stack, 0)?;
+        if let Some(kind) = &kind
+            && ChartKind::parse(&kind.item).is_none()
+        {
+            return Err(ShellError::Generic(GenericError::new(
+                format!("`{}` is not a kind of chart", kind.item),
+                "try bar, line, histogram or scatter",
+                kind.span,
+            )));
+        }
+        let request = ChartRequest {
+            kind: kind.map(|kind| kind.item),
+            x: call.get_flag(engine_state, stack, "x")?,
+            y: call.get_flag(engine_state, stack, "y")?,
+        };
+        let tabular = matches!(
+            input,
+            PipelineData::ListStream(..)
+                | PipelineData::Value(Value::List { .. } | Value::Record { .. }, _)
+        );
+        if tabular && super::terminal::to_screen(engine_state, stack) {
+            let mut metadata = input.take_metadata().unwrap_or_default();
+            metadata
+                .custom
+                .insert(ChartRequest::METADATA_KEY, request.into_value(call.head));
+            return Ok(input.set_metadata(Some(metadata)));
+        }
+        Ok(input)
     }
 }
 

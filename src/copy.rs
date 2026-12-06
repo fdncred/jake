@@ -349,15 +349,12 @@ mod tests {
     use nu_protocol::record;
 
     use super::*;
-    use crate::model::{Cell, Column, Row, TableKind, TextStyle};
+    use crate::model::{Cell, Column, Row, TableKind};
 
     fn table() -> Table {
         let cell = |text: &str| Cell {
             text: text.to_string().into(),
-            style: TextStyle::default(),
-            align: None,
-            nested: None,
-            expanded: None,
+            ..Cell::default()
         };
         let column = |name: &str, align| Column {
             name: name.to_string().into(),

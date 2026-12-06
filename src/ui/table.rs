@@ -7,7 +7,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::base::TextSelection;
+use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui::component::{Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Div, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -48,6 +50,8 @@ pub enum TableEvent {
     },
     /// The user asked to see this table as `table` prints it.
     ShowText,
+    /// The user asked to see this table as a chart.
+    ShowChart,
     /// The user picked a refinement from a header or cell menu.
     Refine(Refinement),
 }
@@ -1122,7 +1126,15 @@ impl Render for TableView {
                             super::view_button(self.id, false)
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowText))),
                         )
-                    }),
+                    })
+                    .child(
+                        Button::new(("chart", self.id.0))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(gpui::assets::IconName::ChartColumn))
+                            .label("Chart")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowChart))),
+                    ),
             )
     }
 }
@@ -1130,7 +1142,6 @@ impl Render for TableView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::TextStyle;
 
     #[test]
     fn a_row_is_as_tall_as_the_table_inside_it() {
@@ -1198,10 +1209,7 @@ mod tests {
                     index: Some(row.to_string().into()),
                     cells: vec![Cell {
                         text: row.to_string().into(),
-                        style: TextStyle::default(),
-                        align: None,
-                        nested: None,
-                        expanded: None,
+                        ..Cell::default()
                     }],
                 })
                 .collect(),
