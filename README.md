@@ -205,6 +205,25 @@ it. The filter field lists only names containing what you type. Click a row
 to insert it into the prompt: `$x` for a variable, `$env.NAME` for an
 environment variable, or the name of a module or overlay.
 
+### Help while typing
+
+While the caret is in a command's arguments, Signature Help floats above the
+prompt: the command's signature as `nu`'s status line writes it, with the
+parameter being typed marked, what the command does, and what that
+parameter or flag takes. **Examples** lists up to six of the command's
+examples; clicking one puts it in the prompt in place of what is there.
+
+A parse error away from the caret is underlined, and its message heads the
+popup. Errors in the token being typed, and text left unfinished by an open
+bracket or quote, are not reported until you move on. Esc hides the popup
+until the next edit, and **Settings > Signature Help** turns both the popup
+and the underline off.
+
+**View > Search Commands** (cmd-shift-p) lists every command the Session
+knows, with its description and category, narrowed as you type by fuzzy
+matching on the name. Up and Down move, and Enter or a click puts the
+command's name in the prompt at the caret.
+
 ### Drawn or Text
 
 Every table Block has two views:
@@ -278,6 +297,8 @@ editor.
 | cmd-shift-x | Expand or collapse the last block |
 | cmd-shift-t | Show the last table Drawn or as Text |
 | cmd-shift-e | Show or hide the Scope Panel |
+| cmd-shift-p | Search commands |
+| Esc | Close the completion menu, or hide Signature Help |
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
 | cmd-l (ctrl-shift-l off macOS) | Focus the prompt editor |
@@ -297,7 +318,8 @@ The **Settings** menu sets:
 - whether tables open Drawn or as Text;
 - whether drawn tables show data bars;
 - the Table Width;
-- the Copy Format.
+- the Copy Format;
+- whether the prompt shows Signature Help and parse errors.
 
 It also opens `config.nu`, `env.nu` and jake's own settings file. That file lives
 at `~/Library/Application Support/jake/settings.json` on macOS,
@@ -314,7 +336,8 @@ on Linux:
   "font_size": 14.0,
   "mono_font": "",
   "block_max_height": 0.65,
-  "data_bars": false
+  "data_bars": false,
+  "signature_help": true
 }
 ```
 

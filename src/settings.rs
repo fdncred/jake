@@ -164,6 +164,9 @@ pub struct Settings {
     /// Whether drawn tables shade number, size and duration cells with a
     /// bar as long as the value.
     pub data_bars: bool,
+    /// Whether the Prompt Editor shows Signature Help and parse errors
+    /// above the text being typed.
+    pub signature_help: bool,
 }
 
 impl Default for Settings {
@@ -178,6 +181,7 @@ impl Default for Settings {
             mono_font: String::new(),
             block_max_height: 0.65,
             data_bars: false,
+            signature_help: true,
         }
     }
 }
@@ -296,6 +300,7 @@ mod tests {
         assert_eq!(settings.table_view, TableViewChoice::Text);
         assert_eq!(settings.table_width, 2000);
         assert!(!settings.data_bars, "off unless set");
+        assert!(settings.signature_help, "on unless set");
     }
 
     #[test]

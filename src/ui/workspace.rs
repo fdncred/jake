@@ -48,6 +48,7 @@ use crate::settings::{
 };
 use crate::stages::{self, Pipeline};
 
+mod command_search;
 mod compare;
 mod live;
 mod notebook;
@@ -216,6 +217,8 @@ pub struct Workspace {
     editing: Option<EntryId>,
     /// The open Scope Panel.
     scope: Option<scope_panel::OpenScope>,
+    /// The open Command Search.
+    command_search: Option<command_search::OpenSearch>,
     /// The menus, drawn in the title bar where the OS has no menu bar of
     /// its own to put them in.
     #[cfg(not(target_os = "macos"))]
@@ -290,6 +293,7 @@ impl Workspace {
             reruns: notebook::Reruns::default(),
             editing: None,
             scope: None,
+            command_search: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
             _subscriptions: subscriptions,
@@ -1314,6 +1318,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Puts `text` in the Prompt Editor and the caret at its end.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - What to put there.
+    /// * `window` - The window, to focus the editor.
+    /// * `cx` - The view's context.
+    pub fn set_prompt(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.set_text(text, window, cx);
+            editor.focus(window, cx);
+        });
+    }
+
     /// Whether nushell has started and nothing is running.
     pub fn idle(&self) -> bool {
         matches!(self.phase, Phase::Idle) && !self.running()
@@ -2203,7 +2221,11 @@ impl Workspace {
                                             action,
                                         );
                                     }
-                                    menu
+                                    menu.separator().menu_with_check(
+                                        "Signature help",
+                                        settings.signature_help,
+                                        Box::new(actions::ToggleSignatureHelp),
+                                    )
                                 }
                             }),
                     ),
@@ -2397,6 +2419,7 @@ impl Render for Workspace {
             .id("workspace")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -2452,6 +2475,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::ToggleScope, window, cx| {
                 this.toggle_scope(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &actions::SearchCommands, window, cx| {
+                    this.toggle_command_search(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &actions::CopyAsText, window, cx| {
                 this.copy_as(Conversion::Table, window, cx)
             }))
@@ -2564,6 +2592,13 @@ impl Render for Workspace {
                 this.change_settings(window, cx, |s| s.table_view = TableViewChoice::Text)
             }))
             .on_action(
+                cx.listener(|this, _: &actions::ToggleSignatureHelp, window, cx| {
+                    this.change_settings(window, cx, |s| {
+                        s.signature_help = !s.signature_help;
+                    })
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &actions::ToggleDataBars, window, cx| {
                     this.change_settings(window, cx, |s| s.data_bars = !s.data_bars)
                 }),
@@ -2637,6 +2672,7 @@ impl Render for Workspace {
                     .children(self.scope.as_ref().map(scope_panel::OpenScope::panel)),
             )
             .child(self.render_status(cx))
+            .children(self.render_command_search(cx))
     }
 }
 

@@ -409,6 +409,17 @@ mod snapshot {
                     break;
                 }
             }
+            // With `JAKE_SNAPSHOT_PROMPT`, that text is put in the prompt
+            // before the clicks and keys.
+            if let Ok(text) = std::env::var("JAKE_SNAPSHOT_PROMPT") {
+                let workspace = workspace.clone();
+                let _ = handle.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| workspace.set_prompt(&text, window, cx));
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+            }
             if !interacted {
                 interact(handle, cx).await;
             }

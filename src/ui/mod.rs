@@ -3,6 +3,7 @@
 pub mod actions;
 mod ask;
 mod chart;
+mod command_search;
 mod editor;
 mod inspector;
 pub mod palette;
@@ -160,6 +161,8 @@ pub struct Look {
     pub abbreviated_rows: Option<usize>,
     /// Whether number cells get data bars.
     pub data_bars: bool,
+    /// Whether the Prompt Editor shows Signature Help.
+    pub signature_help: bool,
     /// The tallest an output block grows before it scrolls on its own.
     pub block_max_height: Pixels,
     /// The transcript's height, which an expanded block fills.
@@ -189,6 +192,7 @@ impl Look {
             table_lines: TableLines::from_mode(TableMode::Rounded),
             abbreviated_rows: None,
             data_bars: settings.data_bars,
+            signature_help: settings.signature_help,
             block_max_height: px(480.),
             viewport_height: px(720.),
             cell_width: font_size * 0.6,

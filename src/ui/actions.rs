@@ -24,6 +24,7 @@ gpui::actions!(
         ExportMarkdown,
         RerunAll,
         ToggleScope,
+        SearchCommands,
         CopyOrInterrupt,
         CopyAsText,
         CopyAsJson,
@@ -48,6 +49,7 @@ gpui::actions!(
         TableViewText,
         ToggleTableView,
         ToggleDataBars,
+        ToggleSignatureHelp,
         TableWidthNone,
         TableWidth80,
         TableWidth120,
@@ -104,6 +106,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("shift-x"), ToggleExpand, context),
         KeyBinding::new(secondary!("shift-t"), ToggleTableView, context),
         KeyBinding::new(secondary!("shift-e"), ToggleScope, context),
+        KeyBinding::new(secondary!("shift-p"), SearchCommands, context),
     ]);
     // A program in a terminal block reads these keys itself; `NoAction`
     // in its deeper context hides jake's and the root view's bindings.
@@ -206,6 +209,7 @@ fn menus(settings: &Settings) -> Vec<Menu> {
         Menu::new("View").items([
             MenuItem::action("Toggle Light and Dark", ToggleTheme),
             MenuItem::action("Show or Hide Scope Panel", ToggleScope),
+            MenuItem::action("Search Commands...", SearchCommands),
             MenuItem::separator(),
             MenuItem::action("Bigger Text", IncreaseFontSize),
             MenuItem::action("Smaller Text", DecreaseFontSize),
@@ -295,6 +299,11 @@ fn menus(settings: &Settings) -> Vec<Menu> {
                     settings.copy_format == CopyFormat::Tsv,
                 ),
             ])),
+            check(
+                "Signature Help",
+                Box::new(ToggleSignatureHelp),
+                settings.signature_help,
+            ),
             MenuItem::separator(),
             MenuItem::action("Open Settings File", OpenSettingsFile),
         ]),

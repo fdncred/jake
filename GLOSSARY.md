@@ -64,6 +64,17 @@ modules, overlays and environment, with what the last Entry added or changed
 marked.
 _Avoid_: Variables pane, inspector, sidebar
 
+**Signature Help**:
+The popup above the Prompt Editor naming the command around the caret, its
+parameters with the one being typed marked, and its examples, headed by the
+first parse error when there is one.
+_Avoid_: Tooltip, hint, intellisense
+
+**Command Search**:
+A searchable list of every command the Session knows, which puts the one
+picked in the prompt.
+_Avoid_: Palette, launcher
+
 **Notebook**:
 A Transcript saved to a file: each Entry's source and the output it showed.
 Opening one shows that output without running anything, until its Entries

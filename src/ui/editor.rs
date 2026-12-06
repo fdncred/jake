@@ -13,15 +13,16 @@ use gpui::base::input::{
 use gpui::component::input::Editor;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, SharedString, Styled,
-    Subscription, Task, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render,
+    SharedString, Styled, Subscription, Task, UnderlineStyle, Window, div, px,
 };
 use nu_cli::{CompletionEngine, NuHighlighter, NuValidator};
 use reedline::{Highlighter as _, Suggestion, ValidationResult, Validator as _};
 
 use super::Look;
 use crate::engine::Snapshot;
+use crate::help::{Help, SignatureHelp};
 use crate::model::{Line, Span, TextStyle};
 
 /// Inputs longer than this are left unhighlighted, so typing stays instant.
@@ -60,6 +61,17 @@ pub struct PromptEditor {
     completing: Option<Task<()>>,
     /// Text asked for where no window was at hand, put in at the next draw.
     requested: Option<String>,
+    /// Signature Help and the first parse error for the text and caret.
+    help: Option<Help>,
+    /// The text and caret `help` was worked out for, and whether help was
+    /// on.
+    helped: Option<(SharedString, usize, bool)>,
+    /// Set by Esc; the next edit shows help again.
+    help_hidden: bool,
+    /// The command whose examples are open.
+    examples_for: Option<String>,
+    /// The bytes the parse error covers, which the highlighter underlines.
+    problem: Rc<RefCell<Option<Range<usize>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -76,6 +88,8 @@ impl PromptEditor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let snapshot: Rc<RefCell<Option<Snapshot>>> = Rc::default();
         let for_highlighter = snapshot.clone();
+        let problem: Rc<RefCell<Option<Range<usize>>>> = Rc::default();
+        let problem_for_highlighter = problem.clone();
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .line_number(false)
@@ -89,6 +103,8 @@ impl PromptEditor {
                     Some(Box::new(NuSyntax {
                         snapshot: for_highlighter.clone(),
                         runs: Vec::new(),
+                        problem: problem_for_highlighter.clone(),
+                        danger: Hsla::default(),
                     }) as Box<dyn InputHighlighter>)
                 }),
                 cx,
@@ -96,7 +112,11 @@ impl PromptEditor {
             state.set_highlighter("nu", cx);
             state
         });
-        let subscription = cx.subscribe_in(&state, window, Self::on_input_event);
+        let subscriptions = vec![
+            cx.subscribe_in(&state, window, Self::on_input_event),
+            // Typing and moving the caret both notify the state.
+            cx.observe(&state, |this, _, cx| this.update_help(cx)),
+        ];
         Self {
             state,
             snapshot,
@@ -106,20 +126,67 @@ impl PromptEditor {
             menu: None,
             completing: None,
             requested: None,
-            _subscriptions: vec![subscription],
+            help: None,
+            helped: None,
+            help_hidden: false,
+            examples_for: None,
+            problem,
+            _subscriptions: subscriptions,
         }
     }
 
     /// Gives the editor the session it highlights and completes against.
     pub fn set_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         *self.snapshot.borrow_mut() = Some(snapshot);
+        // A new definition can change what the text means.
+        self.helped = None;
         self.rehighlight(cx);
+    }
+
+    /// Works out Signature Help and the parse error for the text and caret,
+    /// unless they are what it was last worked out for.
+    fn update_help(&mut self, cx: &mut Context<Self>) {
+        let (text, caret) = {
+            let state = self.state.read(cx);
+            (state.value(), state.cursor())
+        };
+        let enabled = cx
+            .try_global::<Look>()
+            .is_some_and(|look| look.signature_help);
+        if let Some((helped, at, was_enabled)) = &self.helped {
+            if *at == caret && *helped == text && *was_enabled == enabled {
+                return;
+            }
+            if *helped != text {
+                self.help_hidden = false;
+            }
+        }
+        let help = match self.snapshot.borrow().as_ref() {
+            Some(snapshot) if enabled && text.len() <= MAX_HIGHLIGHT_BYTES => {
+                Some(Help::at(&snapshot.engine_state, &text, caret))
+            }
+            Some(_) | None => None,
+        };
+        self.helped = Some((text, caret, enabled));
+        let problem = help
+            .as_ref()
+            .and_then(|help| help.problem.as_ref())
+            .map(|problem| problem.range.clone());
+        if *self.problem.borrow() != problem {
+            *self.problem.borrow_mut() = problem;
+            self.state
+                .update(cx, |state, cx| state.set_highlighter("nu", cx));
+        }
+        self.help = help.filter(|help| help.signature.is_some() || help.problem.is_some());
+        cx.notify();
     }
 
     /// Highlights again, as after the theme changes.
     pub fn rehighlight(&mut self, cx: &mut Context<Self>) {
         self.state
             .update(cx, |state, cx| state.set_highlighter("nu", cx));
+        // The setting may have changed with the look.
+        self.update_help(cx);
     }
 
     /// Adds a pipeline that ran to the end of history, unless it repeats
@@ -165,6 +232,27 @@ impl PromptEditor {
         let text: SharedString = text.to_string().into();
         self.state
             .update(cx, |state, cx| state.insert(text, window, cx));
+    }
+
+    /// Puts a command's name at the caret, with a space after it, and one
+    /// before it when the caret follows a word, then takes the keyboard.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The command's name.
+    /// * `window` - The window.
+    /// * `cx` - The view's context.
+    pub fn insert_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let follows_word = {
+            let state = self.state.read(cx);
+            let text = state.value();
+            text.get(..state.cursor())
+                .and_then(|before| before.chars().next_back())
+                .is_some_and(|last| !last.is_whitespace() && !matches!(last, '(' | '{' | '['))
+        };
+        let gap = if follows_word { " " } else { "" };
+        self.insert(&format!("{gap}{name} "), window, cx);
+        self.focus(window, cx);
     }
 
     /// Puts the caret in the editor.
@@ -317,6 +405,10 @@ impl PromptEditor {
     fn on_escape(&mut self, _: &Escape, _window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             cx.stop_propagation();
+            cx.notify();
+        } else if self.help.is_some() && !self.help_hidden {
+            cx.stop_propagation();
+            self.help_hidden = true;
             cx.notify();
         }
     }
@@ -502,6 +594,10 @@ impl Render for PromptEditor {
         let lines = (self.state.read(cx).value().matches('\n').count() + 1).min(MAX_LINES);
         let height = look.line_height() * lines as f32 + px(4.);
         let menu = self.menu.clone();
+        let show_help = menu.is_none()
+            && !self.help_hidden
+            && self.state.read(cx).focus_handle(cx).is_focused(window);
+        let help = show_help.then(|| self.render_help(&look, cx)).flatten();
         div()
             .id("prompt-editor")
             .relative()
@@ -517,6 +613,173 @@ impl Render for PromptEditor {
             .when_some(menu, |this, menu| {
                 this.child(self.render_menu(&menu, &look, cx))
             })
+            .children(help)
+    }
+}
+
+impl PromptEditor {
+    /// The popup above the editor: the parse error, then Signature Help.
+    fn render_help(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let help = self.help.as_ref()?;
+        let palette = &look.palette;
+        let problem = help.problem.as_ref().map(|problem| {
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(palette.danger)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Error"),
+                )
+                .child(div().text_color(palette.ink).child(problem.message.clone()))
+        });
+        let signature = help
+            .signature
+            .as_ref()
+            .map(|signature| self.render_signature(signature, look, cx));
+        Some(
+            div()
+                .absolute()
+                .bottom_full()
+                .left_0()
+                .mb_1()
+                .max_w(px(720.))
+                .px_3()
+                .py_2()
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .rounded(px(8.))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .font_family(look.ui_font.clone())
+                .text_size(look.font_size * 0.86)
+                .children(problem)
+                .children(signature)
+                .into_any_element(),
+        )
+    }
+
+    /// A command's signature with the parameter being typed marked, what it
+    /// does, and its examples, which a click puts in the editor.
+    fn render_signature(
+        &self,
+        signature: &SignatureHelp,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = &look.palette;
+        let name = signature.parts.first().cloned().unwrap_or_default();
+        let open = self.examples_for.as_deref() == Some(name.as_str());
+        let parts = signature.parts.iter().enumerate().map(|(index, part)| {
+            let active = signature.active == Some(index);
+            div()
+                .when(active, |this| {
+                    this.text_color(palette.accent)
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .child(part.clone())
+        });
+        let examples = open.then(|| {
+            signature
+                .examples
+                .iter()
+                .enumerate()
+                .map(|(index, example)| {
+                    let source = example.source.clone();
+                    div()
+                        .id(("example", index))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|this| this.bg(palette.band))
+                        .child(
+                            div()
+                                .text_size(look.font_size * 0.78)
+                                .text_color(palette.muted)
+                                .child(example.description.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family(look.mono_font.clone())
+                                .text_color(palette.ink)
+                                .child(example.source.clone()),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.examples_for = None;
+                                this.set_text(&source, window, cx);
+                            }),
+                        )
+                })
+                .collect::<Vec<_>>()
+        });
+        let toggle = (!signature.examples.is_empty()).then(|| {
+            let label = if open {
+                "Hide examples".to_string()
+            } else {
+                format!("Examples ({})", signature.examples.len())
+            };
+            div()
+                .id("examples-toggle")
+                .flex_shrink_0()
+                .cursor_pointer()
+                .text_color(palette.accent)
+                .child(label)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.examples_for = if open { None } else { Some(name.clone()) };
+                        cx.notify();
+                    }),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(look.cell_width)
+                    .font_family(look.mono_font.clone())
+                    .text_color(palette.ink)
+                    .children(parts),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(palette.muted)
+                            .child(signature.description.clone()),
+                    )
+                    .children(toggle),
+            )
+            .children(signature.parameter.clone().map(|parameter| {
+                div()
+                    .font_family(look.mono_font.clone())
+                    .text_size(look.font_size * 0.8)
+                    .text_color(palette.faint)
+                    .child(parameter)
+            }))
+            .when_some(examples, |this, examples| {
+                this.child(div().flex().flex_col().children(examples))
+            })
+            .into_any_element()
     }
 }
 
@@ -546,10 +809,15 @@ pub(super) fn highlight_lines(snapshot: &Snapshot, source: &str) -> Vec<Line> {
     lines
 }
 
-/// Highlights the editor as nushell highlights its command line.
+/// Highlights the editor as nushell highlights its command line, with the
+/// parse error underlined.
 struct NuSyntax {
     snapshot: Rc<RefCell<Option<Snapshot>>>,
     runs: Vec<(Range<usize>, HighlightStyle)>,
+    /// The bytes the parse error covers, which the editor sets.
+    problem: Rc<RefCell<Option<Range<usize>>>>,
+    /// The color of the underline.
+    danger: Hsla,
 }
 
 impl InputHighlighter for NuSyntax {
@@ -575,6 +843,7 @@ impl InputHighlighter for NuSyntax {
         let Some(look) = cx.try_global::<Look>() else {
             return;
         };
+        self.danger = look.palette.danger;
         let line = text.to_string();
         let styled =
             NuHighlighter::new(snapshot.engine_state, snapshot.stack).highlight(&line, line.len());
@@ -595,7 +864,19 @@ impl InputHighlighter for NuSyntax {
         range: &Range<usize>,
         _resolver: &dyn HighlightStyleResolver,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        cover(&self.runs, range)
+        let pieces = cover(&self.runs, range);
+        match self.problem.borrow().as_ref() {
+            Some(problem) => underline(
+                pieces,
+                problem,
+                UnderlineStyle {
+                    thickness: px(1.5),
+                    color: Some(self.danger),
+                    wavy: true,
+                },
+            ),
+            None => pieces,
+        }
     }
 
     fn fold_ranges(&self, _text: &Rope) -> Vec<FoldRange> {
@@ -628,6 +909,35 @@ fn cover(
     }
     if position < range.end {
         out.push((position..range.end, HighlightStyle::default()));
+    }
+    out
+}
+
+/// `pieces` with the part inside `problem` underlined, split where
+/// `problem` starts and ends.
+fn underline(
+    pieces: Vec<(Range<usize>, HighlightStyle)>,
+    problem: &Range<usize>,
+    line: UnderlineStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = Vec::with_capacity(pieces.len() + 2);
+    for (range, style) in pieces {
+        let start = problem.start.clamp(range.start, range.end);
+        let end = problem.end.clamp(range.start, range.end);
+        for (part, inside) in [
+            (range.start..start, false),
+            (start..end, true),
+            (end..range.end, false),
+        ] {
+            if part.is_empty() {
+                continue;
+            }
+            let mut style = style;
+            if inside {
+                style.underline = Some(line);
+            }
+            out.push((part, style));
+        }
     }
     out
 }
@@ -691,6 +1001,32 @@ mod tests {
         let items = vec![suggestion("abc", 0, 1), suggestion("axe", 0, 1)];
 
         assert_eq!(common_prefix(&items, "a"), None);
+    }
+
+    #[test]
+    fn underline_splits_pieces_at_the_problem() {
+        let bold = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        let line = UnderlineStyle {
+            thickness: px(1.),
+            color: None,
+            wavy: true,
+        };
+        let pieces = vec![(0..4, HighlightStyle::default()), (4..10, bold)];
+
+        let marked = underline(pieces, &(2..6), line);
+
+        let ranges: Vec<_> = marked
+            .iter()
+            .map(|(range, style)| (range.clone(), style.underline.is_some()))
+            .collect();
+        assert_eq!(
+            ranges,
+            vec![(0..2, false), (2..4, true), (4..6, true), (6..10, false)]
+        );
+        assert_eq!(marked[2].1.font_weight, Some(FontWeight::BOLD));
     }
 
     #[test]
