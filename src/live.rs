@@ -144,8 +144,8 @@ impl Rerun {
             if let Value::Error { error, .. } = value {
                 return Err(StageError::Shell(*error));
             }
-            let body =
-                Formatter::new(&self.engine_state, &stack, metadata.or(own.as_ref())).body(&value);
+            let body = Formatter::new(&self.engine_state, &stack, metadata.or(own.as_ref()))
+                .result(&value);
             Ok(Ran {
                 value: Arc::new(value),
                 body,

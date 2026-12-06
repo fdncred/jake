@@ -641,6 +641,9 @@ impl Workspace {
                 }
                 BlockView::Text(cx.new(|_| TextView::new(id, TextKind::Plain, lines, value)))
             }
+            Body::Markdown(lines) => {
+                BlockView::Text(cx.new(|_| TextView::new(id, TextKind::Markdown, lines, value)))
+            }
             Body::Error(lines) => {
                 BlockView::Text(cx.new(|_| TextView::new(id, TextKind::Error, lines, value)))
             }
@@ -962,6 +965,9 @@ impl Workspace {
                     }
                     Some(Body::Text(lines)) => BlockView::Text(
                         cx.new(|_| TextView::new(id, TextKind::Plain, lines, Some(value))),
+                    ),
+                    Some(Body::Markdown(lines)) => BlockView::Text(
+                        cx.new(|_| TextView::new(id, TextKind::Markdown, lines, Some(value))),
                     ),
                     Some(Body::Error(lines)) => BlockView::Text(
                         cx.new(|_| TextView::new(id, TextKind::Error, lines, Some(value))),

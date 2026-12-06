@@ -2,6 +2,7 @@
 //! Block in the Transcript, drawn whole under its Entry's source.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use gpui::component::WindowExt as _;
 use gpui::component::notification::Notification;
@@ -14,6 +15,12 @@ use crate::ui::chart::ChartView;
 use crate::ui::picture::{self as drawing, Picture};
 use crate::ui::table::TableView;
 use crate::ui::text::TextView;
+
+/// The longest a picture waits for Markdown to be parsed before drawing it
+/// anyway.
+const PARSE_WAIT: Duration = Duration::from_secs(2);
+/// How often it looks.
+const PARSE_POLL: Duration = Duration::from_millis(16);
 
 /// A Block a picture can be taken of.
 enum Subject {
@@ -97,6 +104,8 @@ impl Workspace {
         };
         let look = cx.global::<Look>().clone();
         let room = Picture::room(&look, window.scale_factor(), caption.as_deref());
+        // Formatted Markdown, which must be parsed before it is drawn.
+        let mut parsing = None;
         let (block, size, cut): (AnyView, _, _) = match subject {
             Subject::Table(view) => {
                 let (copy, cut) = view.read(cx).picture(room, &look);
@@ -107,7 +116,12 @@ impl Workspace {
             Subject::Text(view) => {
                 let (copy, cut) = view.read(cx).picture(room, &look);
                 let size = copy.natural_size(&look);
-                (cx.new(|_| copy).into(), size, cut)
+                let copy = cx.new(|_| copy);
+                if copy.read(cx).is_formatted() {
+                    copy.update(cx, |copy, cx| copy.markdown_document(cx));
+                    parsing = Some(copy.clone());
+                }
+                (copy.into(), size, cut)
             }
             Subject::Chart(view) => {
                 let (id, table, request) = {
@@ -134,11 +148,28 @@ impl Workspace {
             )
             .collect();
         cx.spawn_in(window, async move |_, cx| {
-            let Ok(taken) = cx.update(|_, cx| drawing::take(picture, cx)) else {
+            if let Some(text) = parsing {
+                let deadline = Instant::now() + PARSE_WAIT;
+                while cx
+                    .update(|_, cx| text.read(cx).is_parsing(cx))
+                    .unwrap_or(false)
+                    && Instant::now() < deadline
+                {
+                    cx.background_executor().timer(PARSE_POLL).await;
+                }
+            }
+            let Ok(taken) = cx.update(|_, cx| drawing::take(&picture, cx)) else {
                 return;
             };
+            let mut notes = notes;
             let written = match taken {
-                Ok(image) => {
+                Ok(drawing::Taken {
+                    image,
+                    cut_at_bottom,
+                }) => {
+                    if cut_at_bottom {
+                        notes.push("cut at the bottom edge".to_string());
+                    }
                     let path = path.clone();
                     cx.background_spawn(async move {
                         std::fs::write(&path, picture::png(&image)?).map_err(PictureError::from)

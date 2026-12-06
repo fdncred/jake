@@ -60,6 +60,22 @@ impl Picture {
     }
 }
 
+/// A picture as read back.
+pub struct Taken {
+    /// The caption and Block, cut out of the window.
+    pub image: RgbaImage,
+    /// Whether the Block ran past the tallest a picture can be, so its
+    /// bottom is cut off.
+    pub cut_at_bottom: bool,
+}
+
+/// A window as read back, and where the caption and Block were drawn in it.
+struct Drawn {
+    image: RgbaImage,
+    scale: f32,
+    bounds: Bounds<Pixels>,
+}
+
 /// How tall the caption is.
 fn caption_height(look: &Look, caption: Option<&str>) -> Pixels {
     caption.map_or(Pixels::ZERO, |caption| {
@@ -158,25 +174,61 @@ fn close_when_idle(handle: AnyWindowHandle, cx: &mut App) {
 /// Returns [`PictureError::Draw`] when the window cannot open or be read
 /// back, as on platforms without GPU readback, and
 /// [`PictureError::Empty`] when nothing was drawn.
-pub fn take(picture: Picture, cx: &mut App) -> Result<RgbaImage, PictureError> {
+pub fn take(picture: &Picture, cx: &mut App) -> Result<Taken, PictureError> {
     let look = cx.global::<Look>().clone();
+    let caption = picture.caption.as_deref();
+    let width = picture.size.width.max(caption_width(&look, caption));
+    // Never larger than a texture; a wider Block is cut at the right.
+    let largest = px(picture::largest_side(picture.scale));
+    let window_size = |height: Pixels| {
+        size(
+            (width + px(2. * MARGIN + SLACK)).min(largest),
+            height.min(largest),
+        )
+    };
+    let guessed =
+        window_size(picture.size.height + caption_height(&look, caption) + px(2. * MARGIN + SLACK));
+    let mut drawn = draw(picture, width, guessed, cx)?;
+    // A Block whose height was only guessed, as formatted Markdown's is,
+    // may run past the window: draw it again at the height it took.
+    let needed = drawn.bounds.bottom();
+    if needed > guessed.height && guessed.height < largest {
+        drawn = draw(picture, width, window_size(needed), cx)?;
+    }
+    let image = picture::crop(
+        &drawn.image,
+        (
+            f32::from(drawn.bounds.origin.x),
+            f32::from(drawn.bounds.origin.y),
+        ),
+        (
+            f32::from(drawn.bounds.size.width),
+            f32::from(drawn.bounds.size.height),
+        ),
+        drawn.scale,
+    )
+    .ok_or(PictureError::Empty)?;
+    Ok(Taken {
+        image,
+        cut_at_bottom: needed > largest,
+    })
+}
+
+/// Draws `picture`, `width` wide, in a window of `window_size` that is
+/// never shown, and reads the window back.
+fn draw(
+    picture: &Picture,
+    width: Pixels,
+    window_size: Size<Pixels>,
+    cx: &mut App,
+) -> Result<Drawn, PictureError> {
     let drawn = Rc::new(Cell::new(None));
     let view = PictureView {
         caption: picture.caption.clone(),
-        block: picture.block,
-        width: picture
-            .size
-            .width
-            .max(caption_width(&look, picture.caption.as_deref())),
+        block: picture.block.clone(),
+        width,
         drawn: drawn.clone(),
     };
-    let caption = caption_height(&look, picture.caption.as_deref());
-    // Never larger than a texture; a wider Block is cut at the right.
-    let largest = px(picture::largest_side(picture.scale));
-    let window_size = size(
-        (view.width + px(2. * MARGIN + SLACK)).min(largest),
-        (picture.size.height + caption + px(2. * MARGIN + SLACK)).min(largest),
-    );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.), px(0.)),
@@ -207,14 +259,11 @@ pub fn take(picture: Picture, cx: &mut App) -> Result<RgbaImage, PictureError> {
         })
         .map_err(draw_error);
     close_when_idle(handle.into(), cx);
-    let read = read?;
-    let (image, scale) = read.map_err(draw_error)?;
+    let (image, scale) = read?.map_err(draw_error)?;
     let bounds = drawn.get().ok_or(PictureError::Empty)?;
-    picture::crop(
-        &image,
-        (f32::from(bounds.origin.x), f32::from(bounds.origin.y)),
-        (f32::from(bounds.size.width), f32::from(bounds.size.height)),
+    Ok(Drawn {
+        image,
         scale,
-    )
-    .ok_or(PictureError::Empty)
+        bounds,
+    })
 }

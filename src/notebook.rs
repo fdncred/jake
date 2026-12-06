@@ -50,6 +50,8 @@ pub enum Output {
     Value(String),
     /// Text as it was shown, for output with no value NUON can write.
     Text(String),
+    /// Markdown, drawn formatted when opened.
+    Markdown(String),
     /// An error as it was shown.
     Error(String),
     /// A Note.
@@ -179,6 +181,7 @@ mod tests {
             outputs: vec![
                 Output::Value("[[name]; [a]]".into()),
                 Output::Text("plain".into()),
+                Output::Markdown("# Title".into()),
                 Output::Error("Error: boom".into()),
                 Output::Note("empty list".into()),
             ],

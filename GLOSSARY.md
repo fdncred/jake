@@ -132,6 +132,11 @@ _Avoid_: mode, render
 The columns `table` may use for its text when not given `--width`. There is
 no limit unless the setting names one, so no column is cut to `...`.
 
+**Markdown Block**:
+A text Block whose pipeline said its text is Markdown, drawn formatted. It
+can switch to its Source, the Markdown as written, and back to its Preview.
+_Avoid_: rendered Markdown, rich text
+
 **Terminal Block**:
 A Block showing the live screen of an external program that writes to the
 screen. When the program exits it becomes Text.

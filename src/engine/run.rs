@@ -251,8 +251,8 @@ impl Session {
                 if let Value::Error { error, .. } = value {
                     return Err(*error);
                 }
-                let body =
-                    Formatter::new(&self.engine_state, &self.stack, metadata.as_ref()).body(&value);
+                let body = Formatter::new(&self.engine_state, &self.stack, metadata.as_ref())
+                    .result(&value);
                 let value = Arc::new(value);
                 if let Some(mut body) = body {
                     add_table_text(
@@ -443,6 +443,7 @@ impl Session {
             );
             return Ok(Some(id));
         }
+        let markdown = crate::model::is_markdown(metadata.as_ref());
         let Some(reader) = stream.reader() else {
             return Ok(None);
         };
@@ -465,10 +466,14 @@ impl Session {
                     lines,
                 });
             } else {
+                let body = match markdown {
+                    true => Body::Markdown(lines),
+                    false => Body::Text(lines),
+                };
                 self.bridge.emit(
                     Block {
                         id: block,
-                        body: Body::Text(lines),
+                        body,
                         value: None,
                     },
                     false,

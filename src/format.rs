@@ -103,6 +103,24 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    /// The block body for a pipeline's whole result: as [`Self::body`]
+    /// gives it, except that a string whose content type says it is
+    /// Markdown shows as Markdown.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - The value a pipeline produced.
+    pub fn result(&self, value: &Value) -> Option<Body> {
+        match (value, self.body(value)) {
+            (Value::String { .. }, Some(Body::Text(lines)))
+                if crate::model::is_markdown(self.metadata.as_deref()) =>
+            {
+                Some(Body::Markdown(lines))
+            }
+            (_, body) => body,
+        }
+    }
+
     /// A list table from rows already built with [`Self::rows`].
     ///
     /// # Arguments
@@ -581,6 +599,28 @@ mod tests {
             Some(Body::Table(table)) => table,
             other => panic!("expected a table, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_markdown_string_shows_as_markdown() {
+        let engine_state = nu_cmd_lang::create_default_context();
+        let stack = Stack::new();
+        let metadata = PipelineMetadata {
+            content_type: Some("text/markdown".into()),
+            ..PipelineMetadata::default()
+        };
+        let formatter = Formatter::new(&engine_state, &stack, Some(&metadata));
+
+        let text = formatter.result(&Value::test_string("# Title"));
+        let number = formatter.result(&Value::test_int(1));
+        let nested = formatter.body(&Value::test_string("# Title"));
+
+        assert!(matches!(text, Some(Body::Markdown(_))));
+        assert!(matches!(number, Some(Body::Text(_))), "only strings");
+        assert!(
+            matches!(nested, Some(Body::Text(_))),
+            "body leaves it as text"
+        );
     }
 
     #[test]

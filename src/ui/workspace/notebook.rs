@@ -67,6 +67,7 @@ enum Kept {
         text: String,
     },
     Text(String),
+    Markdown(String),
     Error(String),
     Note(String),
 }
@@ -93,6 +94,7 @@ impl Kept {
                 let text = view.plain_text();
                 match (view.kind(), view.value()) {
                     (TextKind::Error, _) => Some(Self::Error(text)),
+                    (TextKind::Markdown, _) => Some(Self::Markdown(text)),
                     (TextKind::Plain | TextKind::Terminal, Some(value)) => Some(Self::Value {
                         value: value.clone(),
                         text,
@@ -114,6 +116,7 @@ impl Kept {
                     .map_or(Output::Text(text), Output::Value)
             }
             Self::Text(text) => Output::Text(text),
+            Self::Markdown(text) => Output::Markdown(text),
             Self::Error(text) => Output::Error(text),
             Self::Note(note) => Output::Note(note),
         }
@@ -127,6 +130,7 @@ impl Kept {
                     .map_or(Shown::Text(text), Shown::Markdown)
             }
             Self::Value { text, .. } | Self::Text(text) | Self::Error(text) => Shown::Text(text),
+            Self::Markdown(text) => Shown::Markdown(text),
             Self::Note(note) => Shown::Note(note),
         }
     }
@@ -168,6 +172,7 @@ fn read_notebook(path: &std::path::Path, snapshot: &Snapshot) -> anyhow::Result<
                         Err(_) => Some((Body::Text(lines(&nuon)), None)),
                     },
                     Output::Text(text) => Some((Body::Text(lines(&text)), None)),
+                    Output::Markdown(text) => Some((Body::Markdown(lines(&text)), None)),
                     Output::Error(text) => Some((Body::Error(lines(&text)), None)),
                     Output::Note(note) => Some((Body::Note(note.into()), None)),
                 })
@@ -760,5 +765,23 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::test_snapshot;
+
+    #[test]
+    fn markdown_is_kept_as_markdown() {
+        let snapshot = test_snapshot();
+        let kept = || Kept::Markdown("# Title".into());
+
+        let output = kept().into_output(&snapshot);
+        let shown = kept().into_shown(&snapshot);
+
+        assert_eq!(output, Output::Markdown("# Title".into()));
+        assert_eq!(shown, Shown::Markdown("# Title".into()));
     }
 }

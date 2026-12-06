@@ -249,6 +249,9 @@ impl Workspace {
             Some(Body::Text(lines)) => {
                 self.put_text_result(index, id, TextKind::Plain, lines, value, cx)
             }
+            Some(Body::Markdown(lines)) => {
+                self.put_text_result(index, id, TextKind::Markdown, lines, value, cx)
+            }
             Some(Body::Error(lines)) => {
                 self.put_text_result(index, id, TextKind::Error, lines, value, cx)
             }

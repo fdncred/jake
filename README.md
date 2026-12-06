@@ -34,6 +34,7 @@ defined in [GLOSSARY.md](GLOSSARY.md). The decisions behind the design are in
 | --- | --- |
 | A list of records, or a record | A Table in the chosen style, with `color_config` colors |
 | A string, number, date and so on | Text, styled as `table` would |
+| Markdown: text whose content type is `text/markdown` | Formatted, as a Markdown viewer shows it |
 | A streaming list or byte stream | Rows and lines appear as they arrive |
 | An error | Nushell's own report, on a red wash |
 | An external program writing to the screen | A live Terminal Block, frozen to text when it exits |
@@ -51,6 +52,19 @@ cells it has, the kinds of value in it (`filesize 40 · string 2`), its lowest
 and highest values, and for numbers, sizes, durations and dates a histogram
 of how they spread. With **Data bars** on in Settings, number, size and
 duration cells get a bar as long as their value, scaled to their column.
+
+### Markdown
+
+Text whose pipeline metadata names a Markdown content type is drawn
+formatted: headings, emphasis, lists and task lists, quotes, code blocks
+and tables. `to md` makes such text, and so does `open --raw` on a `.md`
+file; plain `open` parses the file into a table instead. Any string can be
+marked: `$text | metadata set --content-type text/markdown`. **Source**,
+under the Block, shows the Markdown as written, and **Preview** formats it
+again. Images written into the Markdown as `data:` URLs are shown, though
+not in Pictures; images from files or the web are not, and nothing is
+fetched from the network. A Picture draws it as it is shown; notebooks and
+Markdown exports keep it as Markdown.
 
 ### Refining a result
 
@@ -190,7 +204,7 @@ Live button until then, and colors from `ls`, as well as Charts and the
 Explorer, come back as plain Tables. **File > Export as Nushell Script**
 writes the sources alone as a `.nu` file, and **File > Export as Markdown**
 writes each source as a code block with its output under it, tables as
-Markdown tables.
+Markdown tables and Markdown as it is.
 
 ### The Scope Panel
 
@@ -274,7 +288,8 @@ only `GIT_PAGER` is set.
 - **File > Save Result as PNG** saves a Picture: the table you selected
   cells in, or else the last Block, drawn whole under the pipeline that made
   it, in the current theme. A table or text too long for one picture keeps
-  its first rows or lines, and one too wide is cut at the right edge; the
+  its first rows or lines, formatted Markdown too long for one is cut at the
+  bottom edge, and anything too wide is cut at the right edge; the
   notification says so. Terminal
   Blocks and questions cannot be saved this way, and on Linux, where GPUI
   cannot read a window back, nothing can.

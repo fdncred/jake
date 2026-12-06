@@ -732,12 +732,32 @@ pub enum Body {
     Table(Table),
     /// Text: a string, a plain value, captured output.
     Text(Vec<Line>),
+    /// Text whose content type says it is Markdown, as `open --raw` gives
+    /// for a `.md` file and `to md` makes.
+    Markdown(Vec<Line>),
     /// A nushell error or warning, as nushell reports it.
     Error(Vec<Line>),
     /// A program running in a pseudo-terminal; it becomes text when it exits.
     Terminal(Arc<LiveTerminal>),
     /// A muted note, such as `empty list`.
     Note(SharedString),
+}
+
+/// Whether pipeline metadata says its data is Markdown: a content type of
+/// `text/markdown` or `text/x-markdown`, with or without parameters.
+///
+/// # Arguments
+///
+/// * `metadata` - The metadata a pipeline's result came with.
+pub fn is_markdown(metadata: Option<&PipelineMetadata>) -> bool {
+    metadata
+        .and_then(|metadata| metadata.content_type.as_deref())
+        .and_then(|content_type| content_type.split(';').next())
+        .map(str::trim)
+        .is_some_and(|essence| {
+            essence.eq_ignore_ascii_case("text/markdown")
+                || essence.eq_ignore_ascii_case("text/x-markdown")
+        })
 }
 
 /// One output block of an Entry.
@@ -896,6 +916,21 @@ mod tests {
         assert!(table.has_tall_rows());
         assert_eq!(table.rows[0].cells[0].line_count(), 1);
         assert_eq!(table.rows[0].cells[1].line_count(), 3);
+    }
+
+    #[test]
+    fn markdown_is_known_by_its_content_type() {
+        let typed = |content_type: &str| PipelineMetadata {
+            content_type: Some(content_type.into()),
+            ..PipelineMetadata::default()
+        };
+
+        assert!(is_markdown(Some(&typed("text/markdown"))));
+        assert!(is_markdown(Some(&typed("Text/Markdown; charset=UTF-8"))));
+        assert!(is_markdown(Some(&typed("text/x-markdown"))));
+        assert!(!is_markdown(Some(&typed("text/plain"))));
+        assert!(!is_markdown(Some(&PipelineMetadata::default())));
+        assert!(!is_markdown(None));
     }
 
     #[test]

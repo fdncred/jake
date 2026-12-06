@@ -18,7 +18,9 @@ use jake::ui::{Look, Workspace, actions};
 gpui::assets::icon_assets!(
     ExtraIcons,
     [
+        BookOpen,
         ChartColumn,
+        CodeXml,
         Copy,
         Download,
         Eraser,
