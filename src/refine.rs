@@ -255,7 +255,7 @@ pub fn base<'a>(source: &'a str, pipeline: Option<&Pipeline>, through: Option<us
         && pipeline.stages.get(last).is_some_and(|stage| {
             matches!(
                 stage.label.split_whitespace().next(),
-                Some("table" | "chart")
+                Some("table" | "chart" | "explore")
             )
         });
     let last = if ends_in_display { last - 1 } else { last };

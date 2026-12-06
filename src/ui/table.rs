@@ -15,7 +15,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Div, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, TextRun,
+    Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, TextRun,
     UniformListScrollHandle, WeakEntity, Window, div, list, px, relative, uniform_list,
 };
 use nu_protocol::Value;
@@ -69,6 +69,12 @@ enum MenuTarget {
     Cell(usize, usize),
 }
 
+/// What `explore` keeps: the levels above the one shown, outermost first.
+#[derive(Default)]
+struct Explorer {
+    above: Vec<TableView>,
+}
+
 /// One table block.
 pub struct TableView {
     id: BlockId,
@@ -111,6 +117,10 @@ pub struct TableView {
     /// Cells marked as changed by a Live Entry's last run, or as added or
     /// removed in a Comparison.
     marks: Marks,
+    /// Set when `explore` opened it: nested values open in its place.
+    explorer: Option<Explorer>,
+    /// Scroll to the last row at the next draw, as `explore --tail` asks.
+    to_end: bool,
 }
 
 impl EventEmitter<TableEvent> for TableView {}
@@ -155,8 +165,129 @@ impl TableView {
             bars: bar_extents(&table),
             profile: None,
             marks: Marks::new(),
+            explorer: None,
+            to_end: false,
             table,
         }
+    }
+
+    /// Opens nested values in its place rather than as Blocks of their own,
+    /// with the way back above it, as `explore` does.
+    ///
+    /// # Arguments
+    ///
+    /// * `tail` - Start at the last row.
+    pub fn explore(&mut self, tail: bool) {
+        self.explorer = Some(Explorer::default());
+        self.to_end = tail;
+    }
+
+    /// Whether `explore` opened it.
+    pub fn exploring(&self) -> bool {
+        self.explorer.is_some()
+    }
+
+    /// Shows a nested value in its place, one level down, keeping the
+    /// level it leaves to go back to.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Where the value came from, such as `[3].files`.
+    /// * `table` - The value as a table.
+    /// * `value` - The value.
+    pub fn enter(
+        &mut self,
+        title: SharedString,
+        table: Table,
+        value: Arc<Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut explorer) = self.explorer.take() else {
+            return;
+        };
+        let mut level = Self::new(self.id, table, Some(value), self.abbreviated).with_title(title);
+        level.expanded = self.expanded;
+        explorer.above.push(std::mem::replace(self, level));
+        self.explorer = Some(explorer);
+        cx.notify();
+    }
+
+    /// Goes back up to the level at `depth`, the top being 0.
+    fn leave_to(&mut self, depth: usize, cx: &mut Context<Self>) {
+        let Some(mut explorer) = self.explorer.take() else {
+            return;
+        };
+        if depth >= explorer.above.len() {
+            self.explorer = Some(explorer);
+            return;
+        }
+        explorer.above.truncate(depth + 1);
+        let Some(mut level) = explorer.above.pop() else {
+            return;
+        };
+        level.explorer = Some(explorer);
+        level.expanded = self.expanded;
+        *self = level;
+        cx.notify();
+    }
+
+    /// The way back up, above an explored table: each level a link, the
+    /// one shown last.
+    fn render_trail(&self, explorer: &Explorer, look: &Look, cx: &mut Context<Self>) -> Div {
+        let palette = &look.palette;
+        let titles: Vec<&str> = explorer
+            .above
+            .iter()
+            .map(|level| level.title.as_deref().unwrap_or(""))
+            .chain([self.title.as_deref().unwrap_or("")])
+            .collect();
+        // Each title is its whole path, so a level's step is what it adds
+        // to the title above it.
+        let step = |depth: usize| -> SharedString {
+            match depth.checked_sub(1) {
+                None => "top".into(),
+                Some(above) => {
+                    let title = titles[depth];
+                    title
+                        .strip_prefix(titles[above])
+                        .unwrap_or(title)
+                        .to_string()
+                        .into()
+                }
+            }
+        };
+        let depth = explorer.above.len();
+        let separator = || div().text_color(palette.faint).child(">");
+        let mut trail = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .font_family(look.mono_font.clone())
+            .text_size(look.font_size * 0.85);
+        for level in 0..depth {
+            trail = trail
+                .child(
+                    Button::new(("trail", level))
+                        .ghost()
+                        .xsmall()
+                        .label(step(level))
+                        .tooltip("Go back to this level")
+                        .on_click(cx.listener(move |this, _, _, cx| this.leave_to(level, cx))),
+                )
+                .child(separator());
+        }
+        trail
+            .child(div().text_color(palette.accent).child(step(depth)))
+            .when(depth == 0, |this| {
+                this.child(
+                    div()
+                        .pl_2()
+                        .font_family(look.ui_font.clone())
+                        .text_color(palette.faint)
+                        .child("Click a nested value to open it here"),
+                )
+            })
     }
 
     /// Shows `table` in place of what it showed, as a Live Entry's new
@@ -714,7 +845,11 @@ impl TableView {
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        if nested && (event.click_count == 2 || event.modifiers.platform) {
+                        // The explorer opens a nested value at one click.
+                        let opens = event.click_count == 2
+                            || event.modifiers.platform
+                            || this.explorer.is_some();
+                        if nested && opens {
                             this.open_nested(row, column, cx);
                             return;
                         }
@@ -1204,6 +1339,14 @@ impl Render for TableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
         self.measure(&look, window);
+        if std::mem::take(&mut self.to_end)
+            && let Some(last) = self.display_rows().checked_sub(1)
+        {
+            match &self.rows_list {
+                Some(rows_list) if self.variable => rows_list.scroll_to_reveal_item(last),
+                Some(_) | None => self.scroll.scroll_to_item(last, ScrollStrategy::Bottom),
+            }
+        }
         let palette = &look.palette;
         let rule = look.table_lines;
         let lines = look.table_style == TableStyle::Lines;
@@ -1294,19 +1437,21 @@ impl Render for TableView {
             frame.into_any_element()
         };
 
+        let heading = match &self.explorer {
+            Some(explorer) => Some(self.render_trail(explorer, &look, cx)),
+            None => self.title.clone().map(|title| {
+                div()
+                    .font_family(look.mono_font.clone())
+                    .text_size(look.font_size * 0.85)
+                    .text_color(palette.muted)
+                    .child(title)
+            }),
+        };
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .when_some(self.title.clone(), |this, title| {
-                this.child(
-                    div()
-                        .font_family(look.mono_font.clone())
-                        .text_size(look.font_size * 0.85)
-                        .text_color(palette.muted)
-                        .child(title),
-                )
-            })
+            .children(heading)
             .child(div().flex().child(frame))
             .child(
                 div()

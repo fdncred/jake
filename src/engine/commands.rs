@@ -23,8 +23,8 @@ use crate::model::{Block, Body, Line, TableRequest};
 /// Width costs `table` nothing; it only stops columns being cut to `...`.
 pub(crate) const UNLIMITED_WIDTH: i64 = 1_000_000;
 
-/// Replaces `print`, `clear`, `term size`, `table` and `run-external` with
-/// jake's.
+/// Replaces `print`, `clear`, `term size`, `table`, `run-external`,
+/// `input` and `input list` with jake's, and adds `chart` and `explore`.
 ///
 /// # Errors
 ///
@@ -36,6 +36,8 @@ pub(crate) fn add_jake_commands(engine_state: &mut EngineState, bridge: Arc<Brid
     let term_size = original(engine_state, "term size")?;
     let table = original(engine_state, "table")?;
     let external = original(engine_state, "run-external")?;
+    let input = original(engine_state, "input")?;
+    let input_list = original(engine_state, "input list")?;
 
     let mut working_set = StateWorkingSet::new(engine_state);
     working_set.add_decl(Box::new(Print {
@@ -54,6 +56,15 @@ pub(crate) fn add_jake_commands(engine_state: &mut EngineState, bridge: Arc<Brid
         inner: table,
         bridge: bridge.clone(),
     }));
+    working_set.add_decl(Box::new(super::ask::Input {
+        inner: input,
+        bridge: bridge.clone(),
+    }));
+    working_set.add_decl(Box::new(super::ask::InputList {
+        inner: input_list,
+        bridge: bridge.clone(),
+    }));
+    working_set.add_decl(Box::new(super::ask::Explore));
     working_set.add_decl(Box::new(super::run::External {
         inner: external,
         bridge,

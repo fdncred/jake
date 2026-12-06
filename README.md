@@ -136,6 +136,36 @@ Anything else is compared line by line, a table as its aligned text: lines
 only the first has are marked `-`, lines only the second has `+`, with three
 lines of context around each change.
 
+### Questions
+
+`input` shows its prompt and a field in the Entry, and the pipeline waits
+for Enter. With `--default`, an empty answer gives the default; with
+`--suppress-output` or `--numchar` the field hides what is typed, and the
+answered Block shows `(hidden)` rather than the text. `--numchar N` answers
+as soon as N characters are typed.
+
+`input list` shows its choices, a table's in aligned columns. Click a choice
+or press Enter to pick the highlighted one; Up and Down move, and Esc or
+**Pick nothing** returns nothing. With `--multi`, a click or Space toggles a
+choice, `a` toggles them all and Enter or **Answer** returns the picks.
+`--fuzzy` adds a filter field that narrows the choices as you type, best
+match first, honoring `--case-sensitive` and `--per-column`. `--index`,
+`--display` and `--no-table` work as in `nu`.
+
+The keyboard moves to the question when it was in the prompt, and back once
+it is answered. **Stop** ends the wait. A question cannot be answered in a
+Stage preview or a Live rerun, so there `input` fails at once.
+
+### Exploring
+
+`explore` opens its input as a table whose nested values open in its place
+at one click. A line above it leads back: `top > .a > [3]`, each level a link.
+`--head false` hides the column names, `--index` numbers a list's rows and
+`--tail` starts at the last row. The Entry ends at once, so the prompt stays
+free while you explore; `--peek` is not supported yet. Anywhere but the end
+of a pipeline, `explore` passes its input on unchanged. See
+[ADR 0007](docs/adr/0007-explore-does-not-wait.md).
+
 ### Drawn or Text
 
 Every table Block has two views:
@@ -317,8 +347,9 @@ your clipboard is restored afterwards.
 
 ## Not yet
 
-- `input` and `explore` need the process's own terminal, which jake does not
-  have. They could run in a Terminal Block later, through `nu` fed NUON.
+- `input listen` and `input --bytes-until-any` need the process's own
+  terminal, which jake does not have. `explore --peek` does not return a
+  cell.
 - The `display_output` hook is not run, and `print -n` does not hold its line
   open.
 - Past entries keep the full prompt; the transient prompt is not used.

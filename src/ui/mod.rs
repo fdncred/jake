@@ -1,6 +1,7 @@
 //! The window: menus, toolbar, transcript, prompt editor and status bar.
 
 pub mod actions;
+mod ask;
 mod chart;
 mod editor;
 mod inspector;

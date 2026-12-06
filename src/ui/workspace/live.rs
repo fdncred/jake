@@ -275,7 +275,10 @@ impl Workspace {
             BlockView::Text(text) => {
                 text.read(cx).id() == id && text.read(cx).plain_text() == note.as_ref()
             }
-            BlockView::Table(_) | BlockView::Terminal(_) | BlockView::Chart(_) => false,
+            BlockView::Table(_)
+            | BlockView::Terminal(_)
+            | BlockView::Chart(_)
+            | BlockView::Ask(_) => false,
         });
         let view = note_text_view(id, note, value, cx);
         self.put_view(index, id, view, cx);
@@ -312,6 +315,7 @@ impl Workspace {
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
                 | BlockView::Chart(_)
+                | BlockView::Ask(_)
                 | BlockView::Note(_) => None,
             });
         match shown {

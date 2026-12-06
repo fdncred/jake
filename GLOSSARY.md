@@ -16,13 +16,19 @@ its Blocks, and how it ended.
 _Avoid_: Command, cell, run
 
 **Block**:
-One piece of an Entry's output: a Table, Text, a Terminal Block, an error, or
-a Note.
+One piece of an Entry's output: a Table, Text, a Terminal Block, an Ask Block,
+an error, or a Note.
 _Avoid_: Output, result, cell
 
 **Note**:
 A muted one-line Block that stands in for output with nothing to draw, such as
 an empty list.
+
+**Ask Block**:
+A Block that asks a question for a running pipeline, as `input` and `input
+list` do, and waits for the answer. Once answered it shows the answer, or
+`(hidden)` for a secret one.
+_Avoid_: Prompt (the Prompt is where pipelines are typed), dialog
 
 **Prompt Editor**:
 The multi-line editor at the bottom of the window where pipelines are typed.
@@ -66,7 +72,17 @@ _Avoid_: Maximize, unfold
 
 **Nested Value**:
 A list or record inside a Table cell, shown as `[table N rows]`; opening it
-adds it as its own titled Block.
+adds it as its own titled Block, or in an Explorer takes the Table's place.
+
+**Explorer**:
+A Table opened by `explore`: a Nested Value opens in its place at one click,
+and the Trail above it leads back.
+_Avoid_: Pager
+
+**Trail**:
+The line above an Explorer naming each level opened, from `top` down, each a
+link back to its level.
+_Avoid_: Breadcrumbs, path
 
 **Nested Table**:
 A Nested Value drawn as a Table inside its cell, as `table --expand` asks.

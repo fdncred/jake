@@ -246,7 +246,7 @@ mod tests {
     fn input_commands_are_found() {
         let engine_state = &test_snapshot().engine_state;
 
-        let asking = ["input", "ls | get name | input list"];
+        let asking = ["input", "ls | get name | input list", "ls | explore"];
         let quiet = ["ls", "'input' | str length", "help input"];
 
         for source in asking {

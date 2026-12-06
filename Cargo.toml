@@ -51,6 +51,9 @@ dirs = "6.0"
 log = "0.4"
 # Line diffs for comparing two results. Already in the tree via nushell.
 similar = "2.7"
+# Fuzzy matching for `input list --fuzzy`, as nushell's own matches. Already in
+# the tree via nushell.
+nucleo-matcher = "0.3.1"
 # The diagnostic trait nushell's parse and compile errors implement.
 miette = "7"
 # Watches a Live Entry's directory. Already in the tree via nushell's `watch`;

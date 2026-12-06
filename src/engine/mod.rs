@@ -5,6 +5,7 @@
 //! [`EngineEvent`]s on an async channel. Output streams to the UI as it is
 //! produced, one block at a time.
 
+mod ask;
 mod boot;
 mod commands;
 mod prompt;
@@ -22,6 +23,7 @@ use nu_protocol::engine::{EngineState, Stack};
 
 use crate::model::{Block, BlockId, Body, Column, EntryId, Line, Row};
 
+pub use ask::Reply;
 pub use boot::BootOptions;
 pub(crate) use commands::table_lines;
 
@@ -187,6 +189,17 @@ pub enum EngineEvent {
     Finished(Box<Finished>),
     /// A background job changed the prompt with `commandline set-prompt`.
     Prompt(Box<Prompt>),
+    /// `input` or `input list` asks a question and waits for its answer.
+    Ask {
+        /// The Entry that asks.
+        entry: EntryId,
+        /// The Ask Block's id.
+        block: BlockId,
+        /// The question.
+        question: Box<crate::ask::Question>,
+        /// Where the answer goes.
+        reply: Reply,
+    },
     /// `clear` ran: the transcript empties.
     Clear,
     /// `exit` ran.
@@ -213,6 +226,12 @@ pub(crate) fn muted<T>(f: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore(MUTED.replace(true));
     f()
+}
+
+/// Whether this thread runs a Probe or a Live rerun, which nobody can
+/// answer a question for.
+pub(crate) fn muted_here() -> bool {
+    MUTED.get()
 }
 
 /// State the engine thread and jake's own commands share: where output goes.

@@ -4831,6 +4831,7 @@ dependencies = [
  "nu-protocol",
  "nu-std",
  "nu-utils",
+ "nucleo-matcher",
  "nuon",
  "reedline",
  "serde",

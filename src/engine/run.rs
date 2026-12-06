@@ -483,6 +483,9 @@ impl Session {
             metadata
                 .custom
                 .remove(crate::chart::ChartRequest::METADATA_KEY);
+            metadata
+                .custom
+                .remove(crate::model::ExploreRequest::METADATA_KEY);
         }
         let budget = self
             .stack

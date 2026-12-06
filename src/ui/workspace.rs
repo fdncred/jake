@@ -24,6 +24,7 @@ use gpui::{
 use nu_protocol::Value;
 
 use super::actions::{self, CONTEXT};
+use super::ask::{AskEvent, AskView};
 use super::chart::{ChartEvent, ChartView};
 use super::editor::{PromptEditor, PromptEvent, highlight_lines};
 use super::inspector::{StageStrip, StripEvent, StripMode};
@@ -37,7 +38,8 @@ use crate::engine::{
     self, BootOptions, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot, Status,
 };
 use crate::model::{
-    Block, BlockId, Body, EntryId, Line, Span, Table, TableRequest, TextStyle, plain_text,
+    Block, BlockId, Body, EntryId, ExploreRequest, Line, Span, Table, TableRequest, TextStyle,
+    plain_text,
 };
 use crate::refine::{self, Refinement};
 use crate::settings::{
@@ -66,6 +68,7 @@ enum BlockView {
     Text(Entity<TextView>),
     Terminal(Entity<TerminalView>),
     Chart(Entity<ChartView>),
+    Ask(Entity<AskView>),
     Note(SharedString),
 }
 
@@ -76,7 +79,7 @@ impl BlockView {
             Self::Table(view) => view.read(cx).value().cloned(),
             Self::Text(view) => view.read(cx).value().cloned(),
             Self::Chart(view) => view.read(cx).table().read(cx).value().cloned(),
-            Self::Terminal(_) | Self::Note(_) => None,
+            Self::Terminal(_) | Self::Ask(_) | Self::Note(_) => None,
         }
     }
 }
@@ -361,7 +364,16 @@ impl Workspace {
                 block,
                 lines,
             } => self.freeze_terminal(entry, block, lines, window, cx),
-            EngineEvent::Finished(finished) => self.on_finished(*finished, cx),
+            EngineEvent::Ask {
+                entry,
+                block,
+                question,
+                reply,
+            } => self.add_ask(entry, block, *question, reply, window, cx),
+            EngineEvent::Finished(finished) => {
+                self.close_asks(finished.entry, window, cx);
+                self.on_finished(*finished, cx);
+            }
             EngineEvent::Prompt(prompt) => {
                 self.prompt = *prompt;
                 cx.notify();
@@ -425,6 +437,7 @@ impl Workspace {
                             | BlockView::Text(_)
                             | BlockView::Terminal(_)
                             | BlockView::Chart(_)
+                            | BlockView::Ask(_)
                             | BlockView::Note(_) => None,
                         });
                 if let Some(view) = view {
@@ -498,6 +511,7 @@ impl Workspace {
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
                 | BlockView::Chart(_)
+                | BlockView::Ask(_)
                 | BlockView::Note(_) => None,
             })
     }
@@ -513,6 +527,7 @@ impl Workspace {
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
                 | BlockView::Chart(_)
+                | BlockView::Ask(_)
                 | BlockView::Note(_) => None,
             })
     }
@@ -530,6 +545,7 @@ impl Workspace {
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
                 | BlockView::Chart(_)
+                | BlockView::Ask(_)
                 | BlockView::Note(_) => None,
             })
     }
@@ -578,26 +594,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let index = match self.position(entry) {
-            Some(index) => index,
-            None => {
-                self.entries.insert(
-                    0,
-                    Entry::new(
-                        entry,
-                        Vec::new(),
-                        SharedString::default(),
-                        EntryState::Done {
-                            status: Status::Done,
-                            exit_code: 0,
-                            duration: Duration::ZERO,
-                        },
-                    ),
-                );
-                self.list.splice(0..0, 1);
-                0
-            }
-        };
+        let index = self.entry_index(entry);
         let Block { id, body, value } = block;
         let view = match body {
             Body::Table(table) => self.table_block_view(entry, index, id, table, value, cx),
@@ -642,6 +639,107 @@ impl Workspace {
         self.list.remeasure_items(index..index + 1);
     }
 
+    /// Where `entry` is, adding a startup Entry first for output that came
+    /// before any Entry was submitted, such as from config files or after
+    /// `clear`.
+    fn entry_index(&mut self, entry: EntryId) -> usize {
+        if let Some(index) = self.position(entry) {
+            return index;
+        }
+        self.entries.insert(
+            0,
+            Entry::new(
+                entry,
+                Vec::new(),
+                SharedString::default(),
+                EntryState::Done {
+                    status: Status::Done,
+                    exit_code: 0,
+                    duration: Duration::ZERO,
+                },
+            ),
+        );
+        self.list.splice(0..0, 1);
+        0
+    }
+
+    /// Shows a question the running Entry asks, and gives it the keyboard
+    /// when the prompt had it, as a terminal does.
+    fn add_ask(
+        &mut self,
+        entry: EntryId,
+        block: BlockId,
+        question: crate::ask::Question,
+        reply: crate::engine::Reply,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self.entry_index(entry);
+        let view = cx.new(|cx| AskView::new(block, question, reply, window, cx));
+        cx.subscribe_in(
+            &view,
+            window,
+            move |this, view, event, window, cx| match event {
+                AskEvent::Answered => {
+                    this.give_back_keyboard(view, window, cx);
+                    this.remeasure(entry);
+                }
+            },
+        )
+        .detach();
+        if self
+            .editor
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+        {
+            window.focus(&view.focus_handle(cx), cx);
+        }
+        self.entries[index].blocks.push(BlockView::Ask(view));
+        self.list.remeasure_items(index..index + 1);
+    }
+
+    /// Moves the keyboard back to the prompt when an Ask Block had it.
+    /// An answered Block drops its field, so nothing may hold it any more.
+    fn give_back_keyboard(
+        &mut self,
+        ask: &Entity<AskView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.focused(cx).is_none() || ask.focus_handle(cx).contains_focused(window, cx) {
+            self.editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+        }
+    }
+
+    /// Stops the questions an Entry still asks, once it has ended.
+    fn close_asks(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        let asking: Vec<Entity<AskView>> = self.entries[index]
+            .blocks
+            .iter()
+            .filter_map(|view| match view {
+                BlockView::Ask(ask) if ask.read(cx).asking() => Some(ask.clone()),
+                BlockView::Ask(_)
+                | BlockView::Table(_)
+                | BlockView::Text(_)
+                | BlockView::Terminal(_)
+                | BlockView::Chart(_)
+                | BlockView::Note(_) => None,
+            })
+            .collect();
+        for ask in asking {
+            let had_keyboard = ask.focus_handle(cx).contains_focused(window, cx);
+            ask.update(cx, |ask, cx| ask.close(cx));
+            if had_keyboard {
+                self.give_back_keyboard(&ask, window, cx);
+            }
+        }
+    }
+
     /// The view a table Block opens in: drawn, or as Text with the drawn
     /// view kept aside when its text came with it.
     fn table_block_view(
@@ -657,8 +755,13 @@ impl Workspace {
         let text = table.text.take();
         let request = table.request.clone();
         let chart = ChartRequest::from_metadata(table.metadata.as_deref());
+        let explore = ExploreRequest::from_metadata(table.metadata.as_deref());
         let drawn = cx.new(|_| TableView::new(id, table, value.clone(), abbreviated));
         self.watch_table(&drawn, entry, cx);
+        if let Some(request) = explore {
+            drawn.update(cx, |drawn, _| drawn.explore(request.tail));
+            return BlockView::Table(drawn);
+        }
         if let Some(request) = chart {
             let chart = self.chart_view(entry, &drawn, request, cx);
             self.entries[index].alternates.push(BlockView::Table(drawn));
@@ -1109,6 +1212,7 @@ impl Workspace {
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
                 | BlockView::Chart(_)
+                | BlockView::Ask(_)
                 | BlockView::Note(_) => None,
             })
         });
@@ -1135,6 +1239,7 @@ impl Workspace {
                 | BlockView::Text(_)
                 | BlockView::Terminal(_)
                 | BlockView::Chart(_)
+                | BlockView::Ask(_)
                 | BlockView::Note(_) => None,
             }));
         }
@@ -1164,6 +1269,12 @@ impl Workspace {
         let Some(Body::Table(table)) = formatter.body(&value) else {
             return;
         };
+        if parent.read(cx).exploring() {
+            parent.update(cx, |parent, cx| parent.enter(title, table, value, cx));
+            self.list.remeasure_items(index..index + 1);
+            cx.notify();
+            return;
+        }
         let abbreviated = cx.global::<Look>().abbreviated_rows;
         let id = self.local_block_id();
         let view =
@@ -1621,6 +1732,7 @@ impl Workspace {
                     BlockView::Chart(view) => whole_table(view.read(cx).table()),
                     BlockView::Text(view) => view.read(cx).plain_text(),
                     BlockView::Terminal(view) => view.read(cx).plain_text(),
+                    BlockView::Ask(view) => view.read(cx).plain_text(),
                     BlockView::Note(note) => note.to_string(),
                 };
                 out.push_str(&text);
@@ -1636,7 +1748,10 @@ impl Workspace {
             entry.blocks.iter().rev().find_map(|block| match block {
                 BlockView::Table(view) => Some((entry.id, Ok(view.clone()))),
                 BlockView::Text(view) => Some((entry.id, Err(view.clone()))),
-                BlockView::Terminal(_) | BlockView::Chart(_) | BlockView::Note(_) => None,
+                BlockView::Terminal(_)
+                | BlockView::Chart(_)
+                | BlockView::Ask(_)
+                | BlockView::Note(_) => None,
             })
         });
         match last {
@@ -1759,6 +1874,7 @@ impl Workspace {
                     BlockView::Text(view) => view.clone().into_any_element(),
                     BlockView::Terminal(view) => view.clone().into_any_element(),
                     BlockView::Chart(view) => view.clone().into_any_element(),
+                    BlockView::Ask(view) => view.clone().into_any_element(),
                     BlockView::Note(note) => div()
                         .text_color(palette.faint)
                         .italic()
@@ -2467,6 +2583,7 @@ fn view_id(view: &BlockView, cx: &App) -> Option<BlockId> {
         BlockView::Text(text) => Some(text.read(cx).id()),
         BlockView::Terminal(terminal) => Some(terminal.read(cx).id()),
         BlockView::Chart(chart) => Some(chart.read(cx).id()),
+        BlockView::Ask(ask) => Some(ask.read(cx).id()),
         BlockView::Note(_) => None,
     }
 }

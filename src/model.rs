@@ -458,6 +458,27 @@ impl TableRequest {
     }
 }
 
+/// What an `explore` call asks of the explorer, beyond the `table` flags
+/// its other flags become. Each field is named after its flag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, FromValue, IntoValue)]
+pub struct ExploreRequest {
+    /// `--tail`: start at the last row.
+    pub tail: bool,
+}
+
+impl ExploreRequest {
+    /// The key of `PipelineMetadata::custom` that carries a request.
+    pub const METADATA_KEY: &'static str = "jake_explore";
+
+    /// The request that came with a value, if `explore` sent it.
+    pub fn from_metadata(metadata: Option<&PipelineMetadata>) -> Option<Self> {
+        metadata?
+            .custom
+            .get(Self::METADATA_KEY)
+            .and_then(|value| Self::from_value(value.clone()).ok())
+    }
+}
+
 /// A table, as `table` lays one out.
 #[derive(Clone, Debug)]
 pub struct Table {
