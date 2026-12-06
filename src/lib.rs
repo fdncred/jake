@@ -12,5 +12,6 @@ pub mod engine;
 pub mod format;
 pub mod model;
 pub mod settings;
+pub mod stages;
 pub mod stdio;
 pub mod ui;

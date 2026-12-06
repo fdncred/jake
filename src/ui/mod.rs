@@ -2,6 +2,7 @@
 
 pub mod actions;
 mod editor;
+mod inspector;
 pub mod palette;
 mod table;
 mod terminal;

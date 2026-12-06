@@ -46,6 +46,26 @@ tables show the first and last rows around "... N more rows", as `nu` does.
 Double-click (or cmd-click) a `[table N rows]` cell to open the nested value
 as its own Block.
 
+### Stages
+
+An Entry whose pipeline has more than one Stage gets a **Stages** button.
+It opens a Stage Strip: each command between the pipes, with what it passed
+on, such as `ls 42 rows > where size > 1kb 7 rows > first 3 3 rows`. Click a
+Stage to see its output as a Block above the result; click it again to hide
+it.
+
+The Stages run again on a copy of the Session, so nothing they do reaches the
+transcript, history or `$ans`. Only Stages that read and compute run on
+their own. A Stage that writes, prints, waits, uses the network or runs a
+custom command or external program shows **run** instead, and runs, with
+whatever it does, only when clicked. The last Stage shows the Entry's own
+result. The others show what they pass on now: `ls` after a file changed
+shows the change. See
+[ADR 0005](docs/adr/0005-probes-run-stages-again.md).
+
+While you type a pipeline, a strip above the prompt previews the same counts
+for its Stages that are safe to run.
+
 ### Drawn or Text
 
 Every table Block has two views:
@@ -215,9 +235,10 @@ JAKE_SNAPSHOT=out.png JAKE_SNAPSHOT_RUN=$'ls\nsys host' ./target/debug/jake
 ```
 
 `JAKE_SNAPSHOT_AFTER=ms` takes the picture while the last pipeline is still
-running. `JAKE_SNAPSHOT_KEYS='h i enter'` types keys,
-`JAKE_SNAPSHOT_SCROLL=x,y,dx,dy` scrolls the wheel and
-`JAKE_SNAPSHOT_DRAG=x1,y1,x2,y2` drags the mouse. With
+running. After the pipelines, `JAKE_SNAPSHOT_SCROLL=x,y,dx,dy` scrolls the
+wheel, `JAKE_SNAPSHOT_DRAG=x1,y1,x2,y2` drags the mouse,
+`JAKE_SNAPSHOT_CLICKS='x,y;x,y'` clicks, and `JAKE_SNAPSHOT_KEYS='h i enter'`
+types keys, in that order. With
 `JAKE_SNAPSHOT_CLIPBOARD=1`, whatever was copied is saved next to the PNG and
 your clipboard is restored afterwards.
 
@@ -234,8 +255,8 @@ your clipboard is restored afterwards.
   session but leaves the old one running.
 - On Windows a Terminal Block draws a synchronized update a program never
   ends only once more output arrives, not after a timeout.
-- On Windows, jake builds and its tests pass, but the window has not been
-  used at a keyboard yet: the menu bar, the ctrl keys and the hidden console
-  are untried by hand.
-- On Linux, jake builds and its tests pass (Ubuntu under WSL), but its window
-  has not been opened there yet.
+- Windows and Linux were last built and tested with jake's first version;
+  everything since (Stages and later) has been tried on macOS only. On
+  Windows the window has not been used at a keyboard yet: the menu bar, the
+  ctrl keys and the hidden console are untried by hand. On Linux (Ubuntu
+  under WSL) the window has not been opened yet.

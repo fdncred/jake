@@ -36,6 +36,8 @@ const MENU_ROWS: usize = 10;
 pub enum PromptEvent {
     /// The user ran a complete pipeline.
     Submit(String),
+    /// The text changed.
+    Changed,
 }
 
 /// The open completion menu.
@@ -143,6 +145,11 @@ impl PromptEditor {
         });
     }
 
+    /// The text being edited.
+    pub fn text(&self, cx: &gpui::App) -> String {
+        self.state.read(cx).value().to_string()
+    }
+
     /// Inserts text at the caret, as typing does.
     pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text: SharedString = text.to_string().into();
@@ -170,9 +177,8 @@ impl PromptEditor {
         match event {
             InputEvent::PressEnter { shift: false, .. } => self.submit(window, cx),
             InputEvent::Change => {
-                if self.menu.take().is_some() {
-                    cx.notify();
-                }
+                self.menu = None;
+                cx.emit(PromptEvent::Changed);
                 cx.notify();
             }
             InputEvent::PressEnter { shift: true, .. } | InputEvent::Focus | InputEvent::Blur => {}

@@ -27,7 +27,7 @@ use super::commands::{add_table_text, opens_as_text, table_lines};
 use super::{Bridge, EngineEvent, Finished, Prompt, Ready, Snapshot, Status, prompt, terminal};
 use crate::ansi;
 use crate::format::{ColumnSet, Formatter};
-use crate::model::{Block, Body, EntryId, TableRequest};
+use crate::model::{Block, BlockId, Body, EntryId, TableRequest};
 
 /// History entries the UI keeps for Up and Down.
 const HISTORY_FOR_UI: i64 = 2000;
@@ -44,6 +44,8 @@ pub(crate) struct Session {
     history: Option<Box<dyn History>>,
     /// The machine's name, which history entries record.
     hostname: Option<String>,
+    /// The Block that shows the running Entry's result, once there is one.
+    result: Option<BlockId>,
 }
 
 impl Session {
@@ -65,6 +67,7 @@ impl Session {
             bridge,
             history: None,
             hostname: None,
+            result: None,
         };
         let history = if options.use_history {
             session.hostname = sysinfo::System::host_name();
@@ -93,6 +96,7 @@ impl Session {
     /// * `source` - The pipeline text.
     pub(crate) fn run_entry(&mut self, entry: EntryId, source: &str) {
         self.bridge.set_entry(entry);
+        self.result = None;
         self.engine_state.reset_signals();
         let saved = self.save_history(source);
         if let Err(err) =
@@ -163,6 +167,7 @@ impl Session {
             cwd: self.cwd(),
             prompt: prompt.clone(),
             snapshot: self.snapshot(),
+            result: self.result.take(),
         };
         self.bridge.send(EngineEvent::Finished(Box::new(finished)));
         self.send_newer_prompt(&prompt);
@@ -238,9 +243,11 @@ impl Session {
                         &mut body,
                         &value,
                     )?;
+                    let id = self.bridge.block_id();
+                    self.result = Some(id);
                     self.bridge.emit(
                         Block {
-                            id: self.bridge.block_id(),
+                            id,
                             body,
                             value: Some(value.clone()),
                         },
@@ -259,7 +266,10 @@ impl Session {
                 }
                 Ok(())
             }
-            PipelineData::ByteStream(stream, metadata) => self.stream_bytes(stream, metadata),
+            PipelineData::ByteStream(stream, metadata) => {
+                self.result = self.stream_bytes(stream, metadata)?;
+                Ok(())
+            }
         }
     }
 
@@ -340,6 +350,9 @@ impl Session {
             formatter.list_table(columns, rows)
         });
         drop(formatter);
+        if started || table.is_some() {
+            self.result = Some(block);
+        }
         let value = Value::list(all, span);
         let lines = if text && !value.is_empty() {
             let width = self.bridge.table_width();
@@ -386,31 +399,33 @@ impl Session {
     }
 
     /// Shows a byte stream: text line by line as it arrives, binary as a
-    /// hex dump.
+    /// hex dump. Returns the Block that shows it, if any.
     fn stream_bytes(
         &self,
         stream: ByteStream,
         metadata: Option<PipelineMetadata>,
-    ) -> Result<(), ShellError> {
+    ) -> Result<Option<BlockId>, ShellError> {
         let span = stream.span();
         if stream.type_() == ByteStreamType::Binary {
             let value = Value::binary(stream.into_bytes()?, span);
             let body =
                 Formatter::new(&self.engine_state, &self.stack, metadata.as_ref()).body(&value);
-            if let Some(body) = body {
-                self.bridge.emit(
-                    Block {
-                        id: self.bridge.block_id(),
-                        body,
-                        value: Some(Arc::new(value)),
-                    },
-                    false,
-                );
-            }
-            return Ok(());
+            let Some(body) = body else {
+                return Ok(None);
+            };
+            let id = self.bridge.block_id();
+            self.bridge.emit(
+                Block {
+                    id,
+                    body,
+                    value: Some(Arc::new(value)),
+                },
+                false,
+            );
+            return Ok(Some(id));
         }
         let Some(reader) = stream.reader() else {
-            return Ok(());
+            return Ok(None);
         };
         let mut reader = std::io::BufReader::new(reader);
         let block = self.bridge.block_id();
@@ -457,7 +472,7 @@ impl Session {
             }
         }
         send(&mut pending);
-        Ok(())
+        Ok(started.then_some(block))
     }
 
     /// Keeps the result as `$ans`, without the `table` flags it was drawn
@@ -518,7 +533,7 @@ impl Session {
         prompt::update(&self.engine_state, &self.stack, &self.bridge)
     }
 
-    fn snapshot(&self) -> Snapshot {
+    pub(crate) fn snapshot(&self) -> Snapshot {
         Snapshot {
             engine_state: Arc::new(self.engine_state.clone()),
             stack: Arc::new(self.stack.clone()),
@@ -798,6 +813,37 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, vec!["hi", "there", "42"]);
+    }
+
+    #[test]
+    fn finished_names_the_block_with_the_result_not_printed_output() {
+        let (mut session, receiver) = session();
+        let block_ids = |events: &[EngineEvent]| -> Vec<BlockId> {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    EngineEvent::Block { block, .. } => Some(block.id),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        session.run_entry(EntryId(1), "print hi; [1 2]");
+        let with_value = events(&receiver);
+        session.run_entry(EntryId(2), "[1 2] | each { $in }");
+        let streamed = events(&receiver);
+        session.run_entry(EntryId(3), "print hi");
+        let printed_only = events(&receiver);
+
+        assert_eq!(
+            finished(&with_value).result,
+            block_ids(&with_value).last().copied()
+        );
+        assert_eq!(
+            finished(&streamed).result,
+            block_ids(&streamed).last().copied()
+        );
+        assert_eq!(finished(&printed_only).result, None);
     }
 
     #[test]

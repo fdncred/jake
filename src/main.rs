@@ -29,6 +29,7 @@ gpui::assets::icon_assets!(
         Settings2,
         Square,
         Sun,
+        Workflow,
     ]
 );
 
@@ -273,6 +274,64 @@ mod snapshot {
         }
     }
 
+    /// Clicks the left button at each point `JAKE_SNAPSHOT_CLICKS` gives,
+    /// as `x,y;x,y` in window coordinates, waiting between clicks for what
+    /// they start.
+    async fn clicks(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
+        let Ok(spec) = std::env::var("JAKE_SNAPSHOT_CLICKS") else {
+            return;
+        };
+        for click in spec.split(';') {
+            let Some((x, y)) = click
+                .split_once(',')
+                .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
+            else {
+                log::error!("JAKE_SNAPSHOT_CLICKS wants points as x,y;x,y, not {spec}");
+                return;
+            };
+            let position = point(px(x), px(y));
+            let button = MouseButton::Left;
+            let modifiers = Modifiers::default();
+            let events = [
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers,
+                }),
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }),
+            ];
+            for event in events {
+                let _ = cx.update_window(handle.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    window.dispatch_event(event, cx);
+                });
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(800))
+                .await;
+        }
+    }
+
+    /// Does what the snapshot's environment asks of the mouse and keys.
+    async fn interact(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
+        scroll(handle, cx).await;
+        drag(handle, cx).await;
+        clicks(handle, cx).await;
+        type_keys(handle, cx).await;
+    }
+
     pub fn start(handle: WindowHandle<Root>, workspace: Entity<Workspace>, cx: &mut App) {
         let Some(path) = std::env::var_os("JAKE_SNAPSHOT") else {
             return;
@@ -296,6 +355,7 @@ mod snapshot {
             std::env::var_os("JAKE_SNAPSHOT_CLIPBOARD").map(|_| cx.read_from_clipboard());
         cx.spawn(async move |cx| {
             let mut script = script.into_iter().peekable();
+            let mut interacted = false;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
@@ -314,11 +374,13 @@ mod snapshot {
                     && let Some(settle) = settle
                 {
                     cx.background_executor().timer(settle).await;
-                    scroll(handle, cx).await;
-                    drag(handle, cx).await;
-                    type_keys(handle, cx).await;
+                    interact(handle, cx).await;
+                    interacted = true;
                     break;
                 }
+            }
+            if !interacted {
+                interact(handle, cx).await;
             }
             cx.background_executor()
                 .timer(Duration::from_millis(900))

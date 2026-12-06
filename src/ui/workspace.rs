@@ -11,7 +11,8 @@ use gpui::component::input::Copy;
 use gpui::component::menu::DropdownMenu as _;
 use gpui::component::notification::Notification;
 use gpui::component::{
-    Disableable as _, Icon, Sizable as _, Theme, ThemeMode, TitleBar, WindowExt as _,
+    Disableable as _, Icon, Selectable as _, Sizable as _, Theme, ThemeMode, TitleBar,
+    WindowExt as _,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -24,6 +25,7 @@ use nu_protocol::Value;
 
 use super::actions::{self, CONTEXT};
 use super::editor::{PromptEditor, PromptEvent, highlight_lines};
+use super::inspector::{StageStrip, StripEvent, StripMode};
 use super::table::{TableEvent, TableView};
 use super::terminal::{TerminalEvent, TerminalView};
 use super::text::{TextEvent, TextKind, TextView, styled_line};
@@ -33,12 +35,13 @@ use crate::engine::{
     self, BootOptions, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot, Status,
 };
 use crate::model::{
-    Block, BlockId, Body, EntryId, Line, Span, TableRequest, TextStyle, plain_text,
+    Block, BlockId, Body, EntryId, Line, Span, Table, TableRequest, TextStyle, plain_text,
 };
 use crate::settings::{
     CopyFormat, FONT_SIZE_RANGE, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice, ThemeChoice,
     table_width_label,
 };
+use crate::stages::{self, Pipeline};
 
 /// Height of the title bar that holds the toolbar.
 const TITLE_BAR_HEIGHT: f32 = 44.;
@@ -48,6 +51,8 @@ const STATUS_BAR_HEIGHT: f32 = 28.;
 const GUTTER: f32 = 24.;
 /// Vertical space a terminal block and its Entry take beyond the grid.
 const TERMINAL_CHROME: f32 = 32.;
+/// How long typing pauses before the pipeline being typed is previewed.
+const ANALYSIS_DELAY: Duration = Duration::from_millis(250);
 
 /// One output block as the transcript shows it.
 enum BlockView {
@@ -79,6 +84,38 @@ struct Entry {
     /// Text, kept so switching back is instant.
     alternates: Vec<BlockView>,
     state: EntryState,
+    /// The Session as it was when the Entry was submitted, which its
+    /// Stages run again on.
+    snapshot: Option<Snapshot>,
+    /// Its source split into Stages, when it has more than one.
+    pipeline: Option<Arc<Pipeline>>,
+    /// The Block that shows its result.
+    result: Option<BlockId>,
+    /// The open Stage strip.
+    stages: Option<Entity<StageStrip>>,
+    /// The Block that shows one Stage's output, above the others, and its
+    /// caption.
+    stage_output: Option<(BlockId, SharedString)>,
+}
+
+impl Entry {
+    /// An Entry with no Blocks yet.
+    fn new(id: EntryId, source: Vec<Line>, source_text: SharedString, state: EntryState) -> Self {
+        Self {
+            id,
+            source,
+            source_text,
+            prompt: Prompt::default(),
+            blocks: Vec::new(),
+            alternates: Vec::new(),
+            state,
+            snapshot: None,
+            pipeline: None,
+            result: None,
+            stages: None,
+            stage_output: None,
+        }
+    }
 }
 
 /// What the engine is doing.
@@ -109,6 +146,13 @@ pub struct Workspace {
     /// The terminal grid the viewport holds, as (columns, rows).
     grid: (u16, u16),
     boot: BootOptions,
+    /// The Stages of the pipeline being typed.
+    live_stages: Option<Entity<StageStrip>>,
+    /// Waits for typing to pause, then reads the pipeline being typed.
+    analysis: Option<Task<()>>,
+    /// The id the next Block jake makes itself gets; it counts down from
+    /// the top, away from the engine's ids.
+    next_local_block: u64,
     /// The menus, drawn in the title bar where the OS has no menu bar of
     /// its own to put them in.
     #[cfg(not(target_os = "macos"))]
@@ -143,9 +187,9 @@ impl Workspace {
             cx.subscribe_in(
                 &editor,
                 window,
-                |this, _, event: &PromptEvent, window, cx| {
-                    let PromptEvent::Submit(source) = event;
-                    this.run(source.clone(), window, cx);
+                |this, _, event: &PromptEvent, window, cx| match event {
+                    PromptEvent::Submit(source) => this.run(source.clone(), window, cx),
+                    PromptEvent::Changed => this.schedule_analysis(cx),
                 },
             ),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -172,6 +216,9 @@ impl Workspace {
             ticker: None,
             grid: (0, 0),
             boot,
+            live_stages: None,
+            analysis: None,
+            next_local_block: u64::MAX,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
             _subscriptions: subscriptions,
@@ -304,6 +351,7 @@ impl Workspace {
                 exit_code: finished.exit_code,
                 duration: finished.duration,
             };
+            self.entries[index].result = finished.result;
             self.list.remeasure_items(index..index + 1);
         }
         self.prompt = finished.prompt;
@@ -453,40 +501,24 @@ impl Workspace {
             None => {
                 self.entries.insert(
                     0,
-                    Entry {
-                        id: entry,
-                        source: Vec::new(),
-                        source_text: SharedString::default(),
-                        prompt: Prompt::default(),
-                        blocks: Vec::new(),
-                        alternates: Vec::new(),
-                        state: EntryState::Done {
+                    Entry::new(
+                        entry,
+                        Vec::new(),
+                        SharedString::default(),
+                        EntryState::Done {
                             status: Status::Done,
                             exit_code: 0,
                             duration: Duration::ZERO,
                         },
-                    },
+                    ),
                 );
                 self.list.splice(0..0, 1);
                 0
             }
         };
-        let abbreviated = cx.global::<Look>().abbreviated_rows;
         let Block { id, body, value } = block;
         let view = match body {
-            Body::Table(mut table) => {
-                let text = table.text.take();
-                let request = table.request.clone();
-                let drawn = cx.new(|_| TableView::new(id, table, value.clone(), abbreviated));
-                self.watch_table(&drawn, entry, cx);
-                match text {
-                    Some(lines) => {
-                        self.entries[index].alternates.push(BlockView::Table(drawn));
-                        BlockView::Text(self.table_text_view(entry, id, lines, value, request, cx))
-                    }
-                    None => BlockView::Table(drawn),
-                }
-            }
+            Body::Table(table) => self.table_block_view(entry, index, id, table, value, cx),
             Body::Text(lines) => {
                 if merge
                     && let Some(BlockView::Text(last)) = self.entries[index].blocks.last()
@@ -526,6 +558,192 @@ impl Workspace {
         };
         self.entries[index].blocks.push(view);
         self.list.remeasure_items(index..index + 1);
+    }
+
+    /// The view a table Block opens in: drawn, or as Text with the drawn
+    /// view kept aside when its text came with it.
+    fn table_block_view(
+        &mut self,
+        entry: EntryId,
+        index: usize,
+        id: BlockId,
+        mut table: Table,
+        value: Option<Arc<Value>>,
+        cx: &mut Context<Self>,
+    ) -> BlockView {
+        let abbreviated = cx.global::<Look>().abbreviated_rows;
+        let text = table.text.take();
+        let request = table.request.clone();
+        let drawn = cx.new(|_| TableView::new(id, table, value.clone(), abbreviated));
+        self.watch_table(&drawn, entry, cx);
+        match text {
+            Some(lines) => {
+                self.entries[index].alternates.push(BlockView::Table(drawn));
+                BlockView::Text(self.table_text_view(entry, id, lines, value, request, cx))
+            }
+            None => BlockView::Table(drawn),
+        }
+    }
+
+    /// A fresh id for a Block jake makes itself, such as a nested value.
+    fn local_block_id(&mut self) -> BlockId {
+        self.next_local_block -= 1;
+        BlockId(self.next_local_block + 1)
+    }
+
+    /// The value of the Block that shows an Entry's result.
+    fn result_value(&self, index: usize, cx: &App) -> Option<Arc<Value>> {
+        let entry = &self.entries[index];
+        let result = entry.result?;
+        entry
+            .blocks
+            .iter()
+            .chain(&entry.alternates)
+            .find(|view| view_id(view, cx) == Some(result))
+            .and_then(|view| match view {
+                BlockView::Table(table) => table.read(cx).value().cloned(),
+                BlockView::Text(text) => text.read(cx).value().cloned(),
+                BlockView::Terminal(_) | BlockView::Note(_) => None,
+            })
+    }
+
+    /// Opens or closes an Entry's Stage strip.
+    fn toggle_stages(&mut self, entry: EntryId, cx: &mut Context<Self>) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        if self.entries[index].stages.take().is_some() {
+            self.show_stage_output(entry, None, cx);
+            self.list.remeasure_items(index..index + 1);
+            cx.notify();
+            return;
+        }
+        let result = self.result_value(index, cx);
+        let (Some(snapshot), Some(pipeline)) = (
+            self.entries[index].snapshot.clone(),
+            self.entries[index].pipeline.clone(),
+        ) else {
+            return;
+        };
+        let strip = cx.new(|cx| StageStrip::new(&snapshot, pipeline, result, StripMode::Entry, cx));
+        cx.subscribe(&strip, move |this, _, event: &StripEvent, cx| match event {
+            StripEvent::Show(shown) => this.show_stage_output(entry, shown.clone(), cx),
+            StripEvent::Resized => this.remeasure(entry),
+        })
+        .detach();
+        self.entries[index].stages = Some(strip);
+        self.list.remeasure_items(index..index + 1);
+        cx.notify();
+    }
+
+    /// Shows what one Stage passed on as a Block above the Entry's others,
+    /// in place of the one shown before, or hides it.
+    fn show_stage_output(
+        &mut self,
+        entry: EntryId,
+        shown: Option<(usize, Arc<Value>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        if let Some((old, _)) = self.entries[index].stage_output.take() {
+            let kept = &mut self.entries[index];
+            kept.blocks.retain(|view| view_id(view, cx) != Some(old));
+            kept.alternates
+                .retain(|view| view_id(view, cx) != Some(old));
+        }
+        let (Some((stage, value)), Some(snapshot), Some(pipeline)) = (
+            shown,
+            self.entries[index].snapshot.clone(),
+            self.entries[index].pipeline.clone(),
+        ) else {
+            self.list.remeasure_items(index..index + 1);
+            cx.notify();
+            return;
+        };
+        let id = self.local_block_id();
+        let caption = format!(
+            "Stage {} of {}: {}",
+            stage + 1,
+            pipeline.stages.len(),
+            pipeline.stages[stage].label
+        );
+        self.entries[index].stage_output = Some((id, caption.into()));
+        let for_body = value.clone();
+        let body = cx.background_spawn(async move {
+            crate::format::Formatter::new(&snapshot.engine_state, &snapshot.stack, None)
+                .body(&for_body)
+        });
+        cx.spawn(async move |this, cx| {
+            let body = body.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(index) = this.position(entry) else {
+                    return;
+                };
+                // Another Stage was picked while this one was drawn.
+                if this.entries[index]
+                    .stage_output
+                    .as_ref()
+                    .map(|(shown, _)| *shown)
+                    != Some(id)
+                {
+                    return;
+                }
+                let view = match body {
+                    Some(Body::Table(table)) => {
+                        this.table_block_view(entry, index, id, table, Some(value), cx)
+                    }
+                    Some(Body::Text(lines)) => BlockView::Text(
+                        cx.new(|_| TextView::new(id, TextKind::Plain, lines, Some(value))),
+                    ),
+                    Some(Body::Error(lines)) => BlockView::Text(
+                        cx.new(|_| TextView::new(id, TextKind::Error, lines, Some(value))),
+                    ),
+                    // A Note has no id to find it by, so it shows as Text.
+                    Some(Body::Note(note)) => note_text_view(id, note, value, cx),
+                    Some(Body::Terminal(_)) | None => {
+                        note_text_view(id, "nothing".into(), value, cx)
+                    }
+                };
+                this.entries[index].blocks.insert(0, view);
+                this.list.remeasure_items(index..index + 1);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the pipeline being typed once typing pauses.
+    fn schedule_analysis(&mut self, cx: &mut Context<Self>) {
+        self.analysis = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ANALYSIS_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.analyze_prompt(cx));
+        }));
+    }
+
+    /// Previews the Stages of the pipeline being typed.
+    fn analyze_prompt(&mut self, cx: &mut Context<Self>) {
+        let source = self.editor.read(cx).text(cx);
+        let pipeline = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| stages::split(&snapshot.engine_state, &source));
+        let unchanged = match (&pipeline, &self.live_stages) {
+            (Some(pipeline), Some(strip)) => strip.read(cx).pipeline() == pipeline,
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        if unchanged {
+            return;
+        }
+        self.live_stages = match (pipeline, self.snapshot.clone()) {
+            (Some(pipeline), Some(snapshot)) => Some(cx.new(|cx| {
+                StageStrip::new(&snapshot, Arc::new(pipeline), None, StripMode::Live, cx)
+            })),
+            (None, _) | (_, None) => None,
+        };
+        cx.notify();
     }
 
     fn watch_table(&mut self, view: &Entity<TableView>, entry: EntryId, cx: &mut Context<Self>) {
@@ -765,8 +983,7 @@ impl Workspace {
             return;
         };
         let abbreviated = cx.global::<Look>().abbreviated_rows;
-        let id =
-            BlockId(u64::MAX - self.next_entry * 1000 - self.entries[index].blocks.len() as u64);
+        let id = self.local_block_id();
         let view =
             cx.new(|_| TableView::new(id, table, Some(value), abbreviated).with_title(title));
         self.watch_table(&view, entry, cx);
@@ -806,15 +1023,20 @@ impl Workspace {
             Some(snapshot) => highlight_lines(snapshot, &source),
             None => crate::ansi::parse(&source),
         };
-        self.entries.push(Entry {
+        let mut entry = Entry::new(
             id,
-            source: lines,
-            source_text: source.clone().into(),
-            prompt: self.prompt.clone(),
-            blocks: Vec::new(),
-            alternates: Vec::new(),
-            state: EntryState::Running(Instant::now()),
-        });
+            lines,
+            source.clone().into(),
+            EntryState::Running(Instant::now()),
+        );
+        entry.prompt = self.prompt.clone();
+        entry.pipeline = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| stages::split(&snapshot.engine_state, &source))
+            .map(Arc::new);
+        entry.snapshot = self.snapshot.clone();
+        self.entries.push(entry);
         let count = self.entries.len();
         self.list.splice(count - 1..count - 1, 1);
         self.list.scroll_to_end();
@@ -1330,18 +1552,49 @@ impl Workspace {
             }
         };
         let has_source = !entry.source_text.is_empty();
+        let stages_button = (entry.pipeline.is_some()
+            && matches!(entry.state, EntryState::Done { .. }))
+        .then(|| {
+            let id = entry.id;
+            Button::new(("stages", id.0))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(gpui::assets::IconName::Workflow))
+                .label("Stages")
+                .selected(entry.stages.is_some())
+                .tooltip("Show what each Stage of the pipeline passed on")
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_stages(id, cx)))
+        });
+        let stage_output = entry.stage_output.as_ref();
         let blocks: Vec<AnyElement> = entry
             .blocks
             .iter()
-            .map(|block| match block {
-                BlockView::Table(view) => view.clone().into_any_element(),
-                BlockView::Text(view) => view.clone().into_any_element(),
-                BlockView::Terminal(view) => view.clone().into_any_element(),
-                BlockView::Note(note) => div()
-                    .text_color(palette.faint)
-                    .italic()
-                    .child(note.clone())
-                    .into_any_element(),
+            .map(|block| {
+                let element = match block {
+                    BlockView::Table(view) => view.clone().into_any_element(),
+                    BlockView::Text(view) => view.clone().into_any_element(),
+                    BlockView::Terminal(view) => view.clone().into_any_element(),
+                    BlockView::Note(note) => div()
+                        .text_color(palette.faint)
+                        .italic()
+                        .child(note.clone())
+                        .into_any_element(),
+                };
+                match stage_output {
+                    Some((id, caption)) if view_id(block, cx) == Some(*id) => div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(look.font_size * 0.8)
+                                .text_color(palette.accent)
+                                .child(caption.clone()),
+                        )
+                        .child(element)
+                        .into_any_element(),
+                    Some(_) | None => element,
+                }
             })
             .collect();
         let entry_id = entry.id.0;
@@ -1384,7 +1637,11 @@ impl Workspace {
                                 .child(
                                     div()
                                         .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
                                         .text_size(look.font_size * 0.8)
+                                        .children(stages_button)
                                         .child(chip),
                                 ),
                         )
@@ -1410,6 +1667,7 @@ impl Workspace {
                                 )),
                         )
                     })
+                    .children(entry.stages.clone())
                     .children(blocks),
             )
             .into_any_element()
@@ -1619,6 +1877,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap_1()
+                .children(self.live_stages.clone())
                 .child(
                     div()
                         .flex()
@@ -1994,6 +2253,19 @@ impl Render for Workspace {
 }
 
 /// The Block a view shows, or `None` for a note.
+/// A one-line muted Text Block, for a Note that needs an id.
+fn note_text_view(id: BlockId, note: SharedString, value: Arc<Value>, cx: &mut App) -> BlockView {
+    let line = vec![Span {
+        text: note,
+        style: TextStyle {
+            italic: true,
+            dimmed: true,
+            ..TextStyle::default()
+        },
+    }];
+    BlockView::Text(cx.new(|_| TextView::new(id, TextKind::Plain, vec![line], Some(value))))
+}
+
 fn view_id(view: &BlockView, cx: &App) -> Option<BlockId> {
     match view {
         BlockView::Table(table) => Some(table.read(cx).id()),

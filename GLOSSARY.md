@@ -82,6 +82,31 @@ pipe, a variable or a file. Only Screen-bound programs get a Terminal Block.
 The columns and rows the Transcript has room for, which programs see as their
 terminal size.
 
+## Stages
+
+**Stage**:
+One command of a pipeline, between its pipes. Only the last pipeline of an
+Entry's source has Stages; statements before it are its prelude.
+_Avoid_: Step, segment, part
+
+**Stage Strip**:
+A row of an Entry's Stages, each with what it passed on, such as "120 rows".
+Under an Entry it opens from the Stages button; above the Prompt Editor it
+previews the pipeline being typed.
+_Avoid_: Inspector, breadcrumb
+
+**Probe**:
+Running a pipeline's Stages again, one at a time, on a copy of the Session,
+to see what each passed on. Nothing a Probe runs reaches the Transcript,
+history or `$ans`.
+_Avoid_: Preview run, dry run
+
+**Safe Stage**:
+A Stage whose commands only read and compute, so a Probe runs it without
+asking. A Stage that writes, prints, waits, reaches the network or runs a
+custom command or external program, and every Stage after it, runs only when
+clicked.
+
 ## Copying
 
 **Text Layer**:

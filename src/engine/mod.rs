@@ -95,6 +95,8 @@ pub struct Finished {
     pub prompt: Prompt,
     /// The session afterwards.
     pub snapshot: Snapshot,
+    /// The Block that shows the Entry's result, when it has one.
+    pub result: Option<BlockId>,
 }
 
 /// The session finished starting.
@@ -193,6 +195,26 @@ pub enum EngineEvent {
     Failed(String),
 }
 
+thread_local! {
+    /// Set on a thread while a Probe runs there, so jake's own commands
+    /// send nothing to the Transcript.
+    static MUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with everything this thread would send the UI dropped, for a
+/// Probe that runs commands such as `print` again.
+pub(crate) fn muted<T>(f: impl FnOnce() -> T) -> T {
+    /// Puts the flag back as it was, even if `f` panics.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MUTED.set(self.0);
+        }
+    }
+    let _restore = Restore(MUTED.replace(true));
+    f()
+}
+
 /// State the engine thread and jake's own commands share: where output goes.
 pub(crate) struct Bridge {
     events: async_channel::Sender<EngineEvent>,
@@ -222,6 +244,9 @@ impl Bridge {
     /// Sends an event. A closed channel means the UI is gone, so there is
     /// nobody left to tell; the engine thread ends at its next request.
     pub(crate) fn send(&self, event: EngineEvent) {
+        if MUTED.get() {
+            return;
+        }
         let _ = self.events.send_blocking(event);
     }
 
@@ -405,4 +430,28 @@ pub fn spawn(
         })?;
 
     Ok((handle, event_rx))
+}
+
+/// A Session without the user's config, and the channel it sends events on,
+/// emptied of its startup events.
+#[cfg(test)]
+pub(crate) fn test_snapshot_with_events() -> (Snapshot, async_channel::Receiver<EngineEvent>) {
+    let (sender, receiver) = async_channel::unbounded();
+    let session = run::Session::boot(
+        BootOptions {
+            load_user_config: false,
+            use_history: false,
+        },
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Bridge::new(sender)),
+    )
+    .expect("boot without user config");
+    while receiver.try_recv().is_ok() {}
+    (session.snapshot(), receiver)
+}
+
+/// A Session without the user's config.
+#[cfg(test)]
+pub(crate) fn test_snapshot() -> Snapshot {
+    test_snapshot_with_events().0
 }
