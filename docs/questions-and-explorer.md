@@ -1,8 +1,10 @@
 # Questions and the Explorer
 
 `input`, `input list` and `explore` read the terminal in `nu`. jake has no
-terminal, so it replaces all three with its own versions. They keep `nu`'s
-signatures and help, so scripts and config written for `nu` parse the same.
+terminal, so it has its own versions of all three. `input` and `input list`
+keep `nu`'s signatures and help. `explore` is jake's own command with its own
+help, but it takes `nu`'s flags. Either way, scripts and config written for
+`nu` parse the same.
 
 ## `input`
 

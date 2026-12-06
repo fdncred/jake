@@ -48,7 +48,6 @@ menu offers:
   Liberation Mono, preferring their Nerd Font builds.
 - `block_max_height` is the fraction of the Transcript a Block may take
   before it scrolls.
-- `table_view` is `drawn` or `text`.
 - `table_width` is the columns `table` may use, or 0 for no limit. The menu
   offers a few widths, and the file takes any.
 - `font_size` is the base text size in points. cmd-= and cmd-- change it,

@@ -376,7 +376,6 @@ mod snapshot {
         let save = std::env::var_os("JAKE_SNAPSHOT_SAVE").map(PathBuf::from);
         cx.spawn(async move |cx| {
             let mut script = script.into_iter().peekable();
-            let mut interacted = false;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
@@ -407,8 +406,6 @@ mod snapshot {
                     && let Some(settle) = settle
                 {
                     cx.background_executor().timer(settle).await;
-                    interact(handle, cx).await;
-                    interacted = true;
                     break;
                 }
             }
@@ -423,9 +420,7 @@ mod snapshot {
                     .timer(Duration::from_millis(300))
                     .await;
             }
-            if !interacted {
-                interact(handle, cx).await;
-            }
+            interact(handle, cx).await;
             if let Some(path) = save {
                 let workspace = workspace.clone();
                 let _ = handle.update(cx, |_, window, cx| {

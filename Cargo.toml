@@ -100,7 +100,8 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 # Nushell main, and the reedline main it builds against: Nushell's own patch
 # for reedline does not reach crates that depend on Nushell. Reedline's main
 # can run ahead of what Nushell main builds with, so after `cargo update`, pin
-# reedline to the revision Nushell main locks; README.md has the recipe.
+# reedline to the revision Nushell main locks; docs/development.md has the
+# recipe.
 
 [patch.crates-io]
 nu-cli = { git = "https://github.com/nushell/nushell", branch = "main" }

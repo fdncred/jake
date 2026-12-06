@@ -6,21 +6,21 @@ with GPUI. There is no `nu` subprocess and no terminal emulator around it.
 This page follows a pipeline from Enter to the screen.
 
 ```
-Prompt Editor --source--> engine thread --events--> UI thread --> Blocks
-      ^                   (the Session)                 |
-      +---- completions, highlighting, help <-- Snapshot of the Session
+Prompt Editor --source--> Session thread --events--> UI thread --> Blocks
+      ^                                                  |
+      +---- completions, highlighting, help <-- read-only copy of the Session
 ```
 
 ## One Session, one thread
 
 The Session is one Nushell `EngineState` and `Stack`, owned by a dedicated
-engine thread. The UI sends it requests to run, interrupt or rerun, and
+thread, the Session thread. The UI sends it requests to run, interrupt or rerun, and
 receives events back on a channel: a Block to add, a Block that grew, the
 Entry finished, the prompt changed. Evaluation never blocks drawing.
 
-After each Entry the engine sends a Snapshot, a read-only copy of the Session
-that is cheap to clone because Nushell's tables are shared. The UI works from
-that copy for everything it needs without waiting on the engine:
+After each Entry the Session thread sends the UI a read-only copy of the
+Session, cheap to clone because Nushell's tables are shared. The UI works from
+that copy for everything it needs without waiting on the Session thread:
 completions, highlighting, Signature Help, Command Search, the Scope Panel,
 opening nested values, and turning values into text for copying. See
 [ADR 0001](adr/0001-nushell-runs-in-process.md).
@@ -51,7 +51,7 @@ A few things differ because jake is a GUI app:
 
 ## Running an Entry
 
-Pressing Enter runs one turn of `nu`'s REPL loop on the engine thread. jake
+Pressing Enter runs one turn of `nu`'s REPL loop on the Session thread. jake
 records the pipeline in history, runs `pre_execution` hooks, parses and
 evaluates it, and sends its output to the UI as it comes. Then it sets
 `$ans`, `LAST_EXIT_CODE` and `CMD_DURATION_MS`, keeps `cd` and `$env`
@@ -118,7 +118,7 @@ Three features run a pipeline again, and they differ in where:
 
 | Feature | Runs on | Changes the Session | Adds history |
 | --- | --- | --- | --- |
-| [Rerun](notebooks.md) | The Session itself, on the engine thread | Yes, as typing it would | No |
+| [Rerun](notebooks.md) | The Session itself, on its own thread | Yes, as typing it would | No |
 | [Live Entry](live-entries.md) | A copy taken when the Entry was submitted, on a background thread | No | No |
 | [Probe](stages.md) | A copy taken when the Entry was submitted, one Stage at a time; only Safe Stages run unasked | No | No |
 
