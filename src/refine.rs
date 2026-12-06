@@ -298,7 +298,7 @@ fn is_bare(name: &str) -> bool {
 
 /// A column name as one member of a cell path: bare when it can be, else a
 /// quoted string, which nushell takes as a single member even with dots.
-fn member(name: &str) -> String {
+pub(crate) fn member(name: &str) -> String {
     if is_bare(name) {
         name.to_string()
     } else {

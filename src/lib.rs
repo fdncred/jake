@@ -18,6 +18,7 @@ pub mod model;
 pub mod notebook;
 pub mod profile;
 pub mod refine;
+pub mod scope;
 pub mod settings;
 pub mod stages;
 pub mod stdio;

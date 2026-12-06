@@ -23,6 +23,7 @@ gpui::actions!(
         ExportScript,
         ExportMarkdown,
         RerunAll,
+        ToggleScope,
         CopyOrInterrupt,
         CopyAsText,
         CopyAsJson,
@@ -102,6 +103,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("shift-d"), ToggleTheme, context),
         KeyBinding::new(secondary!("shift-x"), ToggleExpand, context),
         KeyBinding::new(secondary!("shift-t"), ToggleTableView, context),
+        KeyBinding::new(secondary!("shift-e"), ToggleScope, context),
     ]);
     // A program in a terminal block reads these keys itself; `NoAction`
     // in its deeper context hides jake's and the root view's bindings.
@@ -203,6 +205,7 @@ fn menus(settings: &Settings) -> Vec<Menu> {
         ]),
         Menu::new("View").items([
             MenuItem::action("Toggle Light and Dark", ToggleTheme),
+            MenuItem::action("Show or Hide Scope Panel", ToggleScope),
             MenuItem::separator(),
             MenuItem::action("Bigger Text", IncreaseFontSize),
             MenuItem::action("Smaller Text", DecreaseFontSize),

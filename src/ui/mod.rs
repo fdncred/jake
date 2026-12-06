@@ -6,6 +6,7 @@ mod chart;
 mod editor;
 mod inspector;
 pub mod palette;
+mod scope;
 mod table;
 mod terminal;
 mod text;

@@ -58,6 +58,12 @@ Session as it is now. Unlike a Live Entry's runs, it changes the Session, as
 typing the pipeline again would, but it adds no history.
 _Avoid_: Replay, re-execute
 
+**Scope Panel**:
+A panel beside the Transcript listing what the Session holds: its variables,
+modules, overlays and environment, with what the last Entry added or changed
+marked.
+_Avoid_: Variables pane, inspector, sidebar
+
 **Notebook**:
 A Transcript saved to a file: each Entry's source and the output it showed.
 Opening one shows that output without running anything, until its Entries

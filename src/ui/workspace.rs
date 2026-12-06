@@ -51,6 +51,7 @@ use crate::stages::{self, Pipeline};
 mod compare;
 mod live;
 mod notebook;
+mod scope_panel;
 
 /// Height of the title bar that holds the toolbar.
 const TITLE_BAR_HEIGHT: f32 = 44.;
@@ -213,6 +214,8 @@ pub struct Workspace {
     reruns: notebook::Reruns,
     /// The Entry whose source the prompt is editing.
     editing: Option<EntryId>,
+    /// The open Scope Panel.
+    scope: Option<scope_panel::OpenScope>,
     /// The menus, drawn in the title bar where the OS has no menu bar of
     /// its own to put them in.
     #[cfg(not(target_os = "macos"))]
@@ -286,6 +289,7 @@ impl Workspace {
             comparing: None,
             reruns: notebook::Reruns::default(),
             editing: None,
+            scope: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
             _subscriptions: subscriptions,
@@ -388,6 +392,7 @@ impl Workspace {
                 let (entry, status) = (finished.entry, finished.status);
                 self.close_asks(entry, window, cx);
                 self.on_finished(*finished, cx);
+                self.refresh_scope(cx);
                 // Sent from here, where the Session it finished on is known
                 // and nothing is idle in between.
                 self.after_rerun(entry, status, window, cx);
@@ -415,6 +420,7 @@ impl Workspace {
         self.nu_version = ready.nu_version.into();
         self.phase = Phase::Idle;
         self.set_snapshot(ready.snapshot, window, cx);
+        self.refresh_scope(cx);
         let history = ready.history;
         self.editor
             .update(cx, |editor, _| editor.set_history(history));
@@ -1539,7 +1545,12 @@ impl Workspace {
         let cap = (viewport * self.settings.block_max_height).max(look.line_height() * 4.);
         // The grid is what fits inside a terminal block: the gutters, the
         // block's padding and rail, and room for the scrollbar.
-        let cols = ((size.width - px(GUTTER * 2. + 36.)) / look.cell_width).floor();
+        let panel = if self.scope.is_some() {
+            px(super::scope::WIDTH)
+        } else {
+            px(0.)
+        };
+        let cols = ((size.width - panel - px(GUTTER * 2. + 36.)) / look.cell_width).floor();
         // A full-screen program's block, with its padding and the Entry's,
         // fits the transcript whole.
         let rows = ((viewport - px(TERMINAL_CHROME)) / look.line_height()).floor();
@@ -2103,6 +2114,17 @@ impl Workspace {
                     )
                     .child(div().w(px(1.)).h(px(18.)).mx_1().bg(palette.border))
                     .child(
+                        Button::new("scope")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::PanelRight))
+                            .selected(self.scope.is_some())
+                            .tooltip("Show the Session's variables and environment")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_scope(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("theme")
                             .ghost()
                             .small()
@@ -2427,6 +2449,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &actions::RerunAll, window, cx| this.rerun_all(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &actions::ToggleScope, window, cx| {
+                this.toggle_scope(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &actions::CopyAsText, window, cx| {
                 this.copy_as(Conversion::Table, window, cx)
             }))
@@ -2583,24 +2608,33 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .flex_col()
                     .child(
                         div()
-                            .relative()
                             .flex_1()
-                            .min_h_0()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
                             .child(
-                                list(
-                                    self.list.clone(),
-                                    cx.processor(|this: &mut Self, index: usize, window, cx| {
-                                        this.render_entry(index, window, cx)
-                                    }),
-                                )
-                                .size_full(),
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(
+                                        list(
+                                            self.list.clone(),
+                                            cx.processor(
+                                                |this: &mut Self, index: usize, window, cx| {
+                                                    this.render_entry(index, window, cx)
+                                                },
+                                            ),
+                                        )
+                                        .size_full(),
+                                    )
+                                    .child(Scrollbar::vertical(&self.list)),
                             )
-                            .child(Scrollbar::vertical(&self.list)),
+                            .child(self.render_prompt(cx)),
                     )
-                    .child(self.render_prompt(cx)),
+                    .children(self.scope.as_ref().map(scope_panel::OpenScope::panel)),
             )
             .child(self.render_status(cx))
     }

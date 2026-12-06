@@ -192,6 +192,19 @@ writes the sources alone as a `.nu` file, and **File > Export as Markdown**
 writes each source as a code block with its output under it, tables as
 Markdown tables.
 
+### The Scope Panel
+
+The panel button in the toolbar, **View > Show or Hide Scope Panel** or
+cmd-shift-e opens the Scope Panel beside the Transcript. It lists what the
+Session holds: variables, modules, active overlays and `$env`, each with its
+type, or a module's description, and its value on one line. A colored bar
+marks what the last Entry added or changed, such as a new `let` or the
+`PWD` a `cd` moved; `CMD_DURATION_MS`, which every Entry sets, is never
+marked. Each heading counts its section and what changed, and a click folds
+it. The filter field lists only names containing what you type. Click a row
+to insert it into the prompt: `$x` for a variable, `$env.NAME` for an
+environment variable, or the name of a module or overlay.
+
 ### Drawn or Text
 
 Every table Block has two views:
@@ -264,6 +277,7 @@ editor.
 | cmd-shift-c | Copy result as text |
 | cmd-shift-x | Expand or collapse the last block |
 | cmd-shift-t | Show the last table Drawn or as Text |
+| cmd-shift-e | Show or hide the Scope Panel |
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
 | cmd-l (ctrl-shift-l off macOS) | Focus the prompt editor |

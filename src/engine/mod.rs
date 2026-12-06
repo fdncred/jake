@@ -505,3 +505,26 @@ pub(crate) fn test_snapshot_with_events() -> (Snapshot, async_channel::Receiver<
 pub(crate) fn test_snapshot() -> Snapshot {
     test_snapshot_with_events().0
 }
+
+/// The Session without the user's config after each of `sources` ran as
+/// an Entry, and as it was before the last one.
+#[cfg(test)]
+pub(crate) fn test_snapshots_after(sources: &[&str]) -> (Snapshot, Snapshot) {
+    let (sender, receiver) = async_channel::unbounded();
+    let mut session = run::Session::boot(
+        BootOptions {
+            load_user_config: false,
+            use_history: false,
+        },
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Bridge::new(sender)),
+    )
+    .expect("boot without user config");
+    let mut before = session.snapshot();
+    for (index, source) in sources.iter().enumerate() {
+        before = session.snapshot();
+        session.run_entry(EntryId(index as u64 + 1), source);
+    }
+    while receiver.try_recv().is_ok() {}
+    (session.snapshot(), before)
+}

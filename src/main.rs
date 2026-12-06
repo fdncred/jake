@@ -28,6 +28,7 @@ gpui::assets::icon_assets!(
         Maximize2,
         Minimize2,
         Moon,
+        PanelRight,
         Pencil,
         RotateCcw,
         Settings2,
