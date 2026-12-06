@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use gpui::base::TextSelection;
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::hover_card::HoverCard;
 use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::{Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
@@ -15,13 +16,15 @@ use gpui::{
     AnyElement, Context, Div, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
     Render, SharedString, StatefulInteractiveElement as _, Styled, TextRun,
-    UniformListScrollHandle, Window, div, list, px, uniform_list,
+    UniformListScrollHandle, WeakEntity, Window, div, list, px, relative, uniform_list,
 };
 use nu_protocol::Value;
 use unicode_width::UnicodeWidthStr;
 
 use super::Look;
+use crate::chart::Extent;
 use crate::model::{Align, BlockId, Cell, CellRange, Column, Row, Table, TableKind};
+use crate::profile::{self, Profile};
 use crate::refine::{self, Refinement};
 use crate::settings::TableStyle;
 
@@ -100,6 +103,10 @@ pub struct TableView {
     /// result of a pipeline can take.
     refinable: bool,
     menu_target: Option<MenuTarget>,
+    /// Where each data column's data bars start and end.
+    bars: Vec<Option<Extent>>,
+    /// The last profile shown, as (data column, rows it counted, profile).
+    profile: Option<(usize, usize, Arc<Profile>)>,
 }
 
 impl EventEmitter<TableEvent> for TableView {}
@@ -141,7 +148,25 @@ impl TableView {
             abbreviated: table.request.abbreviated().or(abbreviated),
             refinable: false,
             menu_target: None,
+            bars: bar_extents(&table),
+            profile: None,
             table,
+        }
+    }
+
+    /// A data column's profile, worked out again only when rows have
+    /// arrived since it was last asked for.
+    fn profile(&mut self, column: usize) -> Arc<Profile> {
+        let rows = self.table.rows.len();
+        match &self.profile {
+            Some((cached, counted, profile)) if *cached == column && *counted == rows => {
+                profile.clone()
+            }
+            Some(_) | None => {
+                let profile = Arc::new(Profile::of(&self.table, column));
+                self.profile = Some((column, rows, profile.clone()));
+                profile
+            }
         }
     }
 
@@ -278,11 +303,31 @@ impl TableView {
 
     /// Adds streamed rows, and the columns when new ones appeared.
     pub fn append(&mut self, columns: Option<Vec<Column>>, rows: Vec<Row>) {
+        let new_columns = columns.is_some();
         if let Some(columns) = columns {
             self.table.columns = columns;
         }
         self.variable |= rows.iter().any(Row::is_tall);
+        if !new_columns {
+            // Only the new rows can move a column's ends.
+            for row in &rows {
+                for (extent, cell) in self.bars.iter_mut().zip(&row.cells) {
+                    if let Some(number) = profile::bar_number(cell) {
+                        *extent = Some(extent.map_or(
+                            Extent {
+                                low: number,
+                                high: number,
+                            },
+                            |extent| extent.with(number),
+                        ));
+                    }
+                }
+            }
+        }
         self.table.rows.extend(rows);
+        if new_columns {
+            self.bars = bar_extents(&self.table);
+        }
     }
 
     /// Grows the block to the viewport, or shrinks it back.
@@ -595,8 +640,28 @@ impl TableView {
                     .when(nested, |this| this.hover(|this| this.underline()))
                     .into_any_element(),
             };
+            let bar = look
+                .data_bars
+                .then(|| column.checked_sub(usize::from(self.table.index)))
+                .flatten()
+                .and_then(|data_column| {
+                    let extent = (*self.bars.get(data_column)?)?;
+                    Some(extent.bar(profile::bar_number(data?)?))
+                });
             cell_frame(&self.table, row, column, width, look)
                 .id(column)
+                .when_some(bar, |this, reach| {
+                    this.relative().child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(4.))
+                            .bottom(px(4.))
+                            .w(relative(reach))
+                            .rounded(px(2.))
+                            .bg(palette.accent.opacity(0.2)),
+                    )
+                })
                 .when(lines && rule.vertical && column > 0, |this| {
                     this.border_l(px(rule.weight)).border_color(palette.border)
                 })
@@ -644,6 +709,9 @@ impl TableView {
 
     fn render_header(&self, look: &Look, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = &look.palette;
+        let this = cx.entity().downgrade();
+        let profiled = self.table.kind == TableKind::List;
+        let index = usize::from(self.table.index);
         let rule = look.table_lines;
         let lines = look.table_style == TableStyle::Lines;
         let headers: Vec<SharedString> = self
@@ -679,7 +747,21 @@ impl TableView {
                         this.border_l(px(rule.weight)).border_color(palette.border)
                     })
                     .cursor_pointer()
-                    .child(div().whitespace_nowrap().child(text))
+                    .child({
+                        let label = div().whitespace_nowrap().child(text.clone());
+                        match column.checked_sub(index).filter(|_| profiled) {
+                            Some(data_column) => {
+                                let this = this.clone();
+                                HoverCard::new(("profile", column))
+                                    .trigger(label)
+                                    .content(move |_, _, cx| {
+                                        profile_card(&this, data_column, &text, cx)
+                                    })
+                                    .into_any_element()
+                            }
+                            None => label.into_any_element(),
+                        }
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -715,6 +797,84 @@ impl TableView {
             ),
         }
     }
+}
+
+/// Where each data column's data bars start and end; records get none.
+fn bar_extents(table: &Table) -> Vec<Option<Extent>> {
+    match table.kind {
+        TableKind::List => (0..table.columns.len())
+            .map(|column| profile::bar_extent(table, column))
+            .collect(),
+        TableKind::Record => Vec::new(),
+    }
+}
+
+/// The card a header shows on hover: what its column holds.
+fn profile_card(
+    table: &WeakEntity<TableView>,
+    column: usize,
+    name: &SharedString,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    let Some(profile) = table
+        .upgrade()
+        .map(|table| table.update(cx, |table, _| table.profile(column)))
+    else {
+        return div().into_any_element();
+    };
+    let look = cx.global::<Look>();
+    let palette = &look.palette;
+    let tallest = profile.bins.iter().copied().max().unwrap_or(0).max(1);
+    let counts = format!(
+        "{} {} \u{00b7} {} distinct \u{00b7} {} empty",
+        profile.rows,
+        if profile.rows == 1 { "row" } else { "rows" },
+        profile.unique,
+        profile.empty,
+    );
+    div()
+        .w(px(240.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .text_size(look.font_size * 0.85)
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.ink)
+                .child(name.clone()),
+        )
+        .child(div().text_color(palette.muted).child(counts))
+        .child(div().text_color(palette.muted).child(profile.kinds_line()))
+        .children(
+            profile
+                .extremes_line()
+                .map(|line| div().text_color(palette.ink).child(line)),
+        )
+        .when(!profile.bins.is_empty(), |this| {
+            this.child(
+                div()
+                    .mt_1()
+                    .h(px(36.))
+                    .flex()
+                    .items_end()
+                    .gap(px(2.))
+                    .children(profile.bins.iter().map(|&count| {
+                        // `as f32` is exact for any count a table holds.
+                        let reach = count as f32 / tallest as f32;
+                        div()
+                            .flex_1()
+                            .h(relative(reach.max(0.04)))
+                            .rounded_t(px(2.))
+                            .bg(if count == 0 {
+                                palette.border
+                            } else {
+                                palette.accent
+                            })
+                    })),
+            )
+        })
+        .into_any_element()
 }
 
 /// The display column a menu target names.

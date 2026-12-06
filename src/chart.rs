@@ -106,46 +106,69 @@ pub enum ChartData {
 
 /// The kind most of a column's cells hold, ignoring empty ones.
 pub fn column_kind(table: &Table, column: usize) -> ValueKind {
-    let mut counts = [0usize; 11];
-    let kinds = [
-        ValueKind::Int,
-        ValueKind::Float,
-        ValueKind::Filesize,
-        ValueKind::Duration,
-        ValueKind::Date,
-        ValueKind::String,
-        ValueKind::Bool,
-        ValueKind::Nothing,
-        ValueKind::List,
-        ValueKind::Record,
-        ValueKind::Other,
-    ];
-    for row in &table.rows {
-        if let Some(cell) = row.cells.get(column)
-            && cell.kind != ValueKind::Nothing
-            && let Some(slot) = kinds.iter().position(|kind| *kind == cell.kind)
-        {
-            counts[slot] += 1;
-        }
-    }
-    counts
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, count)| **count)
-        .filter(|(_, count)| **count > 0)
-        .map_or(ValueKind::Nothing, |(slot, _)| kinds[slot])
+    table
+        .kind_counts(column)
+        .first()
+        .map_or(ValueKind::Nothing, |&(kind, _)| kind)
 }
 
-/// Whether a kind sits on a number line.
-fn is_numeric(kind: ValueKind) -> bool {
-    matches!(
-        kind,
-        ValueKind::Int
-            | ValueKind::Float
-            | ValueKind::Filesize
-            | ValueKind::Duration
-            | ValueKind::Date
-    )
+/// The lowest and highest of some numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extent {
+    /// The lowest.
+    pub low: f64,
+    /// The highest.
+    pub high: f64,
+}
+
+impl Extent {
+    /// The extent of `values`, leaving out NaN and infinities, or `None`
+    /// when no value is left.
+    pub fn of(values: impl IntoIterator<Item = f64>) -> Option<Self> {
+        values
+            .into_iter()
+            .fold(None, |extent: Option<Self>, value| match extent {
+                Some(extent) => Some(extent.with(value)),
+                None => value.is_finite().then_some(Self {
+                    low: value,
+                    high: value,
+                }),
+            })
+    }
+
+    /// The extent grown to take in `value`, unless it is NaN or infinite.
+    pub fn with(self, value: f64) -> Self {
+        if !value.is_finite() {
+            return self;
+        }
+        Self {
+            low: self.low.min(value),
+            high: self.high.max(value),
+        }
+    }
+
+    /// The distance from low to high, or 1 when they are the same, so
+    /// dividing by it is safe.
+    pub fn span(self) -> f64 {
+        if self.high > self.low {
+            self.high - self.low
+        } else {
+            1.
+        }
+    }
+
+    /// How far along a bar for `value` reaches, from 0 to 1: from zero when
+    /// no value is below zero, else from the lowest.
+    pub fn bar(self, value: f64) -> f32 {
+        let from = self.low.min(0.);
+        let to = self.high.max(0.);
+        if to > from {
+            // `as f32` keeps more precision than a bar's pixels show.
+            ((value - from) / (to - from)).clamp(0., 1.) as f32
+        } else {
+            0.
+        }
+    }
 }
 
 /// Picks the kind and columns to plot: those `request` names, and for the
@@ -183,26 +206,26 @@ pub fn choose(table: &Table, request: &ChartRequest) -> Result<ChartSpec, ChartE
     let y = match request.y.as_deref() {
         Some(name) => {
             let y = find(name)?;
-            if !is_numeric(kinds[y]) {
+            if !kinds[y].is_numeric() {
                 return Err(ChartError::BadColumn(name.to_string()));
             }
             y
         }
         // Dates are better along the bottom than as values.
         None => record_values
-            .filter(|values| is_numeric(kinds[*values]))
+            .filter(|values| kinds[*values].is_numeric())
             .or_else(|| {
                 (0..kinds.len())
-                    .find(|&c| Some(c) != x && is_numeric(kinds[c]) && kinds[c] != ValueKind::Date)
+                    .find(|&c| Some(c) != x && kinds[c].is_numeric() && kinds[c] != ValueKind::Date)
             })
-            .or_else(|| (0..kinds.len()).find(|&c| Some(c) != x && is_numeric(kinds[c])))
+            .or_else(|| (0..kinds.len()).find(|&c| Some(c) != x && kinds[c].is_numeric()))
             .ok_or(ChartError::NoNumbers)?,
     };
     let other = |wanted: fn(ValueKind) -> bool| {
         (0..kinds.len()).find(|&column| column != y && wanted(kinds[column]))
     };
     let x = x.or_else(|| match requested_kind {
-        Some(ChartKind::Scatter) => other(is_numeric),
+        Some(ChartKind::Scatter) => other(ValueKind::is_numeric),
         Some(ChartKind::Histogram) => None,
         Some(ChartKind::Bar) => other(|kind| kind == ValueKind::String)
             .or_else(|| other(|kind| kind == ValueKind::Date)),
@@ -211,13 +234,13 @@ pub fn choose(table: &Table, request: &ChartRequest) -> Result<ChartSpec, ChartE
             .or_else(|| {
                 requested_kind
                     .is_none()
-                    .then(|| other(is_numeric))
+                    .then(|| other(ValueKind::is_numeric))
                     .flatten()
             }),
     });
     let kind = requested_kind.unwrap_or(match x.map(|x| kinds[x]) {
         Some(ValueKind::String) => ChartKind::Bar,
-        Some(kind) if kind != ValueKind::Date && is_numeric(kind) => ChartKind::Scatter,
+        Some(kind) if kind != ValueKind::Date && kind.is_numeric() => ChartKind::Scatter,
         Some(_) | None => ChartKind::Line,
     });
     // Two columns of numbers, both chosen here, read left to right: the
@@ -283,7 +306,7 @@ pub fn data(table: &Table, spec: &ChartSpec) -> ChartData {
             let values: Vec<f64> = rows.filter_map(|row| number(row, spec.y)).collect();
             let kind = column_kind(table, spec.y);
             ChartData::Labeled(
-                histogram(&values)
+                histogram(&values, bin_count(values.len()))
                     .into_iter()
                     .map(|(start, count)| (format_value(kind, start).into(), count as f64))
                     .collect(),
@@ -324,23 +347,20 @@ fn unique_labels(points: Vec<(SharedString, f64)>) -> Vec<(SharedString, f64)> {
         .collect()
 }
 
-/// Counts `values` in equal ranges: the square root of their count, from 1
-/// to 40 of them. Returns each range's start and count.
-pub fn histogram(values: &[f64]) -> Vec<(f64, usize)> {
-    let Some((low, high)) = values
-        .iter()
-        .copied()
-        .filter(|value| value.is_finite())
-        .fold(None, |range: Option<(f64, f64)>, value| {
-            Some(range.map_or((value, value), |(low, high)| {
-                (low.min(value), high.max(value))
-            }))
-        })
-    else {
+/// How many ranges a histogram of `count` values counts them in: the
+/// square root of the count, from 1 to 40.
+pub fn bin_count(count: usize) -> usize {
+    // `as usize` truncates a positive float toward zero, as wanted here.
+    ((count as f64).sqrt().ceil() as usize).clamp(1, 40)
+}
+
+/// Counts `values` in `bins` equal ranges, leaving out NaN and infinities.
+/// Returns each range's start and count, or nothing when no value is left.
+pub fn histogram(values: &[f64], bins: usize) -> Vec<(f64, usize)> {
+    let Some(Extent { low, high }) = Extent::of(values.iter().copied()) else {
         return Vec::new();
     };
-    // `as usize` truncates a positive float toward zero, as wanted here.
-    let bins = ((values.len() as f64).sqrt().ceil() as usize).clamp(1, 40);
+    let bins = bins.max(1);
     let width = (high - low) / bins as f64;
     let mut counts = vec![0usize; bins];
     for value in values.iter().filter(|value| value.is_finite()) {
@@ -601,14 +621,29 @@ mod tests {
 
     #[test]
     fn histograms_count_values_in_equal_ranges() {
-        let bins = histogram(&[1., 2., 2., 3., 9., f64::NAN]);
-        let single = histogram(&[5., 5.]);
+        let values = [1., 2., 2., 3., 9., f64::NAN];
+        let bins = histogram(&values, bin_count(values.len()));
+        let single = histogram(&[5., 5.], bin_count(2));
 
         assert_eq!(bins.len(), 3);
         assert_eq!(bins.iter().map(|(_, count)| count).sum::<usize>(), 5);
         assert_eq!(bins[0], (1., 4));
         assert_eq!(single, vec![(5., 2), (5., 0)]);
-        assert!(histogram(&[]).is_empty());
+        assert!(histogram(&[], 10).is_empty());
+        assert_eq!(histogram(&[0., 10.], 10).len(), 10);
+    }
+
+    #[test]
+    fn extents_skip_what_is_not_a_number_and_measure_bars() {
+        let extent = Extent::of([3., f64::NAN, -1., f64::INFINITY]);
+        let positive = Extent { low: 2., high: 8. };
+
+        assert_eq!(extent, Some(Extent { low: -1., high: 3. }));
+        assert_eq!(Extent::of([f64::NAN]), None);
+        assert_eq!(positive.bar(4.), 0.5);
+        assert_eq!(extent.map(|extent| extent.bar(1.)), Some(0.5));
+        assert_eq!(Extent { low: 0., high: 0. }.bar(0.), 0.);
+        assert_eq!(Extent { low: 5., high: 5. }.span(), 1.);
     }
 
     #[test]

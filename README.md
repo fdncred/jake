@@ -46,6 +46,12 @@ tables show the first and last rows around "... N more rows", as `nu` does.
 Double-click (or cmd-click) a `[table N rows]` cell to open the nested value
 as its own Block.
 
+Hover a column's header for its profile: how many rows, distinct and empty
+cells it has, the kinds of value in it (`filesize 40 · string 2`), its lowest
+and highest values, and for numbers, sizes, durations and dates a histogram
+of how they spread. With **Data bars** on in Settings, number, size and
+duration cells get a bar as long as their value, scaled to their column.
+
 ### Refining a result
 
 Right-click a header or cell of an Entry's result for a menu that writes
@@ -177,6 +183,7 @@ The **Settings** menu sets:
 - appearance (system, light or dark);
 - the table style (Card, Lines of `table.mode`, or Card in monospace);
 - whether tables open Drawn or as Text;
+- whether drawn tables show data bars;
 - the Table Width;
 - the Copy Format.
 
@@ -194,7 +201,8 @@ on Linux:
   "table_width": 0,
   "font_size": 14.0,
   "mono_font": "",
-  "block_max_height": 0.65
+  "block_max_height": 0.65,
+  "data_bars": false
 }
 ```
 
@@ -264,8 +272,9 @@ JAKE_SNAPSHOT=out.png JAKE_SNAPSHOT_RUN=$'ls\nsys host' ./target/debug/jake
 `JAKE_SNAPSHOT_AFTER=ms` takes the picture while the last pipeline is still
 running. After the pipelines, `JAKE_SNAPSHOT_SCROLL=x,y,dx,dy` scrolls the
 wheel, `JAKE_SNAPSHOT_DRAG=x1,y1,x2,y2` drags the mouse,
-`JAKE_SNAPSHOT_CLICKS='x,y;x,y'` clicks, and `JAKE_SNAPSHOT_KEYS='h i enter'`
-types keys, in that order. With
+`JAKE_SNAPSHOT_CLICKS='x,y;x,y'` clicks (`x,y,right` with the right button,
+`x,y,hover` only moving there), and `JAKE_SNAPSHOT_KEYS='h i enter'` types
+keys, in that order. With
 `JAKE_SNAPSHOT_CLIPBOARD=1`, whatever was copied is saved next to the PNG and
 your clipboard is restored afterwards.
 

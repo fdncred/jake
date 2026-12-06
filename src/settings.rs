@@ -161,6 +161,9 @@ pub struct Settings {
     /// The tallest an output block grows, as a fraction of the viewport,
     /// before it scrolls on its own.
     pub block_max_height: f32,
+    /// Whether drawn tables shade number, size and duration cells with a
+    /// bar as long as the value.
+    pub data_bars: bool,
 }
 
 impl Default for Settings {
@@ -174,6 +177,7 @@ impl Default for Settings {
             font_size: 14.0,
             mono_font: String::new(),
             block_max_height: 0.65,
+            data_bars: false,
         }
     }
 }
@@ -291,6 +295,14 @@ mod tests {
 
         assert_eq!(settings.table_view, TableViewChoice::Text);
         assert_eq!(settings.table_width, 2000);
+        assert!(!settings.data_bars, "off unless set");
+    }
+
+    #[test]
+    fn data_bars_read_from_json() {
+        let settings = Settings::from_json(r#"{"data_bars": true}"#).expect("valid json");
+
+        assert!(settings.data_bars);
     }
 
     #[test]

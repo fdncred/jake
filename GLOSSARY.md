@@ -82,6 +82,16 @@ pipe, a variable or a file. Only Screen-bound programs get a Terminal Block.
 The columns and rows the Transcript has room for, which programs see as their
 terminal size.
 
+**Column Profile**:
+What one column of a table holds, shown when hovering its header: its rows,
+distinct and empty cells, the kinds of value in it, its lowest and highest
+values and how its numbers spread.
+_Avoid_: stats, summary
+
+**Data Bar**:
+A bar behind a number, size or duration cell, as long as the value is
+against the rest of its column.
+
 **Chart**:
 A table Block's rows drawn as bars, a line, a histogram or a scatter, from
 one column of values and, except for a histogram, one along the bottom. It

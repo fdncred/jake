@@ -215,6 +215,29 @@ pub enum ValueKind {
 }
 
 impl ValueKind {
+    /// Every kind, in declaration order.
+    pub const ALL: [Self; 11] = [
+        Self::Int,
+        Self::Float,
+        Self::Filesize,
+        Self::Duration,
+        Self::Date,
+        Self::String,
+        Self::Bool,
+        Self::Nothing,
+        Self::List,
+        Self::Record,
+        Self::Other,
+    ];
+
+    /// Whether values of this kind sit on a number line.
+    pub fn is_numeric(self) -> bool {
+        matches!(
+            self,
+            Self::Int | Self::Float | Self::Filesize | Self::Duration | Self::Date
+        )
+    }
+
     /// The kind of `value`.
     pub fn of(value: &Value) -> Self {
         match value {
@@ -491,6 +514,29 @@ impl Table {
     pub fn display_cell(&self, row: usize, column: usize) -> Option<&Cell> {
         let column = column.checked_sub(usize::from(self.index))?;
         self.rows.get(row)?.cells.get(column)
+    }
+
+    /// How many of a column's cells hold each kind of value, most first,
+    /// leaving out empty ones.
+    ///
+    /// # Arguments
+    ///
+    /// * `column` - A data column, not counting the index.
+    pub fn kind_counts(&self, column: usize) -> Vec<(ValueKind, usize)> {
+        let mut counts = [0usize; ValueKind::ALL.len()];
+        for cell in self.rows.iter().filter_map(|row| row.cells.get(column)) {
+            // A fieldless enum's `as usize` is its place in the declaration,
+            // which `ValueKind::ALL` follows.
+            counts[cell.kind as usize] += 1;
+        }
+        let mut kinds: Vec<(ValueKind, usize)> = ValueKind::ALL
+            .into_iter()
+            .zip(counts)
+            .filter(|&(kind, count)| count > 0 && kind != ValueKind::Nothing)
+            .collect();
+        // A stable sort keeps kinds with equal counts in declaration order.
+        kinds.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+        kinds
     }
 
     /// The table drawn inside a cell, when `--expand` reached it.

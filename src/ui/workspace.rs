@@ -1974,6 +1974,11 @@ impl Workspace {
                                             actions::table_view_action(view),
                                         );
                                     }
+                                    menu = menu.separator().menu_with_check(
+                                        "Data bars",
+                                        settings.data_bars,
+                                        Box::new(actions::ToggleDataBars),
+                                    );
                                     menu = menu.separator().label("Table width");
                                     for width in TABLE_WIDTHS {
                                         menu = menu.menu_with_check(
@@ -2339,6 +2344,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::TableViewText, window, cx| {
                 this.change_settings(window, cx, |s| s.table_view = TableViewChoice::Text)
             }))
+            .on_action(
+                cx.listener(|this, _: &actions::ToggleDataBars, window, cx| {
+                    this.change_settings(window, cx, |s| s.data_bars = !s.data_bars)
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &actions::TableWidthNone, window, cx| {
                     this.change_settings(window, cx, |s| s.table_width = 0)

@@ -41,6 +41,7 @@ gpui::actions!(
         TableViewDrawn,
         TableViewText,
         ToggleTableView,
+        ToggleDataBars,
         TableWidthNone,
         TableWidth80,
         TableWidth120,
@@ -252,6 +253,7 @@ fn menus(settings: &Settings) -> Vec<Menu> {
                     )
                 })),
             ),
+            check("Data Bars", Box::new(ToggleDataBars), settings.data_bars),
             MenuItem::submenu(Menu::new("Table Width").items(TABLE_WIDTHS.map(|width| {
                 MenuItem::Action {
                     name: table_width_label(width).into(),

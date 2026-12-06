@@ -15,7 +15,7 @@ use gpui::{
 
 use super::Look;
 use super::table::TableView;
-use crate::chart::{self, ChartData, ChartKind, ChartRequest, ChartSpec};
+use crate::chart::{self, ChartData, ChartKind, ChartRequest, ChartSpec, Extent};
 use crate::model::{BlockId, Table, ValueKind};
 
 /// The height of the plotting area.
@@ -245,21 +245,12 @@ fn scatter(
     y_kind: ValueKind,
     look: &Look,
 ) -> AnyElement {
-    let extent = |values: &mut dyn Iterator<Item = f64>| {
-        values.fold(None, |range: Option<(f64, f64)>, value| {
-            Some(range.map_or((value, value), |(low, high)| {
-                (low.min(value), high.max(value))
-            }))
-        })
-    };
-    let (Some((x_low, x_high)), Some((y_low, y_high))) = (
-        extent(&mut points.iter().map(|point| point.0)),
-        extent(&mut points.iter().map(|point| point.1)),
+    let (Some(x_extent), Some(y_extent)) = (
+        Extent::of(points.iter().map(|point| point.0)),
+        Extent::of(points.iter().map(|point| point.1)),
     ) else {
         return div().into_any_element();
     };
-    let span = |low: f64, high: f64| if high > low { high - low } else { 1. };
-    let (x_span, y_span) = (span(x_low, x_high), span(y_low, y_high));
     let label = |text: String| {
         div()
             .text_size(look.font_size * 0.75)
@@ -272,8 +263,8 @@ fn scatter(
             let room = size(bounds.size.width - px(DOT), bounds.size.height - px(DOT));
             for (x, y) in &points {
                 // `as f32` loses precision no pixel can show.
-                let left = room.width * ((x - x_low) / x_span) as f32;
-                let top = room.height * (1. - ((y - y_low) / y_span) as f32);
+                let left = room.width * ((x - x_extent.low) / x_extent.span()) as f32;
+                let top = room.height * (1. - ((y - y_extent.low) / y_extent.span()) as f32);
                 let origin = bounds.origin + point(left, top);
                 window.paint_quad(
                     fill(
@@ -296,8 +287,8 @@ fn scatter(
                 .flex_col()
                 .justify_between()
                 .pb_5()
-                .child(label(chart::format_value(y_kind, y_high)))
-                .child(label(chart::format_value(y_kind, y_low))),
+                .child(label(chart::format_value(y_kind, y_extent.high)))
+                .child(label(chart::format_value(y_kind, y_extent.low))),
         )
         .child(
             div()
@@ -317,8 +308,8 @@ fn scatter(
                     div()
                         .flex()
                         .justify_between()
-                        .child(label(chart::format_value(x_kind, x_low)))
-                        .child(label(chart::format_value(x_kind, x_high))),
+                        .child(label(chart::format_value(x_kind, x_extent.low)))
+                        .child(label(chart::format_value(x_kind, x_extent.high))),
                 ),
         )
         .into_any_element()

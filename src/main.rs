@@ -277,7 +277,8 @@ mod snapshot {
 
     /// Clicks at each point `JAKE_SNAPSHOT_CLICKS` gives, as `x,y;x,y` in
     /// window coordinates, with the left button or, for `x,y,right`, the
-    /// right one, waiting between clicks for what they start.
+    /// right one; `x,y,hover` only moves the mouse there. It waits after
+    /// each for what it starts.
     async fn clicks(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
         let Ok(spec) = std::env::var("JAKE_SNAPSHOT_CLICKS") else {
             return;
@@ -292,31 +293,32 @@ mod snapshot {
                 return;
             };
             let position = point(px(x), px(y));
-            let button = match parts.next() {
-                Some("right") => MouseButton::Right,
-                Some(_) | None => MouseButton::Left,
+            let (button, press) = match parts.next() {
+                Some("right") => (MouseButton::Right, true),
+                Some("hover") => (MouseButton::Left, false),
+                Some(_) | None => (MouseButton::Left, true),
             };
             let modifiers = Modifiers::default();
-            let events = [
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position,
-                    pressed_button: None,
-                    modifiers,
-                }),
-                PlatformInput::MouseDown(MouseDownEvent {
+            let mut events = vec![PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers,
+            })];
+            if press {
+                events.push(PlatformInput::MouseDown(MouseDownEvent {
                     button,
                     position,
                     modifiers,
                     click_count: 1,
                     first_mouse: false,
-                }),
-                PlatformInput::MouseUp(MouseUpEvent {
+                }));
+                events.push(PlatformInput::MouseUp(MouseUpEvent {
                     button,
                     position,
                     modifiers,
                     click_count: 1,
-                }),
-            ];
+                }));
+            }
             for event in events {
                 let _ = cx.update_window(handle.into(), |_, window, cx| {
                     window.render_frame(cx);
