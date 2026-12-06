@@ -20,6 +20,8 @@ use crate::model::{BlockId, Table, ValueKind};
 
 /// The height of the plotting area.
 const PLOT_HEIGHT: f32 = 260.;
+/// The widest a chart is drawn, and the width of its picture.
+const MAX_WIDTH: f32 = 960.;
 /// The side of a scatter point.
 const DOT: f32 = 5.;
 
@@ -35,6 +37,9 @@ pub struct ChartView {
     id: BlockId,
     table: Entity<TableView>,
     request: ChartRequest,
+    /// Drawn for a picture: what the menus say as plain text, and no
+    /// footer.
+    picture: bool,
     _observe: Subscription,
 }
 
@@ -61,8 +66,34 @@ impl ChartView {
             id,
             table,
             request,
+            picture: false,
             _observe: observe,
         }
+    }
+
+    /// Makes it a chart to draw in a picture: at its widest, with what
+    /// the menus say as plain text and no footer.
+    pub fn for_picture(mut self) -> Self {
+        self.picture = true;
+        self
+    }
+
+    /// The size a chart is drawn at in a picture.
+    ///
+    /// # Arguments
+    ///
+    /// * `look` - The look it is drawn in.
+    pub fn picture_size(look: &Look) -> gpui::Size<Pixels> {
+        // The labels' line, the plot's padding and the border.
+        size(
+            px(MAX_WIDTH),
+            px(PLOT_HEIGHT + 24. + 2.) + look.line_height() + px(8.),
+        )
+    }
+
+    /// What it was asked to draw.
+    pub fn request(&self) -> &ChartRequest {
+        &self.request
     }
 
     /// The Block's id.
@@ -118,16 +149,6 @@ impl ChartView {
         spec: Option<ChartSpec>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A list of plain values has one column, with no name.
-        let shown_name = |name: &SharedString| match name.is_empty() {
-            true => "value".to_string(),
-            false => name.to_string(),
-        };
-        let column_name = |column: Option<usize>| {
-            column
-                .and_then(|column| columns.get(column))
-                .map_or_else(|| "row".to_string(), shown_name)
-        };
         let kinds = ChartKind::ALL
             .into_iter()
             .map(|kind| {
@@ -162,33 +183,48 @@ impl ChartView {
             spec.and_then(|spec| spec.x),
         );
         let y_items = named(|request, name| request.y = name, spec.map(|spec| spec.y));
-        let kind_label = spec.map_or("chart", |spec| spec.kind.name()).to_string();
+        let (kind, x, y) = labels(columns, spec);
         div()
             .flex()
             .items_center()
             .gap_1()
-            .child(self.menu_button("chart-kind", kind_label, kinds, cx))
-            .when(
-                spec.is_some_and(|spec| spec.kind != ChartKind::Histogram),
-                |this| {
-                    this.child(self.menu_button(
-                        "chart-x",
-                        format!("x: {}", column_name(spec.and_then(|spec| spec.x))),
-                        x_items,
-                        cx,
-                    ))
-                },
-            )
-            .when_some(spec, |this, spec| {
-                this.child(self.menu_button(
-                    "chart-y",
-                    format!("y: {}", column_name(Some(spec.y))),
-                    y_items,
-                    cx,
-                ))
+            .child(self.menu_button("chart-kind", kind, kinds, cx))
+            .when_some(x, |this, x| {
+                this.child(self.menu_button("chart-x", x, x_items, cx))
+            })
+            .when_some(y, |this, y| {
+                this.child(self.menu_button("chart-y", y, y_items, cx))
             })
             .into_any_element()
     }
+}
+
+/// A column's name as the menus show it: a list of plain values has one
+/// column, with no name.
+fn shown_name(name: &SharedString) -> String {
+    match name.is_empty() {
+        true => "value".to_string(),
+        false => name.to_string(),
+    }
+}
+
+/// What the chart's menus say for `spec`: its kind, the column along x
+/// (none for a histogram, which has no x) and the column of values.
+fn labels(
+    columns: &[SharedString],
+    spec: Option<ChartSpec>,
+) -> (String, Option<String>, Option<String>) {
+    let column_name = |column: Option<usize>| {
+        column
+            .and_then(|column| columns.get(column))
+            .map_or_else(|| "row".to_string(), shown_name)
+    };
+    let kind = spec.map_or("chart", |spec| spec.kind.name()).to_string();
+    let x = spec
+        .filter(|spec| spec.kind != ChartKind::Histogram)
+        .map(|spec| format!("x: {}", column_name(spec.x)));
+    let y = spec.map(|spec| format!("y: {}", column_name(Some(spec.y))));
+    (kind, x, y)
 }
 
 /// The plot for `spec`, with its values written as `kind`.
@@ -347,14 +383,51 @@ impl Render for ChartView {
         };
         let note = (spec.is_some_and(|spec| spec.kind == ChartKind::Bar) && rows > chart::MAX_BARS)
             .then(|| format!("the first {} of {rows} rows", chart::MAX_BARS));
+        let heading = if self.picture {
+            let (kind, x, y) = labels(&columns, spec);
+            div()
+                .px_3()
+                .pt_2()
+                .flex()
+                .gap_3()
+                .text_color(palette.muted)
+                .child(kind)
+                .children(x)
+                .children(y)
+                .children(note.clone())
+                .into_any_element()
+        } else {
+            self.controls(&columns, spec, cx)
+        };
+        let footer = (!self.picture).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(22.))
+                .text_size(look.font_size * 0.8)
+                .text_color(palette.faint)
+                .child(format!("{rows} {}", if rows == 1 { "row" } else { "rows" }))
+                .children(note)
+                .child(
+                    Button::new(("chart-table", self.id.0))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(gpui::assets::IconName::LayoutDashboard))
+                        .label("Table")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ChartEvent::ShowTable))),
+                )
+        });
         div()
             .flex()
             .flex_col()
             .gap_1()
             .child(
                 div()
-                    .w_full()
-                    .max_w(px(960.))
+                    .map(|this| match self.picture {
+                        true => this.w(px(MAX_WIDTH)),
+                        false => this.w_full().max_w(px(MAX_WIDTH)),
+                    })
                     .rounded(px(8.))
                     .border_1()
                     .border_color(palette.border)
@@ -365,28 +438,10 @@ impl Render for ChartView {
                             .px_2()
                             .pt_2()
                             .text_size(look.font_size * 0.8)
-                            .child(self.controls(&columns, spec, cx)),
+                            .child(heading),
                     )
                     .child(body),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(22.))
-                    .text_size(look.font_size * 0.8)
-                    .text_color(palette.faint)
-                    .child(format!("{rows} {}", if rows == 1 { "row" } else { "rows" }))
-                    .children(note)
-                    .child(
-                        Button::new(("chart-table", self.id.0))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(gpui::assets::IconName::LayoutDashboard))
-                            .label("Table")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChartEvent::ShowTable))),
-                    ),
-            )
+            .children(footer)
     }
 }

@@ -502,6 +502,26 @@ pub struct Table {
 }
 
 impl Table {
+    /// The table with only its first `count` rows, which clones no more
+    /// rows than it keeps.
+    ///
+    /// # Arguments
+    ///
+    /// * `count` - How many rows to keep; more than there are keeps all.
+    pub fn head(&self, count: usize) -> Self {
+        Self {
+            kind: self.kind,
+            columns: self.columns.clone(),
+            header: self.header,
+            index: self.index,
+            rows: self.rows[..count.min(self.rows.len())].to_vec(),
+            request: self.request.clone(),
+            // The text is of every row, which the head no longer shows.
+            text: None,
+            metadata: self.metadata.clone(),
+        }
+    }
+
     /// The number of columns, counting the index.
     pub fn column_count(&self) -> usize {
         self.columns.len() + usize::from(self.index)
@@ -876,6 +896,20 @@ mod tests {
         assert!(table.has_tall_rows());
         assert_eq!(table.rows[0].cells[0].line_count(), 1);
         assert_eq!(table.rows[0].cells[1].line_count(), 3);
+    }
+
+    #[test]
+    fn the_head_keeps_the_first_rows() {
+        let mut table = table();
+        table.rows.push(table.rows[0].clone());
+        table.text = Some(Vec::new());
+
+        let head = table.head(1);
+
+        assert_eq!(head.rows.len(), 1);
+        assert_eq!(head.header_texts(), table.header_texts());
+        assert!(head.text.is_none());
+        assert_eq!(table.head(9).rows.len(), 2);
     }
 
     #[test]

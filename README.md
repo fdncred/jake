@@ -269,7 +269,15 @@ only `GIT_PAGER` is set.
   table text, JSON, NUON, CSV, TSV or Markdown.
 - **File > Open Data File** runs `open` on a file you pick.
   **File > Export Result As** writes the Result with `save`, in the format
-  the file's extension names.
+  the file's extension names; a `.png` name saves a Picture instead, and is
+  what it suggests for a chart.
+- **File > Save Result as PNG** saves a Picture: the table you selected
+  cells in, or else the last Block, drawn whole under the pipeline that made
+  it, in the current theme. A table or text too long for one picture keeps
+  its first rows or lines, and one too wide is cut at the right edge; the
+  notification says so. Terminal
+  Blocks and questions cannot be saved this way, and on Linux, where GPUI
+  cannot read a window back, nothing can.
 - **File > Save Transcript As** writes the whole transcript as text.
 - **File > Save Notebook As**, **Open Notebook** and the two **Export as**
   items save and open the Transcript as a notebook, a script or Markdown;

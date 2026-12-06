@@ -723,7 +723,7 @@ impl Workspace {
     }
 
     /// Asks for a file to write, suggesting `name`, then hands it to `then`.
-    fn ask_for_new_path(
+    pub(super) fn ask_for_new_path(
         &mut self,
         name: &str,
         window: &mut Window,

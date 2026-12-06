@@ -52,6 +52,7 @@ mod command_search;
 mod compare;
 mod live;
 mod notebook;
+mod save_png;
 mod scope_panel;
 
 /// Height of the title bar that holds the toolbar.
@@ -1718,16 +1719,26 @@ impl Workspace {
             );
             return;
         };
-        let suggested = if copy::is_tabular(&value) {
+        let suggested = if self.picture_is_chart(cx) {
+            "result.png"
+        } else if copy::is_tabular(&value) {
             "result.csv"
         } else {
             "result.json"
         };
         let path = cx.prompt_for_new_path(&PathBuf::from(self.cwd.as_ref()), Some(suggested));
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = path.await else {
                 return;
             };
+            // `save` has no PNG format; a picture of the Block is saved.
+            if path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+            {
+                let _ = this.update_in(cx, |this, window, cx| this.save_png_to(path, window, cx));
+                return;
+            }
             let pipeline = format!("save --force {}", nu_quote(&path));
             let saved = cx
                 .background_spawn(async move { copy::run_pipeline(&snapshot, value, &pipeline) })
@@ -2450,6 +2461,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::ExportResult, window, cx| {
                 this.export_result(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &actions::SavePng, window, cx| this.save_png(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &actions::SaveTranscript, window, cx| {
                     this.save_transcript(window, cx)

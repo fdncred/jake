@@ -64,6 +64,11 @@ modules, overlays and environment, with what the last Entry added or changed
 marked.
 _Avoid_: Variables pane, inspector, sidebar
 
+**Picture**:
+A PNG of one Block drawn whole, as the Transcript draws it, under the source
+of the Entry it belongs to.
+_Avoid_: Screenshot, image export
+
 **Signature Help**:
 The popup above the Prompt Editor naming the command around the caret, its
 parameters with the one being typed marked, and its examples, headed by the

@@ -10,14 +10,15 @@ use gpui::base::SelectableText;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, EventEmitter, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, Render, StatefulInteractiveElement as _, Styled, UniformListScrollHandle, Window, div,
-    px, uniform_list,
+    Pixels, Render, Size, StatefulInteractiveElement as _, Styled, UniformListScrollHandle, Window,
+    div, px, size, uniform_list,
 };
 use nu_protocol::Value;
 use unicode_width::UnicodeWidthStr;
 
 use super::Look;
 use crate::model::{BlockId, Line, TableRequest, plain_text};
+use crate::picture::{self, Cut};
 
 /// What a text block shows, which sets its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,8 @@ pub struct TextView {
     /// The flags, when this is a table as `table` prints it, which can be
     /// drawn instead.
     table: Option<Arc<TableRequest>>,
+    /// Drawn for a picture: every line shown, with no footer.
+    picture: bool,
 }
 
 impl EventEmitter<TextEvent> for TextView {}
@@ -73,9 +76,45 @@ impl TextView {
             scroll: UniformListScrollHandle::new(),
             expanded: false,
             table: None,
+            picture: false,
         };
         view.append(lines);
         view
+    }
+
+    /// A copy to draw whole in a picture, with no footer: the lines that
+    /// fit in `room`, and what that leaves out.
+    ///
+    /// # Arguments
+    ///
+    /// * `room` - The most height its lines may take.
+    /// * `look` - The look it is drawn in, which sets the line height.
+    pub fn picture(&self, room: Pixels, look: &Look) -> (Self, Option<Cut>) {
+        let total = self.lines.len();
+        let fit = picture::rows_within(
+            std::iter::repeat_n(f32::from(look.line_height()), total),
+            f32::from(room),
+        );
+        let mut copy = Self::new(self.id, self.kind, self.lines[..fit].to_vec(), None);
+        copy.picture = true;
+        (copy, Cut::of(fit, total, "lines"))
+    }
+
+    /// The size it is drawn at, uncapped.
+    ///
+    /// # Arguments
+    ///
+    /// * `look` - The look it is drawn in.
+    pub fn natural_size(&self, look: &Look) -> Size<Pixels> {
+        // Framed kinds sit in a wash with padding and a rule on the left.
+        let (across, down) = match self.kind {
+            TextKind::Plain => (Pixels::ZERO, Pixels::ZERO),
+            TextKind::Error | TextKind::Terminal => (px(26.), px(16.)),
+        };
+        size(
+            look.cell_width * (self.columns + 2) as f32 + across,
+            look.line_height() * self.lines.len() as f32 + down,
+        )
     }
 
     /// Marks the text as `value`'s table, printed with `request`'s flags,
@@ -110,7 +149,6 @@ impl TextView {
         self.value = Some(value);
     }
 
-    /// Adds lines at the end, as a stream delivers them.
     /// Shows `lines` in place of what it showed, as a Live Entry's new
     /// result, keeping its scroll position.
     pub fn replace(&mut self, lines: Vec<Line>, value: Option<Arc<Value>>) {
@@ -120,6 +158,7 @@ impl TextView {
         self.append(lines);
     }
 
+    /// Adds lines at the end, as a stream delivers them.
     pub fn append(&mut self, lines: Vec<Line>) {
         self.columns = lines
             .iter()
@@ -186,12 +225,14 @@ impl Render for TextView {
         let look = cx.global::<Look>().clone();
         let palette = &look.palette;
         let line_height = look.line_height();
-        let cap = if self.expanded {
-            look.viewport_height
+        let full = line_height * self.lines.len() as f32;
+        let height = if self.picture {
+            full
+        } else if self.expanded {
+            full.min(look.viewport_height)
         } else {
-            look.block_max_height
+            full.min(look.block_max_height)
         };
-        let height = (line_height * self.lines.len() as f32).min(cap);
         let width = look.cell_width * (self.columns + 2) as f32;
         let count = self.lines.len();
         let (frame, wash) = match self.kind {
@@ -202,7 +243,7 @@ impl Render for TextView {
 
         let expanded = self.expanded;
         let expandable = expanded || self.overflows(&look);
-        let footer = (expandable || self.table.is_some()).then(|| {
+        let footer = (!self.picture && (expandable || self.table.is_some())).then(|| {
             div()
                 .flex()
                 .items_center()

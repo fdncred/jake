@@ -7,6 +7,7 @@ mod command_search;
 mod editor;
 mod inspector;
 pub mod palette;
+mod picture;
 mod scope;
 mod table;
 mod terminal;

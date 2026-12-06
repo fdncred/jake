@@ -12,7 +12,8 @@ members = ["crates/jake-term"]
 
 [features]
 # Development: `JAKE_SNAPSHOT=out.png` runs pipelines and saves the window as a
-# PNG through GPUI's offscreen renderer. See `snapshot` in src/main.rs.
+# PNG through GPUI's offscreen renderer. See `snapshot` in src/main.rs. It adds
+# gpui-kit's own test support, which the harness drives the window with.
 snapshot = ["gpui/test-support"]
 
 [dependencies]
@@ -48,6 +49,8 @@ anyhow = "1.0"
 async-channel = "2.5"
 # Where settings live. Already in the tree via nushell.
 dirs = "6.0"
+# Encodes pictures of Blocks as PNG. Already in the tree via GPUI.
+image = { version = "0.25", default-features = false, features = ["png"] }
 log = "0.4"
 # Line diffs for comparing two results. Already in the tree via nushell.
 similar = "2.7"
@@ -76,6 +79,15 @@ env_logger = { version = "0.11", default-features = false }
 unicode-width = "0.2"
 # Parses ANSI escapes in strings and captured output. Already in the tree.
 vte = "0.15"
+
+# Saving a Block as PNG reads it back from the GPU with `Window::render_to_image`,
+# which GPUI compiles only with `test-support`. Turning that on in the platform
+# crate alone brings in the readback, while gpui-kit's own test support, which
+# records every control's text as it paints, stays out. Outside tests the
+# executor and drawing are unchanged. The version must be the one gpui-kit pins.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies.gpui-pre-platform]
+version = "=0.3.14"
+features = ["test-support"]
 
 [target.'cfg(unix)'.dependencies]
 # Points the standard streams at a pipe and `/dev/null`.

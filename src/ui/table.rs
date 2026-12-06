@@ -15,8 +15,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Div, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, TextRun,
-    UniformListScrollHandle, WeakEntity, Window, div, list, px, relative, uniform_list,
+    Render, ScrollStrategy, SharedString, Size, StatefulInteractiveElement as _, Styled, TextRun,
+    UniformListScrollHandle, WeakEntity, Window, div, list, px, relative, size, uniform_list,
 };
 use nu_protocol::Value;
 use unicode_width::UnicodeWidthStr;
@@ -25,6 +25,7 @@ use super::Look;
 use crate::chart::Extent;
 use crate::diff::{Mark, Marks};
 use crate::model::{Align, BlockId, Cell, CellRange, Column, Row, Table, TableKind};
+use crate::picture::{self, Cut};
 use crate::profile::{self, Profile};
 use crate::refine::{self, Refinement};
 use crate::settings::TableStyle;
@@ -121,6 +122,8 @@ pub struct TableView {
     explorer: Option<Explorer>,
     /// Scroll to the last row at the next draw, as `explore --tail` asks.
     to_end: bool,
+    /// Drawn for a picture: every row shown, with no footer.
+    picture: bool,
 }
 
 impl EventEmitter<TableEvent> for TableView {}
@@ -167,8 +170,72 @@ impl TableView {
             marks: Marks::new(),
             explorer: None,
             to_end: false,
+            picture: false,
             table,
         }
+    }
+
+    /// A copy to draw whole in a picture, with no footer: the rows that fit
+    /// in `room`, and what that leaves out.
+    ///
+    /// # Arguments
+    ///
+    /// * `room` - The most height it may take, title and header included.
+    /// * `look` - The look it is drawn in, which sets the rows' heights.
+    pub fn picture(&self, room: Pixels, look: &Look) -> (Self, Option<Cut>) {
+        let line = row_height(look);
+        let room = room - self.chrome_height(look);
+        let height = |row: usize| match self.variable {
+            true => row_height_of(&self.table.rows[row], look),
+            false => line,
+        };
+        let shown: Pixels = (0..self.display_rows())
+            .map(|display| self.data_row(display).map_or(line, height))
+            .sum();
+        let (table, abbreviated, cut) = if shown <= room {
+            (self.table.clone(), self.abbreviated, None)
+        } else {
+            let total = self.table.rows.len();
+            let fit = picture::rows_within(
+                (0..total).map(|row| f32::from(height(row))),
+                f32::from(room),
+            );
+            (self.table.head(fit), None, Cut::of(fit, total, "rows"))
+        };
+        let mut copy = Self::new(self.id, table, self.value.clone(), abbreviated);
+        copy.title = self.title.clone();
+        copy.picture = true;
+        (copy, cut)
+    }
+
+    /// Measures it and gives the size it is drawn at, uncapped.
+    ///
+    /// # Arguments
+    ///
+    /// * `look` - The look it is drawn in.
+    /// * `window` - A window, whose text system measures its text.
+    pub fn natural_size(&mut self, look: &Look, window: &mut Window) -> Size<Pixels> {
+        self.measure(look, window);
+        size(
+            frame_width(&self.widths) + px(2.),
+            self.chrome_height(look) + self.body_height,
+        )
+    }
+
+    /// The height of what surrounds its rows: the title, the header and a
+    /// point of border above and below.
+    fn chrome_height(&self, look: &Look) -> Pixels {
+        let header = if self.table.header {
+            row_height(look)
+        } else {
+            Pixels::ZERO
+        };
+        let title = if self.title.is_some() {
+            look.line_height()
+        } else {
+            Pixels::ZERO
+        };
+        title + header + px(2.)
     }
 
     /// Opens nested values in its place rather than as Blocks of their own,
@@ -1137,18 +1204,18 @@ fn frame_width(widths: &[Pixels]) -> Pixels {
 /// drawn inside it. Heights follow from line counts and how tables nest, so
 /// they need no measuring.
 fn row_heights(rows: &[Row], look: &Look) -> Vec<Pixels> {
-    let line = row_height(look);
-    rows.iter()
-        .map(|row| {
-            row.cells
-                .iter()
-                .map(|cell| match cell.expanded.as_deref() {
-                    Some(inner) => frame_height(inner, look) + px(NESTED_INSET * 2.),
-                    None => text_height(look, cell.line_count()),
-                })
-                .fold(line, Pixels::max)
+    rows.iter().map(|row| row_height_of(row, look)).collect()
+}
+
+/// One row's height, as [`row_heights`] works it out.
+fn row_height_of(row: &Row, look: &Look) -> Pixels {
+    row.cells
+        .iter()
+        .map(|cell| match cell.expanded.as_deref() {
+            Some(inner) => frame_height(inner, look) + px(NESTED_INSET * 2.),
+            None => text_height(look, cell.line_count()),
         })
-        .collect()
+        .fold(row_height(look), Pixels::max)
 }
 
 /// The height of a table drawn inside a cell, border included.
@@ -1358,7 +1425,9 @@ impl Render for TableView {
         } else {
             Pixels::ZERO
         };
-        let cap = if self.expanded {
+        let cap = if self.picture {
+            body + header
+        } else if self.expanded {
             look.viewport_height - px(72.)
         } else {
             look.block_max_height
@@ -1447,42 +1516,43 @@ impl Render for TableView {
                     .child(title)
             }),
         };
+        let footer = (!self.picture).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(22.))
+                .text_size(look.font_size * 0.8)
+                .text_color(palette.faint)
+                .child(self.summary())
+                .when(overflows || expanded, |this| {
+                    this.child(
+                        super::expand_button(self.id, expanded)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(cx))),
+                    )
+                })
+                .when(self.value.is_some(), |this| {
+                    this.child(
+                        super::view_button(self.id, false)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowText))),
+                    )
+                })
+                .child(
+                    Button::new(("chart", self.id.0))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(gpui::assets::IconName::ChartColumn))
+                        .label("Chart")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowChart))),
+                )
+        });
         div()
             .flex()
             .flex_col()
             .gap_1()
             .children(heading)
             .child(div().flex().child(frame))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(22.))
-                    .text_size(look.font_size * 0.8)
-                    .text_color(palette.faint)
-                    .child(self.summary())
-                    .when(overflows || expanded, |this| {
-                        this.child(
-                            super::expand_button(self.id, expanded)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(cx))),
-                        )
-                    })
-                    .when(self.value.is_some(), |this| {
-                        this.child(
-                            super::view_button(self.id, false)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowText))),
-                        )
-                    })
-                    .child(
-                        Button::new(("chart", self.id.0))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(gpui::assets::IconName::ChartColumn))
-                            .label("Chart")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowChart))),
-                    ),
-            )
+            .children(footer)
     }
 }
 
