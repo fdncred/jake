@@ -1436,30 +1436,36 @@ impl Render for TableView {
         let height = (body).min(cap - header).max(row_height.min(body));
         let width = frame_width(&self.widths);
         let expanded = self.expanded;
-        let rows = match &self.rows_list {
-            Some(rows_list) if self.variable => list(
-                rows_list.clone(),
-                cx.processor(|this: &mut Self, display: usize, window, cx| {
-                    let look = cx.global::<Look>().clone();
-                    let mut rows = this.render_rows(display..display + 1, &look, window, cx);
-                    rows.pop().unwrap_or_else(|| div().into_any_element())
-                }),
-            )
-            .h(height)
-            .w(width)
-            .into_any_element(),
-            _ => uniform_list(
-                ("rows", self.id.0),
-                display_rows,
-                cx.processor(|this: &mut Self, range: Range<usize>, window, cx| {
-                    let look = cx.global::<Look>().clone();
-                    this.render_rows(range, &look, window, cx)
-                }),
-            )
-            .track_scroll(&self.scroll)
-            .h(height)
-            .w(width)
-            .into_any_element(),
+        let (rows, scroller) = match &self.rows_list {
+            Some(rows_list) if self.variable => (
+                list(
+                    rows_list.clone(),
+                    cx.processor(|this: &mut Self, display: usize, window, cx| {
+                        let look = cx.global::<Look>().clone();
+                        let mut rows = this.render_rows(display..display + 1, &look, window, cx);
+                        rows.pop().unwrap_or_else(|| div().into_any_element())
+                    }),
+                )
+                .h(height)
+                .w(width)
+                .into_any_element(),
+                super::Scroller::List(rows_list.clone()),
+            ),
+            _ => (
+                uniform_list(
+                    ("rows", self.id.0),
+                    display_rows,
+                    cx.processor(|this: &mut Self, range: Range<usize>, window, cx| {
+                        let look = cx.global::<Look>().clone();
+                        this.render_rows(range, &look, window, cx)
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .h(height)
+                .w(width)
+                .into_any_element(),
+                (&self.scroll).into(),
+            ),
         };
 
         let frame = div()
@@ -1495,7 +1501,8 @@ impl Render for TableView {
                     .when(self.table.header, |this| {
                         this.child(self.render_header(&look, cx))
                     })
-                    .child(rows),
+                    .child(rows)
+                    .child(super::edge_fades(scroller, palette.surface, &look)),
             );
         let frame = if self.refinable {
             let this = cx.entity().downgrade();

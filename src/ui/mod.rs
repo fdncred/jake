@@ -16,7 +16,11 @@ mod workspace;
 
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{Icon, Sizable as _};
-use gpui::{App, Font, FontFeatures, FontStyle, FontWeight, Global, Pixels, SharedString, px};
+use gpui::{
+    App, Bounds, Font, FontFeatures, FontStyle, FontWeight, Global, Hsla, IntoElement, ListState,
+    Pixels, ScrollHandle, SharedString, Styled as _, UniformListScrollHandle, canvas, fill,
+    linear_color_stop, linear_gradient, point, px, size,
+};
 use nu_protocol::TableMode;
 
 pub use palette::Palette;
@@ -59,6 +63,99 @@ fn view_button(block: BlockId, showing_text: bool) -> Button {
         .xsmall()
         .icon(Icon::new(icon))
         .label(label)
+}
+
+/// How many lines tall the fade at a scrolling block's edge is.
+const FADE_LINES: f32 = 1.5;
+
+/// The scrolling content of a capped block, read each time its edge fades
+/// paint, so they follow the scroll.
+pub(super) enum Scroller {
+    /// A `uniform_list` or a scrolling `div`.
+    Handle(ScrollHandle),
+    /// A `list` whose rows have their own heights.
+    List(ListState),
+}
+
+impl From<&UniformListScrollHandle> for Scroller {
+    fn from(handle: &UniformListScrollHandle) -> Self {
+        Self::Handle(handle.0.borrow().base_handle.clone())
+    }
+}
+
+impl Scroller {
+    /// The visible area as last laid out, and how much content lies above
+    /// and below it.
+    fn extent(&self) -> (Bounds<Pixels>, Pixels, Pixels) {
+        // Scroll offsets are zero or negative: content moves up as it scrolls.
+        let (viewport, scrolled, max) = match self {
+            Self::Handle(handle) => (handle.bounds(), -handle.offset().y, handle.max_offset().y),
+            Self::List(list) => (
+                list.viewport_bounds(),
+                -list.scroll_px_offset_for_scrollbar().y,
+                list.max_offset_for_scrollbar().y,
+            ),
+        };
+        (viewport, scrolled, max - scrolled)
+    }
+}
+
+/// How strongly an edge fades when `hidden` of the content lies past it:
+/// not at all when nothing does, deepening over the first `depth` of it so
+/// the fade doesn't pop in at the first pixel scrolled.
+fn fade_strength(hidden: Pixels, depth: Pixels) -> f32 {
+    if hidden <= Pixels::ZERO || depth <= Pixels::ZERO {
+        return 0.;
+    }
+    (hidden / depth).min(1.)
+}
+
+/// Fades the top or bottom edge of a block's scrolling content into its
+/// background wherever more content lies past that edge, so a block cut off
+/// at its cap shows that it scrolls.
+///
+/// # Arguments
+///
+/// * `scroller` - The scrolling content.
+/// * `background` - The color behind the content, which the fades blend into.
+/// * `look` - Sets how tall the fades are.
+///
+/// # Returns
+///
+/// An element that takes no room. Add it after the scrolling content so the
+/// fades paint over it.
+pub(super) fn edge_fades(scroller: Scroller, background: Hsla, look: &Look) -> impl IntoElement {
+    let depth = look.line_height() * FADE_LINES;
+    canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            let (viewport, above, below) = scroller.extent();
+            let depth = depth.min(viewport.size.height / 3.);
+            // A gradient's angle points from its first stop to its last: 0
+            // runs up to the top edge, 180 down to the bottom one.
+            for (hidden, top, angle) in [
+                (above, viewport.top(), 0.),
+                (below, viewport.bottom() - depth, 180.),
+            ] {
+                let strength = fade_strength(hidden, depth);
+                if strength == 0. {
+                    continue;
+                }
+                let band = Bounds::new(
+                    point(viewport.left(), top),
+                    size(viewport.size.width, depth),
+                );
+                let gradient = linear_gradient(
+                    angle,
+                    linear_color_stop(background.opacity(0.), 0.),
+                    linear_color_stop(background.opacity(strength), 1.),
+                );
+                window.paint_quad(fill(band, gradient));
+            }
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 /// Monospace fonts to try, best first. Nerd Font variants come early since
@@ -270,6 +367,17 @@ mod tests {
         assert!(rounded.outer && rounded.vertical && rounded.radius > 0.);
         assert!(!none.outer && !none.vertical && !none.header);
         assert_eq!(heavy.weight, 2.);
+    }
+
+    #[test]
+    fn an_edge_fades_only_with_content_past_it_and_deepens_over_its_depth() {
+        let depth = px(30.);
+
+        assert_eq!(fade_strength(px(0.), depth), 0.);
+        assert_eq!(fade_strength(px(-4.), depth), 0.);
+        assert_eq!(fade_strength(px(15.), depth), 0.5);
+        assert_eq!(fade_strength(px(300.), depth), 1.);
+        assert_eq!(fade_strength(px(10.), Pixels::ZERO), 0.);
     }
 
     #[test]

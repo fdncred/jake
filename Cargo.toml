@@ -48,12 +48,12 @@ anyhow = "1.0"
 # Engine events, awaited by the UI without polling. Already in the tree via GPUI.
 async-channel = "2.5"
 # Where settings live. Already in the tree via nushell.
-dirs = "6.0"
+dirs = "7.0"
 # Encodes pictures of Blocks as PNG. Already in the tree via GPUI.
 image = { version = "0.25", default-features = false, features = ["png"] }
 log = "0.4"
-# Line diffs for comparing two results. Already in the tree via nushell.
-similar = "2.7"
+# Line diffs for comparing two results.
+similar = "3.2"
 # Fuzzy matching for `input list --fuzzy`, as nushell's own matches. Already in
 # the tree via nushell.
 nucleo-matcher = "0.3.1"
@@ -70,7 +70,7 @@ nu-ansi-term = "0.50"
 reedline = "0.53.0"
 serde = { version = "1.0", features = ["derive"] }
 # The host name history entries record, as `nu` records it. Already in the tree.
-sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 serde_json = "1.0"
 thiserror = "2.0"
 # Logs to the original stderr, since stdout and stderr feed the transcript.
@@ -95,7 +95,7 @@ libc = "0.2.191"
 
 [target.'cfg(windows)'.dependencies]
 # Standard handles and the hidden console. The version the lockfile already has.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 # Nushell main, and the reedline main it builds against: Nushell's own patch
 # for reedline does not reach crates that depend on Nushell. Reedline's main

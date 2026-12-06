@@ -22,6 +22,19 @@ opening a window. A debug build keeps its console, for logs.
 `crates/jake-term` is the pseudo-terminal and screen emulator behind Terminal
 Blocks. It knows nothing about GPUI or Nushell, and has its own tests.
 
+The emulator is Ghostty's libghostty-vt, a Zig library that the `ghostty-vt`
+crate links statically. The first build downloads it. On macOS, and on Windows
+with the GNU toolchain, the download is a prebuilt library whose sha256 the
+build script checks, so you don't need Zig. On Linux, and on Windows with
+MSVC, the build script downloads the release source and builds it with
+[Zig](https://ziglang.org) 0.17, which it looks for on `PATH` or in `ZIG`.
+That takes a few minutes, once. To build offline, put the release files in a
+directory and set `GHOSTTY_RELEASE_DIR` to it. The `ghostty-vt-sys` README
+lists the files and the other settings.
+
+`ghostty-vt-sys` supports only macOS at run time so far. Its CI builds Linux
+and Windows, and that is all it promises for them.
+
 ## Logs
 
 jake logs warnings and errors to the terminal it was started from, except

@@ -7,13 +7,13 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{self, Child, ExitStatus};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::command::{Arg, Stdin, StdinFeed};
 use crate::session::{Shared, lock};
 use crate::{Command, Size, TermError, pty};
 
-/// Largest read from the master; also bounds how long one read holds the emulator lock.
+/// Largest read from the master: one chunk of output for the emulator thread.
 const READ_CHUNK: usize = 64 * 1024;
 /// After the child exits, output stops counting as pending once the master has been quiet this
 /// long. EOF normally ends the drain at once; this only matters when a background grandchild
@@ -113,11 +113,7 @@ impl Io {
     /// # Errors
     ///
     /// `TermError::Thread` if one can't start; the program is killed.
-    pub(crate) fn start(
-        self,
-        shared: &Arc<Shared>,
-        notify: impl Fn() + Send + 'static,
-    ) -> Result<(), TermError> {
+    pub(crate) fn start(self, shared: &Arc<Shared>) -> Result<(), TermError> {
         let Io {
             child,
             slave,
@@ -131,7 +127,7 @@ impl Io {
         })?;
         let reader = Arc::clone(shared);
         shared.start_thread("jake-term reader", move || {
-            read_output(&reader, slave, &exit_signal_reader, &notify);
+            read_output(&reader, slave, &exit_signal_reader);
         })
     }
 }
@@ -202,33 +198,27 @@ fn reap(shared: &Shared, mut child: Child, exit_signal: PipeWriter) {
     drop(exit_signal);
 }
 
-/// Reader thread: feed the program's output to the emulator until the program has exited and
-/// its output is drained, then mark the session finished.
+/// Reader thread: hand the program's output to the emulator until the program has exited and
+/// its output is drained, then have the session marked finished.
 ///
 /// `slave` is the parent's copy of the PTY slave, held until the child has exited. On macOS,
 /// an explicit close of the last slave descriptor throws away output the master hasn't read
 /// yet. If the parent closed its copy right after spawning while a fast program had already
 /// printed and begun exiting, that close would be the last one and the output would vanish.
 /// While the copy is open, the child, as the terminal's session leader, can't finish exiting
-/// until its output has been read. So once the exit is signalled, everything it wrote is in
-/// the emulator, and the copy is closed so the master can reach EOF.
-fn read_output(shared: &Shared, slave: OwnedFd, exit_signal: &PipeReader, notify: &dyn Fn()) {
+/// until its output has been read. So once the exit is signalled, everything it wrote has been
+/// read, and the copy is closed so the master can reach EOF.
+fn read_output(shared: &Shared, slave: OwnedFd, exit_signal: &PipeReader) {
     let master = &shared.process().master;
     // `vec![0; n]` allocates the buffer on the heap once, instead of 64 KiB of stack.
     let mut buffer = vec![0; READ_CHUNK];
-    let mut sync_deadline = None;
     // `Option` lets the descriptor be closed mid-loop by taking it out (`take` + `drop`).
     let mut slave = Some(slave);
     let mut exited = false;
     loop {
-        // Before the exit, wait for output, the exit signal, or the end of a synchronized
-        // update. After it, only for output, and only while it keeps coming.
-        let timeout = if exited {
-            Some(DRAIN_IDLE)
-        } else {
-            sync_deadline
-                .map(|deadline: Instant| deadline.saturating_duration_since(Instant::now()))
-        };
+        // Before the exit, wait for output or the exit signal. After it, only for output, and
+        // only while it keeps coming.
+        let timeout = exited.then_some(DRAIN_IDLE);
         let mut fds = [pty::readable(master), pty::readable(exit_signal)];
         let watched = if exited { 1 } else { 2 };
         let ready = match pty::poll(&mut fds[..watched], timeout) {
@@ -237,14 +227,8 @@ fn read_output(shared: &Shared, slave: OwnedFd, exit_signal: &PipeReader, notify
             Err(_) => break,
         };
         if ready == 0 {
-            if exited {
-                // Quiet since the exit: a background grandchild holds the terminal open.
-                break;
-            }
-            // A program began a synchronized update (mode 2026) and never ended it.
-            sync_deadline = shared.end_sync_update();
-            notify();
-            continue;
+            // Quiet since the exit: a background grandchild holds the terminal open.
+            break;
         }
         if watched == 2 && fds[1].revents != 0 {
             exited = true;
@@ -256,10 +240,7 @@ fn read_output(shared: &Shared, slave: OwnedFd, exit_signal: &PipeReader, notify
         // `master` reads through a shared reference: `Read` is implemented for `&File`.
         match (&*master).read(&mut buffer) {
             Ok(0) => break,
-            Ok(count) => {
-                sync_deadline = shared.feed(&buffer[..count]);
-                notify();
-            }
+            Ok(count) => shared.feed(&buffer[..count]),
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             // EIO: every descriptor of the slave is closed. This is Linux's EOF.
             Err(_) => break,
@@ -271,7 +252,6 @@ fn read_output(shared: &Shared, slave: OwnedFd, exit_signal: &PipeReader, notify
         let _ = (&*exit_signal).read_to_end(&mut Vec::new());
     }
     shared.finish();
-    notify();
 }
 
 /// The shell convention: the exit code, or 128 + the signal number for a killed program.

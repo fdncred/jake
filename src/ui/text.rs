@@ -310,6 +310,13 @@ impl TextView {
             .text_size(look.font_size)
             .text_color(look.palette.ink)
             .child(RichText::new(&document).selectable(true))
+            .when(!self.picture, |this| {
+                this.child(super::edge_fades(
+                    super::Scroller::Handle(self.markdown_scroll.clone()),
+                    look.palette.canvas,
+                    look,
+                ))
+            })
             .into_any_element()
     }
 
@@ -458,7 +465,12 @@ impl Render for TextView {
                 .track_scroll(&self.scroll)
                 .h(height)
                 .min_w(width.max(Pixels::ZERO)),
-            );
+            )
+            .child(super::edge_fades(
+                (&self.scroll).into(),
+                wash.unwrap_or(palette.canvas),
+                &look,
+            ));
         div().flex().flex_col().gap_1().child(body).children(footer)
     }
 }

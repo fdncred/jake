@@ -7,11 +7,13 @@ description = "Run a program in a pseudo-terminal and keep an emulated screen of
 license = "MIT"
 
 [dependencies]
-# The terminal emulator: grid, scrollback, escape parsing. Zed's terminal uses it too.
-alacritty_terminal = { version = "0.26.0", default-features = false }
-# Derives `std::error::Error` for `TermError`.
+# The terminal emulator: Ghostty's libghostty-vt (grid, scrollback, reflow, escape parsing),
+# linked statically. On macOS and Windows GNU its build script downloads the official prebuilt
+# library and checks its sha256; elsewhere it builds the release with Zig 0.17.
+ghostty-vt = { version = "0.9.0", default-features = false }
 # Finds clear-screen sequences in program output. Already in the tree.
 memchr = "2.8"
+# Derives `std::error::Error` for `TermError`.
 thiserror = "2.0"
 
 [target."cfg(unix)".dependencies]
@@ -20,7 +22,7 @@ libc = "0.2.191"
 
 [target."cfg(windows)".dependencies]
 # ConPTY, job objects and process creation. The version the lockfile already has.
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Console",

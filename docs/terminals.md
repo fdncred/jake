@@ -48,5 +48,3 @@ in `env.nu` to use your own pager.
   or `less` scrolls the Transcript instead.
 - `input listen` and `input --bytes-until-any` read the process's own
   terminal, which jake doesn't have. jake's stdin is the null device.
-- On Windows a program that starts a synchronized update and never ends it
-  is drawn only when more output arrives, not after a timeout.

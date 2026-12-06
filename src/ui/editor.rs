@@ -213,6 +213,10 @@ impl PromptEditor {
             state.set_value(text, window, cx);
             state.set_selected_range(end..end, cx);
         });
+        // `set_value` reports no change of its own, and the Stage preview
+        // follows the text whoever changed it: emptied on submit, or a
+        // pipeline brought back from history.
+        cx.emit(PromptEvent::Changed);
     }
 
     /// Replaces the text and takes the keyboard at the next draw, for

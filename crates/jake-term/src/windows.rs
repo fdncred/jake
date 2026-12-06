@@ -37,8 +37,7 @@ use crate::command::{Arg, Stdin, StdinFeed};
 use crate::session::{Shared, lock};
 use crate::{Command, Size, TermError};
 
-/// Largest read from the console's output; also bounds how long one read holds the emulator
-/// lock.
+/// Largest read from the console's output: one chunk of output for the emulator thread.
 const READ_CHUNK: usize = 64 * 1024;
 /// The exit code a killed program reports.
 const KILLED: u32 = 1;
@@ -192,15 +191,11 @@ impl Io {
     /// # Errors
     ///
     /// `TermError::Thread` if one can't start; the program is killed.
-    pub(crate) fn start(
-        self,
-        shared: &Arc<Shared>,
-        notify: impl Fn() + Send + 'static,
-    ) -> Result<(), TermError> {
+    pub(crate) fn start(self, shared: &Arc<Shared>) -> Result<(), TermError> {
         let Io { child, output } = self;
         let reader = Arc::clone(shared);
         shared.start_thread("jake-term reader", move || {
-            read_output(&reader, output, &notify);
+            read_output(&reader, output);
         })?;
         let waiter = Arc::clone(shared);
         let started = shared.start_thread("jake-term waiter", move || reap(&waiter, &child));
@@ -220,12 +215,9 @@ fn reap(shared: &Shared, child: &OwnedHandle) {
     shared.process().close_console();
 }
 
-/// Reader thread: feed the console's output to the emulator until the console is closed, then
-/// mark the session finished.
-///
-/// The read blocks, so unlike on Unix a synchronized update the program never ends is only
-/// drawn when more output arrives or the program exits.
-fn read_output(shared: &Shared, mut output: PipeReader, notify: &dyn Fn()) {
+/// Reader thread: hand the console's output to the emulator until the console is closed, then
+/// have the session marked finished.
+fn read_output(shared: &Shared, mut output: PipeReader) {
     // `vec![0; n]` allocates the buffer on the heap once, instead of 64 KiB of stack.
     let mut buffer = vec![0; READ_CHUNK];
     let mut host_running = false;
@@ -237,7 +229,6 @@ fn read_output(shared: &Shared, mut output: PipeReader, notify: &dyn Fn()) {
                     shared.process().resend_size();
                 }
                 shared.feed(&buffer[..count]);
-                notify();
             }
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             // A broken pipe: the console is closed. This is the usual end.
@@ -246,7 +237,6 @@ fn read_output(shared: &Shared, mut output: PipeReader, notify: &dyn Fn()) {
     }
     shared.wait_for_exit();
     shared.finish();
-    notify();
 }
 
 /// A pseudo console, closed when dropped.

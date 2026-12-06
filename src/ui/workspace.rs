@@ -473,6 +473,10 @@ impl Workspace {
                     self.set_refinable(&view, cx);
                 }
             }
+            let entry = &self.entries[index];
+            if self.settings.open_stages && entry.pipeline.is_some() && entry.stages.is_none() {
+                self.toggle_stages(finished.entry, cx);
+            }
             self.list.remeasure_items(index..index + 1);
         }
         self.prompt = finished.prompt;
@@ -2238,11 +2242,17 @@ impl Workspace {
                                             action,
                                         );
                                     }
-                                    menu.separator().menu_with_check(
-                                        "Signature help",
-                                        settings.signature_help,
-                                        Box::new(actions::ToggleSignatureHelp),
-                                    )
+                                    menu.separator()
+                                        .menu_with_check(
+                                            "Signature help",
+                                            settings.signature_help,
+                                            Box::new(actions::ToggleSignatureHelp),
+                                        )
+                                        .menu_with_check(
+                                            "Open Stages after running",
+                                            settings.open_stages,
+                                            Box::new(actions::ToggleOpenStages),
+                                        )
                                 }
                             }),
                     ),
@@ -2616,6 +2626,11 @@ impl Render for Workspace {
                     this.change_settings(window, cx, |s| {
                         s.signature_help = !s.signature_help;
                     })
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::ToggleOpenStages, window, cx| {
+                    this.change_settings(window, cx, |s| s.open_stages = !s.open_stages)
                 }),
             )
             .on_action(

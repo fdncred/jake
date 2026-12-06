@@ -18,7 +18,7 @@ use nu_protocol::{ShellError, Value};
 
 use super::Look;
 use crate::engine::Snapshot;
-use crate::stages::{Output, Pipeline, Probe, StageError};
+use crate::stages::{Output, Pipeline, Probe, Stage, StageError};
 
 /// How long a Probe of the pipeline being typed may run before it stops.
 const LIVE_BUDGET: Duration = Duration::from_secs(2);
@@ -267,7 +267,12 @@ impl StageStrip {
                     .text_color(palette.muted)
                     .child(output.summary())
                     .into_any_element(),
-                (!live).then(|| "Show what this Stage passed on".into()),
+                Some(match live {
+                    true => "A preview. To see what this Stage passed on, run the pipeline and \
+                             open Stages on its Entry"
+                        .into(),
+                    false => "Show what this Stage passed on".into(),
+                }),
             ),
             StageStatus::Running => (
                 Icon::new(IconName::LoaderCircle)
@@ -297,15 +302,7 @@ impl StageStrip {
                     .into_any_element(),
                 None,
             ),
-            StageStatus::Waiting if live => (
-                div()
-                    .text_color(palette.faint)
-                    .child("not run")
-                    .into_any_element(),
-                Some(
-                    "Not previewed: it may change something, or run code jake cannot check".into(),
-                ),
-            ),
+            StageStatus::Waiting if live => self.held(stage, look),
             StageStatus::Waiting => (
                 div()
                     .flex()
@@ -356,6 +353,47 @@ impl StageStrip {
                 this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
             .into_any_element()
+    }
+}
+
+impl StageStrip {
+    /// The status of a Stage the preview doesn't run, and the tooltip that
+    /// says why. The Stage that stops it names what it holds; those after it
+    /// point back to that.
+    fn held(&self, stage: &Stage, look: &Look) -> (AnyElement, Option<SharedString>) {
+        let palette = &look.palette;
+        let not_previewed = || {
+            div()
+                .text_color(palette.faint)
+                .child("not previewed")
+                .into_any_element()
+        };
+        match &self.pipeline.hold {
+            Some(hold) if stage.range.contains(&hold.at) => (
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_0p5()
+                    .text_color(palette.muted)
+                    .child(Icon::new(IconName::Info).xsmall())
+                    .child(hold.kind.label())
+                    .into_any_element(),
+                Some(
+                    format!(
+                        "Not previewed: `{}` {}. Only built-in commands that read and compute \
+                         run as you type",
+                        hold.text,
+                        hold.kind.description(),
+                    )
+                    .into(),
+                ),
+            ),
+            Some(hold) => (
+                not_previewed(),
+                Some(format!("Not previewed: it comes after `{}`", hold.text).into()),
+            ),
+            None => (not_previewed(), None),
+        }
     }
 }
 

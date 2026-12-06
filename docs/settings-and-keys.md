@@ -12,7 +12,8 @@ The **Settings** menu sets:
 - whether drawn tables show Data Bars;
 - the Table Width;
 - the Copy Format for table cells;
-- whether the Prompt Editor shows Signature Help and parse errors.
+- whether the Prompt Editor shows Signature Help and parse errors;
+- whether an Entry opens its [Stages](stages.md) when it finishes.
 
 It also opens jake's own settings file. **Session > Edit config.nu** and
 **Edit env.nu** open your Nushell config, the same files `nu` loads.

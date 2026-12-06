@@ -103,11 +103,11 @@ as a terminal that only drew text would.
 
 When an external program's stdout and stderr would both reach the screen,
 `run-external` starts it in a pseudo-terminal from the `jake-term` crate:
-`openpty` on macOS and Linux, ConPTY on Windows. A reader thread feeds the
-program's output through an `alacritty_terminal` emulator, and the UI paints
-the emulated screen as a Terminal Block at the size of the Grid. Keys go
-back to the program as an xterm would send them. When the program exits, the
-Block becomes its final screen as text. See
+`openpty` on macOS and Linux, ConPTY on Windows. A reader thread hands the
+program's output to libghostty-vt, Ghostty's terminal emulator, which runs on
+a thread of its own. The UI paints the emulated screen as a Terminal Block at
+the size of the Grid. Keys go back to the program as an xterm would send
+them. When the program exits, the Block becomes its final screen as text. See
 [Programs in a terminal](terminals.md).
 
 ## Copies of the Session

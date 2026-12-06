@@ -272,6 +272,26 @@ fn notify_and_generation_track_changes() {
 }
 
 #[test]
+fn dropping_a_running_session_ends_its_threads() {
+    within(LIMIT, || {
+        let (changed, notifications) = mpsc::channel();
+        let notify = move || {
+            let _ = changed.send(());
+        };
+        let session = Session::spawn(sh("echo ready; exec cat"), notify).expect("spawn");
+        snapshot_when(&session, LIMIT, |snapshot| {
+            plain_text(snapshot).contains("ready")
+        });
+
+        drop(session);
+
+        // The emulator thread owns `notify` and its sender: the channel disconnects only once
+        // that thread, and the reader that feeds it, have ended.
+        while notifications.recv().is_ok() {}
+    });
+}
+
+#[test]
 fn missing_program_is_a_spawn_error() {
     within(LIMIT, || {
         let result = Session::spawn(command("/nonexistent/jake-term-test", &[]), || {});

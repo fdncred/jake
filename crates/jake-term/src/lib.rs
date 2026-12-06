@@ -1,9 +1,10 @@
 //! Run a program in a pseudo-terminal and keep an emulated screen of it.
 //!
 //! [`Session::spawn`] starts a program whose controlling terminal, stdout and stderr are a
-//! pseudo-terminal (PTY). A background thread feeds everything the program prints through an
-//! `alacritty_terminal` emulator, and [`Session::snapshot`] hands the emulated screen out as plain
-//! data for painting. [`keys::encode`] turns key presses into the bytes terminal programs expect.
+//! pseudo-terminal (PTY). Everything the program prints goes through Ghostty's terminal emulator,
+//! libghostty-vt, on a thread of its own, and [`Session::snapshot`] hands the emulated screen out
+//! as plain data for painting. [`keys::encode`] turns key presses into the bytes terminal programs
+//! expect.
 //!
 //! The crate knows nothing about GPUI or Nushell. On Unix the terminal is a pseudo-terminal
 //! from `openpty`; on Windows it is a pseudo console (ConPTY).
@@ -11,6 +12,7 @@
 #![warn(missing_docs)]
 
 mod command;
+mod emulator;
 pub mod keys;
 #[cfg(unix)]
 mod pty;

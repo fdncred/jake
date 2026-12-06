@@ -169,6 +169,66 @@ pub enum StageError {
     Shell(#[from] ShellError),
 }
 
+/// What stops a pipeline's preview, as the person typing it is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldKind {
+    /// A command defined with `def`, which may do anything.
+    Custom,
+    /// An alias, whose expansion is not checked.
+    Alias,
+    /// A plugin's command.
+    Plugin,
+    /// An external program.
+    External,
+    /// A built-in that writes, prints, loads code, reaches the network or
+    /// waits.
+    Effects,
+    /// A closure kept in a variable, whose code is not in the source.
+    Closure,
+    /// A redirection, which writes a file.
+    Redirection,
+}
+
+impl HoldKind {
+    /// A word or two for the Stage it stops, such as `custom`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Custom => "custom",
+            Self::Alias => "alias",
+            Self::Plugin => "plugin",
+            Self::External => "external",
+            Self::Effects => "has effects",
+            Self::Closure => "closure",
+            Self::Redirection => "redirect",
+        }
+    }
+
+    /// What the held part of the source is, to follow its text: `ls` "is a
+    /// custom command".
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Custom => "is a custom command",
+            Self::Alias => "is an alias",
+            Self::Plugin => "is a plugin command",
+            Self::External => "runs an external program",
+            Self::Effects => "can change things outside jake, such as files",
+            Self::Closure => "is a closure, whose code isn't in the pipeline",
+            Self::Redirection => "writes to a file",
+        }
+    }
+}
+
+/// The first part of a source a Probe may not run again without asking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hold {
+    /// Where it starts in the source, in bytes.
+    pub at: usize,
+    /// Its source, such as a command's name, cut short when long.
+    pub text: String,
+    /// What it is.
+    pub kind: HoldKind,
+}
+
 /// One Stage: a command between pipes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stage {
@@ -190,6 +250,8 @@ pub struct Pipeline {
     pub prelude: Range<usize>,
     /// The Stages, in order.
     pub stages: Vec<Stage>,
+    /// What stops the Stages from that point on running without asking.
+    pub hold: Option<Hold>,
 }
 
 impl Pipeline {
@@ -234,18 +296,25 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
     let local = |span: nu_protocol::Span| {
         span.start.saturating_sub(base)..span.end.saturating_sub(base).min(source.len())
     };
-    let first_unsafe = flatten_block(&working_set, &block)
+    let hold = flatten_block(&working_set, &block)
         .into_iter()
-        .filter(|(_, shape)| shape_is_unsafe(&working_set, shape))
-        .map(|(span, _)| span.start.saturating_sub(base))
-        .min();
+        .filter_map(|(span, shape)| hold_kind(&working_set, &shape).map(|kind| (span, kind)))
+        .min_by_key(|(span, _)| span.start)
+        .map(|(span, kind)| {
+            let range = local(span);
+            Hold {
+                at: range.start,
+                text: label(source.get(range).unwrap_or_default()),
+                kind,
+            }
+        });
     let stages: Vec<Stage> = elements
         .iter()
         .map(|element| {
             let range = local(element.expr.span);
             Stage {
                 label: label(source.get(range.clone()).unwrap_or_default()),
-                safe: first_unsafe.is_none_or(|unsafe_at| unsafe_at >= range.end),
+                safe: hold.as_ref().is_none_or(|hold| hold.at >= range.end),
                 range,
             }
         })
@@ -254,22 +323,36 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
         source: source.to_string(),
         prelude: 0..stages[0].range.start,
         stages,
+        hold,
     })
 }
 
-/// Whether a piece of parsed source runs something a Probe may not repeat
-/// without asking.
-fn shape_is_unsafe(working_set: &StateWorkingSet, shape: &FlatShape) -> bool {
+/// What a piece of parsed source is when it runs something a Probe may not
+/// repeat without asking, or `None` when a Probe may run it.
+fn hold_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKind> {
     match shape {
-        FlatShape::InternalCall(decl) => !command_is_safe(working_set.get_decl(*decl)),
-        FlatShape::Custom(_)
-        | FlatShape::External(_)
-        | FlatShape::ExternalArg
-        | FlatShape::ExternalResolved
-        | FlatShape::Redirection => true,
-        // A closure kept in a variable runs code that is not in the source.
-        FlatShape::Variable(var) => working_set.get_variable(*var).ty == Type::Closure,
-        _ => false,
+        FlatShape::InternalCall(decl) => {
+            let command = working_set.get_decl(*decl);
+            if command_is_safe(command) {
+                return None;
+            }
+            Some(match command.command_type() {
+                CommandType::Custom => HoldKind::Custom,
+                CommandType::Alias => HoldKind::Alias,
+                CommandType::Plugin => HoldKind::Plugin,
+                CommandType::External => HoldKind::External,
+                CommandType::Builtin | CommandType::Keyword => HoldKind::Effects,
+            })
+        }
+        FlatShape::Custom(_) => Some(HoldKind::Custom),
+        FlatShape::External(_) | FlatShape::ExternalArg | FlatShape::ExternalResolved => {
+            Some(HoldKind::External)
+        }
+        FlatShape::Redirection => Some(HoldKind::Redirection),
+        FlatShape::Variable(var) => {
+            (working_set.get_variable(*var).ty == Type::Closure).then_some(HoldKind::Closure)
+        }
+        _ => None,
     }
 }
 
@@ -559,6 +642,43 @@ mod tests {
             split(&snapshot.engine_state, "rm gone.txt; [1 2] | length").expect("two stages");
 
         assert!(pipeline.stages.iter().all(|stage| !stage.safe));
+    }
+
+    #[test]
+    fn the_hold_names_what_stops_the_preview_and_where() {
+        let snapshot = snapshot();
+        let hold = |source: &str| {
+            split(&snapshot.engine_state, source)
+                .and_then(|pipeline| pipeline.hold)
+                .map(|hold| (hold.kind, hold.text))
+        };
+
+        let custom = hold("def tidy [] { $in }; [1] | tidy | length");
+        let external = hold("^echo hi | lines | length");
+        let effects = hold("[1 2] | to json | save -f x.json | ignore");
+        let in_a_closure = hold("[1 2] | each {|x| $x | save -f x.txt } | length");
+        let none = hold("[3 1 2] | sort | first 2");
+
+        assert_eq!(custom, Some((HoldKind::Custom, "tidy".to_string())));
+        assert!(
+            external
+                .is_some_and(|(kind, text)| kind == HoldKind::External && text.contains("echo"))
+        );
+        assert_eq!(effects, Some((HoldKind::Effects, "save".to_string())));
+        assert_eq!(in_a_closure, Some((HoldKind::Effects, "save".to_string())));
+        assert_eq!(none, None);
+    }
+
+    #[test]
+    fn a_hold_in_the_prelude_comes_before_every_stage() {
+        let snapshot = snapshot();
+
+        let pipeline =
+            split(&snapshot.engine_state, "rm gone.txt; [1 2] | length").expect("two stages");
+
+        let hold = pipeline.hold.expect("held by rm");
+        assert_eq!(hold.text, "rm");
+        assert!(hold.at < pipeline.stages[0].range.start);
     }
 
     #[test]

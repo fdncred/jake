@@ -286,6 +286,11 @@ impl Render for TerminalView {
                 .h(height)
                 .min_w(width),
             )
+            .child(super::edge_fades(
+                (&self.scroll).into(),
+                palette.surface,
+                &look,
+            ))
     }
 }
 

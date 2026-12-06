@@ -1,35 +1,30 @@
-//! A running program: its terminal, the threads that service it, and the shared emulator state.
+//! A running program: its terminal, the threads that service it, and the state they share.
 //!
-//! Three threads serve each session (four with a stdin pipe):
+//! Four threads serve each session (five with a stdin pipe):
 //!
-//! * the reader feeds the program's output to the emulator and calls `notify`;
+//! * the reader hands the program's output to the emulator thread;
+//! * the emulator owns the terminal emulator: it parses that output, answers snapshot requests,
+//!   times out synchronized updates and calls `notify` (see the `emulator` module);
 //! * the waiter blocks until the child exits and records its exit code;
 //! * the writer forwards keyboard input and emulator replies to the terminal, so neither the UI
-//!   nor the reader ever blocks on a full input queue;
+//!   nor the emulator ever blocks on a full input queue;
 //! * the stdin feeder, for [`Stdin::Pipe`](crate::Stdin::Pipe), copies the reader into the pipe.
 //!
 //! How the terminal is made and how the reader and waiter work differ by platform; see the
 //! `sys` module. [`Session::interrupt`] adds a short-lived timer thread.
 
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use alacritty_terminal::Term;
-use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::term::Config;
-use alacritty_terminal::vte::ansi::Processor;
-
-use crate::screen::{self, Modes, Snapshot};
+use crate::emulator::{self, Request};
+use crate::screen::{Modes, Snapshot};
 use crate::sys::{self, Spawned};
 use crate::{Command, Size, TermError};
 
-/// Lines of history kept above the screen.
-const SCROLLBACK_LINES: usize = 100_000;
 /// How long [`Session::interrupt`] gives the program to exit before killing it.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(1);
 /// ETX, the byte ctrl-c sends. The terminal turns it into an interrupt: SIGINT on Unix,
@@ -47,76 +42,34 @@ pub struct Session {
 
 /// State shared by the [`Session`] handle and its threads.
 pub(crate) struct Shared {
-    emulator: Mutex<Emulator>,
-    /// Bumped (with the emulator lock held) whenever the snapshot would change.
-    generation: AtomicU64,
-    status: Mutex<Status>,
-    /// Signalled when `status` changes.
-    status_changed: Condvar,
+    /// Work for the emulator thread, which ends once every sender is gone.
+    emulator: SyncSender<Request>,
+    state: Arc<State>,
     /// Bytes for the writer thread to send to the terminal.
     input: Sender<Vec<u8>>,
     /// The program and its terminal, as the platform keeps them.
     process: sys::Process,
 }
 
-struct Emulator {
-    term: Term<ReplyForwarder>,
-    parser: Processor,
+/// What the emulator thread publishes. It shares this, and not [`Shared`], so that no thread
+/// holds a sender to its own queue and the emulator thread ends with the session.
+#[derive(Default)]
+pub(crate) struct State {
+    /// Bumped whenever the snapshot would change.
+    pub(crate) generation: AtomicU64,
+    /// The program's [`Modes`], as [`Modes::to_bits`] packs them.
+    pub(crate) modes: AtomicU8,
+    pub(crate) status: Mutex<Status>,
+    /// Signalled when `status` changes.
+    pub(crate) status_changed: Condvar,
 }
 
 #[derive(Default)]
-struct Status {
+pub(crate) struct Status {
     /// Set by the waiter once the child is reaped.
     exit: Option<Result<i32, Arc<io::Error>>>,
-    /// Set by the reader once the child exited *and* all its output is in the emulator.
-    finished: bool,
-}
-
-/// Receives the emulator's events. Only `PtyWrite` (answers to queries such as the cursor
-/// position report vim and fzf send at startup) needs action: it goes to the writer thread,
-/// because writing to the terminal here, under the emulator lock, could deadlock against a
-/// program that is blocked writing its own output.
-struct ReplyForwarder(Sender<Vec<u8>>);
-
-impl EventListener for ReplyForwarder {
-    fn send_event(&self, event: Event) {
-        match event {
-            Event::PtyWrite(reply) => {
-                // A closed channel means the session is shutting down; nobody needs the reply.
-                let _ = self.0.send(reply.into_bytes());
-            }
-            Event::MouseCursorDirty
-            | Event::Title(_)
-            | Event::ResetTitle
-            | Event::ClipboardStore(..)
-            | Event::ClipboardLoad(..)
-            | Event::ColorRequest(..)
-            | Event::TextAreaSizeRequest(_)
-            | Event::CursorBlinkingChange
-            | Event::Wakeup
-            | Event::Bell
-            | Event::Exit
-            | Event::ChildExit(_) => {}
-        }
-    }
-}
-
-/// Adapts [`Size`] to the emulator's `Dimensions` trait without exposing that trait in this
-/// crate's public API.
-struct GridSize(Size);
-
-impl Dimensions for GridSize {
-    fn total_lines(&self) -> usize {
-        self.screen_lines()
-    }
-
-    fn screen_lines(&self) -> usize {
-        usize::from(self.0.rows)
-    }
-
-    fn columns(&self) -> usize {
-        usize::from(self.0.cols)
-    }
+    /// Set by the emulator once the child exited *and* all its output is in the emulator.
+    pub(crate) finished: bool,
 }
 
 /// Lock `mutex` even if a thread panicked while holding it. A poisoned lock only means a panic
@@ -131,10 +84,12 @@ impl Session {
     /// # Arguments
     ///
     /// * `cmd` - What to run and how.
-    /// * `notify` - Called from the reader thread whenever the screen changed or the program
+    /// * `notify` - Called from the emulator thread whenever the screen changed or the program
     ///   finished, so the UI can schedule a repaint. Calls can come in fast bursts; coalesce
-    ///   them. `impl Fn() + Send + Sync + 'static` means any closure that can be called
-    ///   repeatedly, from another thread, and doesn't borrow short-lived data.
+    ///   them. The emulator waits for each call, so it must not call into this `Session`: a
+    ///   snapshot taken inside it would wait forever. `impl Fn() + Send + Sync + 'static` means
+    ///   any closure that can be called repeatedly, from another thread, and doesn't borrow
+    ///   short-lived data.
     ///
     /// # Returns
     ///
@@ -142,7 +97,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// * `TermError::Pty` - the pseudo-terminal could not be opened or configured.
+    /// * `TermError::Pty` - the pseudo-terminal could not be opened or configured, or the
+    ///   terminal emulator could not be created.
     /// * `TermError::Pipe` - an internal pipe could not be created.
     /// * `TermError::Spawn` - the program could not be started.
     /// * `TermError::Thread` - a background thread could not be started (the program is killed).
@@ -164,11 +120,9 @@ impl Session {
     ) -> Result<Session, TermError> {
         let size = cmd.clamped_size();
         let (input, input_queue) = mpsc::channel();
-        let config = Config {
-            scrolling_history: SCROLLBACK_LINES,
-            ..Config::default()
-        };
-        let term = Term::new(config, &GridSize(size), ReplyForwarder(input.clone()));
+        let state = Arc::new(State::default());
+        // The emulator starts first, so a program never runs without one.
+        let emulator = emulator::start(size, input.clone(), Arc::clone(&state), notify)?;
 
         // A struct pattern takes the value apart into its fields, like tuple unpacking.
         let Spawned {
@@ -178,13 +132,8 @@ impl Session {
             stdin_feed,
         } = sys::spawn(cmd, size)?;
         let shared = Arc::new(Shared {
-            emulator: Mutex::new(Emulator {
-                term,
-                parser: Processor::new(),
-            }),
-            generation: AtomicU64::new(0),
-            status: Mutex::new(Status::default()),
-            status_changed: Condvar::new(),
+            emulator,
+            state,
             input,
             process,
         });
@@ -194,7 +143,7 @@ impl Session {
         shared.start_thread("jake-term writer", move || {
             forward_input(writer, &input_queue);
         })?;
-        io.start(&shared, notify)?;
+        io.start(&shared)?;
         if let Some(feed) = stdin_feed {
             shared.start_thread("jake-term stdin", move || feed.run())?;
         }
@@ -211,7 +160,7 @@ impl Session {
     ///
     /// Returns `TermError::Exited` if the program has exited.
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), TermError> {
-        if lock(&self.shared.status).exit.is_some() {
+        if lock(&self.shared.state.status).exit.is_some() {
             return Err(TermError::Exited);
         }
         if bytes.is_empty() {
@@ -231,14 +180,10 @@ impl Session {
     /// * `size` - New size; clamped to at least 2x1.
     pub fn resize(&self, size: Size) {
         let size = size.clamped();
-        {
-            let mut emulator = lock(&self.shared.emulator);
-            emulator.term.resize(GridSize(size));
-            self.shared.generation.fetch_add(1, Ordering::Relaxed);
-        }
-        // Resizing the emulator first means output drawn for the new size is parsed at the new
-        // size. Telling the terminal only fails once the program is gone, when the size no
-        // longer matters.
+        // Queued before the program learns the size, so output drawn for the new size is parsed
+        // at the new size. Telling the terminal only fails once the program is gone, when the
+        // size no longer matters.
+        let _ = self.shared.emulator.send(Request::Resize(size));
         self.shared.process.resize(size);
     }
 
@@ -276,8 +221,9 @@ impl Session {
     pub fn wait(&self) -> Result<i32, TermError> {
         let status = self
             .shared
+            .state
             .status_changed
-            .wait_while(lock(&self.shared.status), |status| !status.finished)
+            .wait_while(lock(&self.shared.state.status), |status| !status.finished)
             .unwrap_or_else(PoisonError::into_inner);
         // `finished` is only set after the waiter recorded `exit`.
         match &status.exit {
@@ -307,8 +253,9 @@ impl Session {
     pub fn wait_timeout(&self, timeout: Duration) -> Option<Result<i32, TermError>> {
         let (status, _timeout) = self
             .shared
+            .state
             .status_changed
-            .wait_timeout_while(lock(&self.shared.status), timeout, |status| {
+            .wait_timeout_while(lock(&self.shared.state.status), timeout, |status| {
                 !status.finished
             })
             .unwrap_or_else(PoisonError::into_inner);
@@ -326,7 +273,7 @@ impl Session {
     /// `None` while the program runs (or its output is still being processed), and also if
     /// waiting for it failed; [`Self::wait`] reports that error.
     pub fn exit_code(&self) -> Option<i32> {
-        let status = lock(&self.shared.status);
+        let status = lock(&self.shared.state.status);
         match &status.exit {
             Some(Ok(code)) if status.finished => Some(*code),
             Some(_) | None => None,
@@ -337,24 +284,29 @@ impl Session {
     ///
     /// # Returns
     ///
-    /// The current screen. Its cost grows with the scrollback; check [`Self::generation`]
-    /// first to skip work when nothing changed.
+    /// The current screen; during a synchronized update (mode 2026), the screen as it was
+    /// before the update began. History rows are read from the emulator once, so a snapshot
+    /// costs a copy of the scrollback plus a read of the visible rows; check
+    /// [`Self::generation`] first to skip work when nothing changed.
     pub fn snapshot(&self) -> Snapshot {
-        let emulator = lock(&self.shared.emulator);
-        // Read with the emulator lock held: `finish` flips `finished` and bumps the generation
-        // under this lock too, so a snapshot never pairs the final generation with a live cursor.
-        let finished = lock(&self.shared.status).finished;
-        let generation = self.shared.generation.load(Ordering::Relaxed);
-        screen::snapshot(&emulator.term, generation, finished)
+        let (answer, answered) = mpsc::channel();
+        if self.shared.emulator.send(Request::Snapshot(answer)).is_ok()
+            && let Ok(snapshot) = answered.recv()
+        {
+            return snapshot;
+        }
+        // The emulator thread outlives every handle unless it panicked.
+        Snapshot::empty(self.generation())
     }
 
-    /// The current change counter: equal to [`Snapshot::generation`] of a snapshot taken now.
+    /// The current change counter.
     ///
     /// # Returns
     ///
-    /// A number that grows whenever the screen changes.
+    /// A number that grows whenever the screen changes. A snapshot taken now has this
+    /// generation, or an older one while a synchronized update holds the screen back.
     pub fn generation(&self) -> u64 {
-        self.shared.generation.load(Ordering::Relaxed)
+        self.shared.state.generation.load(Ordering::Acquire)
     }
 
     /// The terminal modes the program has switched on.
@@ -363,7 +315,7 @@ impl Session {
     ///
     /// The modes [`crate::keys::encode`] and [`crate::keys::encode_paste`] need.
     pub fn modes(&self) -> Modes {
-        Modes::from_term_mode(*lock(&self.shared.emulator).term.mode())
+        Modes::from_bits(self.shared.state.modes.load(Ordering::Acquire))
     }
 
     /// The program's process id. On Unix it is also its process group id.
@@ -416,7 +368,7 @@ impl Shared {
     /// Kill the program unless it was already reaped (after which its pid could belong to an
     /// unrelated process).
     fn kill(&self) {
-        let status = lock(&self.status);
+        let status = lock(&self.state.status);
         if status.exit.is_none() {
             self.process.kill();
         }
@@ -424,15 +376,16 @@ impl Shared {
 
     /// End the program as closing its terminal would, unless it was already reaped.
     fn hang_up(&self) {
-        let status = lock(&self.status);
+        let status = lock(&self.state.status);
         if status.exit.is_none() {
             self.process.hang_up();
         }
     }
 
     fn kill_unless_exited_within(&self, grace: Duration) {
-        let status = lock(&self.status);
+        let status = lock(&self.state.status);
         let (status, _timeout) = self
+            .state
             .status_changed
             .wait_timeout_while(status, grace, |status| status.exit.is_none())
             .unwrap_or_else(PoisonError::into_inner);
@@ -448,61 +401,32 @@ impl Shared {
     ///
     /// * `outcome` - Reaps the program and returns its exit code.
     pub(crate) fn record_exit(&self, outcome: impl FnOnce() -> io::Result<i32>) {
-        let mut status = lock(&self.status);
+        let mut status = lock(&self.state.status);
         status.exit = Some(outcome().map_err(Arc::new));
-        self.status_changed.notify_all();
+        self.state.status_changed.notify_all();
     }
 
     /// Block until the waiter has recorded the program's exit.
     #[cfg(windows)]
     pub(crate) fn wait_for_exit(&self) {
         let _status = self
+            .state
             .status_changed
-            .wait_while(lock(&self.status), |status| status.exit.is_none())
+            .wait_while(lock(&self.state.status), |status| status.exit.is_none())
             .unwrap_or_else(PoisonError::into_inner);
     }
 
-    /// Feed program output to the emulator.
-    ///
-    /// # Returns
-    ///
-    /// When a synchronized update in progress must be flushed, if one is.
-    pub(crate) fn feed(&self, bytes: &[u8]) -> Option<Instant> {
-        let mut guard = lock(&self.emulator);
-        // Reborrow the guard as a plain `&mut Emulator` so its two fields can be borrowed
-        // separately; the borrow checker can't split borrows through `MutexGuard` itself.
-        let emulator = &mut *guard;
-        screen::advance(&mut emulator.parser, &mut emulator.term, bytes);
-        self.generation.fetch_add(1, Ordering::Relaxed);
-        emulator.parser.sync_timeout().sync_timeout()
+    /// Hand program output to the emulator thread. Blocks while the emulator is a full queue
+    /// behind, which in turn holds the program back.
+    pub(crate) fn feed(&self, bytes: &[u8]) {
+        // Sending fails only once the emulator thread is gone, and then nothing shows output.
+        let _ = self.emulator.send(Request::Output(bytes.to_vec()));
     }
 
-    /// Draw a synchronized update (mode 2026) the program began and never ended.
-    ///
-    /// # Returns
-    ///
-    /// When the next one must be flushed, if another is in progress.
-    #[cfg(unix)]
-    pub(crate) fn end_sync_update(&self) -> Option<Instant> {
-        let mut guard = lock(&self.emulator);
-        let emulator = &mut *guard;
-        emulator.parser.stop_sync(&mut emulator.term);
-        self.generation.fetch_add(1, Ordering::Relaxed);
-        emulator.parser.sync_timeout().sync_timeout()
-    }
-
-    /// Mark the session finished: the program has exited and all of its output is in the
-    /// emulator. The exit must already be recorded.
+    /// Tell the emulator thread that the program has exited and all of its output was fed, so
+    /// it marks the session finished. The exit must already be recorded.
     pub(crate) fn finish(&self) {
-        let mut guard = lock(&self.emulator);
-        let emulator = &mut *guard;
-        if emulator.parser.sync_timeout().sync_timeout().is_some() {
-            emulator.parser.stop_sync(&mut emulator.term);
-        }
-        let mut status = lock(&self.status);
-        status.finished = true;
-        self.generation.fetch_add(1, Ordering::Relaxed);
-        self.status_changed.notify_all();
+        let _ = self.emulator.send(Request::Finish);
     }
 }
 

@@ -167,6 +167,10 @@ pub struct Settings {
     /// Whether the Prompt Editor shows Signature Help and parse errors
     /// above the text being typed.
     pub signature_help: bool,
+    /// Whether an Entry whose pipeline has Stages opens its Stage strip when
+    /// it finishes. Opening it runs the Safe Stages again, so it is off unless
+    /// asked for.
+    pub open_stages: bool,
 }
 
 impl Default for Settings {
@@ -182,6 +186,7 @@ impl Default for Settings {
             block_max_height: 0.65,
             data_bars: false,
             signature_help: true,
+            open_stages: false,
         }
     }
 }
@@ -301,6 +306,7 @@ mod tests {
         assert_eq!(settings.table_width, 2000);
         assert!(!settings.data_bars, "off unless set");
         assert!(settings.signature_help, "on unless set");
+        assert!(!settings.open_stages, "off unless set");
     }
 
     #[test]
@@ -308,6 +314,13 @@ mod tests {
         let settings = Settings::from_json(r#"{"data_bars": true}"#).expect("valid json");
 
         assert!(settings.data_bars);
+    }
+
+    #[test]
+    fn open_stages_read_from_json() {
+        let settings = Settings::from_json(r#"{"open_stages": true}"#).expect("valid json");
+
+        assert!(settings.open_stages);
     }
 
     #[test]

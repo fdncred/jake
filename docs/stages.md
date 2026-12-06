@@ -5,6 +5,10 @@ pipeline has more than one Stage gets a **Stages** button. It opens the Stage
 Strip, a row of chips naming each Stage with what it passed on, such as
 `where size > 20kb` and `5 rows`.
 
+With **Settings > Open Stages After Running** on, each such Entry opens its
+strip when it finishes. It's off by default because opening the strip runs
+the Safe Stages again, which doubles the work of a slow pipeline.
+
 Click a chip to see that Stage's output as a Block above the Entry's result.
 Click it again to hide it. The output refines like any result. Right-click
 it, and the code jake writes builds on that Stage. See
@@ -45,5 +49,15 @@ Stages after a list that was cut see only what was kept.
 Above the Prompt Editor, a strip previews the same counts for the pipeline
 you are typing, once you pause. Only Safe Stages run here, and a preview
 stops after two seconds.
+
+The first Stage the preview won't run says why, such as **custom** for a
+custom command or **external** for a program, and its tooltip names the
+command. The Stages after it say **not previewed**, since they would run on
+its output. A custom command that only wraps a built-in, such as an `ls`
+defined in `config.nu`, still counts as custom. Write `%ls` to call the
+built-in itself, and the preview runs it.
+
+The preview's chips don't open anything. To see what a Stage passed on, run
+the pipeline and click its chip under **Stages** on the Entry.
 
 <img src="images/stage-preview.png" width="660" alt="The strip above the Prompt Editor previewing each Stage of the pipeline being typed">

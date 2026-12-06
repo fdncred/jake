@@ -70,7 +70,7 @@ impl Session {
             result: None,
         };
         let history = if options.use_history {
-            session.hostname = sysinfo::System::host_name();
+            session.hostname = sysinfo::System::host_name().ok();
             session.open_history()
         } else {
             Vec::new()
