@@ -1,0 +1,384 @@
+//! jake: a graphical Nushell REPL.
+
+// A release build on Windows is a GUI program, so starting it opens no
+// console window. Debug builds keep the console, for logs.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use std::borrow::Cow;
+
+use gpui::component::{Root, TitleBar};
+use gpui::{
+    App, AppContext as _, AssetSource, SharedString, TitlebarOptions, WindowBounds, WindowOptions,
+    point, px, size,
+};
+use jake::engine::BootOptions;
+use jake::settings::Settings;
+use jake::ui::{Look, Workspace, actions};
+
+gpui::assets::icon_assets!(
+    ExtraIcons,
+    [
+        Copy,
+        Download,
+        Eraser,
+        FolderOpen,
+        LoaderCircle,
+        Maximize2,
+        Minimize2,
+        Moon,
+        Settings2,
+        Square,
+        Sun,
+    ]
+);
+
+/// The component library's assets plus the icons jake adds.
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        match ExtraIcons.load(path)? {
+            Some(data) => Ok(Some(data)),
+            None => gpui::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut paths = gpui::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        Ok(paths)
+    }
+}
+
+/// A logger for warnings and errors, or for what `rust_log`, the value of
+/// `RUST_LOG`, asks for.
+fn logger_for(rust_log: Option<&str>) -> env_logger::Builder {
+    let mut logger = env_logger::Builder::new();
+    logger.filter_level(log::LevelFilter::Warn);
+    match rust_log {
+        Some(filters) => {
+            logger.parse_filters(filters);
+        }
+        // nushell's parser logs an error for some unfinished input, which
+        // the prompt editor parses on every keystroke to highlight and
+        // check it. `nu` prints no logs unless asked, and the transcript
+        // already shows the parse errors that matter.
+        None => {
+            logger.filter_module("nu_parser", log::LevelFilter::Off);
+        }
+    }
+    logger
+}
+
+fn main() {
+    #[cfg(windows)]
+    jake::console::attach_hidden();
+    // Redirect first, so log messages go to the original stderr and not
+    // into the transcript.
+    let original_stderr = jake::stdio::redirect();
+    let mut logger = logger_for(std::env::var("RUST_LOG").ok().as_deref());
+    if let Some(stderr) = original_stderr {
+        logger.target(env_logger::Target::Pipe(Box::new(stderr)));
+    }
+    logger.init();
+    let settings = Settings::load().unwrap_or_else(|err| {
+        log::error!("{err}; using the default settings");
+        Settings::default()
+    });
+
+    gpui::application()
+        .with_assets(AppAssets)
+        .run(move |cx: &mut App| {
+            gpui::init(cx);
+            actions::bind_keys(cx);
+            cx.set_global(Look::new(
+                &settings,
+                false,
+                Look::pick_mono_font(&settings.mono_font, cx),
+            ));
+            actions::install_menus(&settings, cx);
+            cx.on_action(|_: &actions::Quit, cx| cx.quit());
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let snapshot =
+                cfg!(feature = "snapshot") && std::env::var_os("JAKE_SNAPSHOT").is_some();
+            if !snapshot {
+                cx.activate(true);
+            }
+
+            // Development snapshots must not write to the user's history.
+            let boot = BootOptions {
+                use_history: !snapshot,
+                ..BootOptions::default()
+            };
+            let options = WindowOptions {
+                focus: !snapshot,
+                window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(780.)), cx)),
+                window_min_size: Some(size(px(560.), px(360.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("jake".into()),
+                    traffic_light_position: Some(point(px(12.), px(14.))),
+                    ..TitleBar::title_bar_options()
+                }),
+                ..TitleBar::window_options()
+            };
+            let workspace = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let keep = workspace.clone();
+            let opened = cx.open_window(options, move |window, cx| {
+                let view = cx.new(|cx| {
+                    Workspace::new(settings, boot, window, cx).unwrap_or_else(|err| {
+                        log::error!("could not start nushell: {err}");
+                        std::process::exit(1);
+                    })
+                });
+                *keep.borrow_mut() = Some(view.clone());
+                cx.new(|cx| Root::new(view, window, cx))
+            });
+            match (opened, workspace.borrow_mut().take()) {
+                (Ok(_handle), Some(_workspace)) => {
+                    #[cfg(feature = "snapshot")]
+                    snapshot::start(_handle, _workspace, cx);
+                }
+                (Err(err), _) => {
+                    log::error!("could not open the window: {err:#}");
+                    cx.quit();
+                }
+                (Ok(_), None) => cx.quit(),
+            }
+        });
+}
+
+/// Saves a picture of the window, for checking the design without a person
+/// at the screen: `JAKE_SNAPSHOT=out.png JAKE_SNAPSHOT_RUN=$'ls\nversion'`
+/// runs each line as an Entry, saves the window once all have finished, and
+/// quits. Built with `--features snapshot`.
+///
+/// Every function here only runs under that feature, for development.
+#[cfg(feature = "snapshot")]
+mod snapshot {
+    use std::time::Duration;
+
+    use gpui::component::Root;
+    use gpui::test::TestWindowExt as _;
+    use gpui::{
+        App, AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+        MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WindowHandle, point, px,
+    };
+    use jake::ui::Workspace;
+
+    /// Types `JAKE_SNAPSHOT_KEYS`, keystrokes such as `: q enter`, into the
+    /// focused view, then gives what they started a moment to finish.
+    async fn type_keys(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
+        let Ok(keys) = std::env::var("JAKE_SNAPSHOT_KEYS") else {
+            return;
+        };
+        // `parse` wants text that lives for the whole program.
+        for key in keys.leak().split_whitespace() {
+            let Ok(keystroke) = gpui::Keystroke::parse(key) else {
+                log::error!("not a keystroke: {key}");
+                continue;
+            };
+            let _ = cx.update_window(handle.into(), |_, window, cx| {
+                window.dispatch_keystroke(keystroke, cx);
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(1200))
+            .await;
+    }
+
+    /// The four numbers in the environment variable `name`, such as
+    /// `x1,y1,x2,y2`, or `None` when it is unset or malformed.
+    fn four_numbers(name: &str) -> Option<[f32; 4]> {
+        let spec = std::env::var(name).ok()?;
+        let numbers: Vec<f32> = spec
+            .split(',')
+            .filter_map(|number| number.trim().parse().ok())
+            .collect();
+        let four = numbers.try_into().ok();
+        if four.is_none() {
+            log::error!("{name} wants four comma-separated numbers, not {spec}");
+        }
+        four
+    }
+
+    /// Scrolls the wheel at a point, as `JAKE_SNAPSHOT_SCROLL` gives it:
+    /// `x,y,dx,dy` in window coordinates and pixels. The distance goes in
+    /// steps of at most `STEP` pixels with a frame between, as a hand
+    /// scrolls, since a list measures rows only as they come near.
+    async fn scroll(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
+        const STEP: f32 = 200.;
+        let Some([x, y, dx, dy]) = four_numbers("JAKE_SNAPSHOT_SCROLL") else {
+            return;
+        };
+        let steps = (dx.abs().max(dy.abs()) / STEP).ceil().max(1.);
+        let event = PlatformInput::Scroll(ScrollEvent {
+            position: point(px(x), px(y)),
+            delta: ScrollDelta::Pixels(point(px(dx / steps), px(dy / steps))),
+            ..ScrollEvent::default()
+        });
+        let _ = cx.update_window(handle.into(), |_, window, cx| {
+            // `steps` is a whole number of at least one.
+            for _ in 0..steps as usize {
+                window.render_frame(cx);
+                window.dispatch_event(event.clone(), cx);
+            }
+        });
+    }
+
+    /// Drags the mouse from one point to another, as `JAKE_SNAPSHOT_DRAG`
+    /// gives them: `x1,y1,x2,y2` in window coordinates.
+    async fn drag(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
+        let Some([x1, y1, x2, y2]) = four_numbers("JAKE_SNAPSHOT_DRAG") else {
+            return;
+        };
+        let (from, to) = (point(px(x1), px(y1)), point(px(x2), px(y2)));
+        let button = MouseButton::Left;
+        let modifiers = Modifiers::default();
+        let steps = [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: from,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: to,
+                modifiers,
+                click_count: 1,
+            }),
+        ];
+        for event in steps {
+            let _ = cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.dispatch_event(event, cx);
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+        }
+    }
+
+    pub fn start(handle: WindowHandle<Root>, workspace: Entity<Workspace>, cx: &mut App) {
+        let Some(path) = std::env::var_os("JAKE_SNAPSHOT") else {
+            return;
+        };
+        let script: Vec<String> = std::env::var("JAKE_SNAPSHOT_RUN")
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_string)
+            .collect();
+        // With `JAKE_SNAPSHOT_AFTER=ms`, the picture is taken that long
+        // after the last line starts, without waiting for it to finish, to
+        // show a program that is still running.
+        let settle = std::env::var("JAKE_SNAPSHOT_AFTER")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .map(Duration::from_millis);
+        // With `JAKE_SNAPSHOT_CLIPBOARD`, what the run copied is saved next
+        // to the picture, and the clipboard is put back as it was.
+        let saved_clipboard =
+            std::env::var_os("JAKE_SNAPSHOT_CLIPBOARD").map(|_| cx.read_from_clipboard());
+        cx.spawn(async move |cx| {
+            let mut script = script.into_iter().peekable();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                if !workspace.read_with(cx, |workspace, _| workspace.idle()) {
+                    continue;
+                }
+                let Some(source) = script.next() else {
+                    break;
+                };
+                let workspace = workspace.clone();
+                let _ = handle.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| workspace.run(source, window, cx));
+                });
+                if script.peek().is_none()
+                    && let Some(settle) = settle
+                {
+                    cx.background_executor().timer(settle).await;
+                    scroll(handle, cx).await;
+                    drag(handle, cx).await;
+                    type_keys(handle, cx).await;
+                    break;
+                }
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(900))
+                .await;
+            // An unfocused window does not redraw on its own; draw a frame
+            // with what the transcript holds now, twice so lists settle.
+            // `update_window` lends the window without leasing its root
+            // view, which drawing needs.
+            let _ = cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+            });
+            let _ = handle.update(cx, |_, window, _| match window.render_to_image() {
+                Ok(image) => {
+                    if let Err(err) = image.save(&path) {
+                        log::error!("could not save the snapshot: {err}");
+                    }
+                }
+                Err(err) => log::error!("could not render the snapshot: {err:#}"),
+            });
+            if let Some(saved) = saved_clipboard {
+                cx.update(|cx| {
+                    let copied = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .unwrap_or_default();
+                    let text_path = std::path::Path::new(&path).with_extension("txt");
+                    if let Err(err) = std::fs::write(&text_path, copied) {
+                        log::error!("could not save the copied text: {err}");
+                    }
+                    if let Some(saved) = saved {
+                        cx.write_to_clipboard(saved);
+                    }
+                });
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use log::{Level, Log as _, Metadata};
+
+    const PARSER: &str = "nu_parser::parse_captures_compile";
+
+    fn logs(logger: &env_logger::Logger, target: &str, level: Level) -> bool {
+        logger.enabled(&Metadata::builder().target(target).level(level).build())
+    }
+
+    #[test]
+    fn the_parser_stays_quiet_unless_rust_log_asks() {
+        let quiet = logger_for(None).build();
+        let asked = logger_for(Some("nu_parser=error")).build();
+
+        assert!(!logs(&quiet, PARSER, Level::Error));
+        assert!(logs(&quiet, "jake::ui", Level::Warn));
+        assert!(!logs(&quiet, "jake::ui", Level::Info));
+        assert!(logs(&asked, PARSER, Level::Error));
+    }
+}

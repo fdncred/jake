@@ -1,0 +1,760 @@
+//! Nushell values as output blocks, laid out the way `table` lays them out.
+//!
+//! The text of every cell is what `table` prints for it, and its color comes
+//! from `color_config` and `LS_COLORS`, so a block reads like the terminal
+//! output it replaces.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use lscolors::LsColors;
+use nu_color_config::StyleComputer;
+use nu_protocol::engine::{EngineState, Stack};
+use nu_protocol::{Config, PipelineMetadata, Record, TableIndexMode, Value};
+
+use crate::ansi;
+use crate::model::{Align, Body, Cell, Column, Row, Table, TableKind, TableRequest, TextStyle};
+
+/// Bytes of a binary value shown as a hex dump before it is cut short.
+const BINARY_PREVIEW_BYTES: usize = 4096;
+
+/// Turns values into blocks with one session's config and colors.
+pub struct Formatter<'a> {
+    config: Arc<Config>,
+    styles: StyleComputer<'a>,
+    ls_colors: Option<LsColors>,
+    cwd: PathBuf,
+    path_columns: Vec<String>,
+    request: Arc<TableRequest>,
+    metadata: Option<Arc<PipelineMetadata>>,
+}
+
+impl<'a> Formatter<'a> {
+    /// A formatter for values that came with `metadata`, such as `ls` output,
+    /// whose metadata names the columns that hold paths, or a `table` call's
+    /// flags.
+    ///
+    /// # Arguments
+    ///
+    /// * `engine_state` - The session's engine, for config and color closures.
+    /// * `stack` - The stack the value was produced on, for `$env`.
+    /// * `metadata` - The pipeline metadata the value came with, if any.
+    pub fn new(
+        engine_state: &'a EngineState,
+        stack: &'a Stack,
+        metadata: Option<&PipelineMetadata>,
+    ) -> Self {
+        let config = stack.get_config(engine_state);
+        let ls_colors = config.ls.use_ls_colors.then(|| {
+            nu_utils::get_ls_colors(
+                stack
+                    .get_env_var(engine_state, "LS_COLORS")
+                    .and_then(|value| value.clone().coerce_into_string().ok()),
+            )
+        });
+        let cwd = engine_state
+            .cwd(Some(stack))
+            .map(|path| path.into_std_path_buf())
+            .unwrap_or_default();
+        Self {
+            config,
+            styles: StyleComputer::from_config(engine_state, stack),
+            ls_colors,
+            cwd,
+            path_columns: metadata
+                .map(|metadata| metadata.path_columns.clone())
+                .unwrap_or_default(),
+            request: Arc::new(TableRequest::from_metadata(metadata)),
+            metadata: metadata.map(|metadata| Arc::new(metadata.clone())),
+        }
+    }
+
+    /// The block body for a whole value.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - The value an Entry produced, or one cell's nested value.
+    ///
+    /// # Returns
+    ///
+    /// `None` for `nothing`, which shows no output, as in the terminal.
+    pub fn body(&self, value: &Value) -> Option<Body> {
+        match value {
+            Value::Nothing { .. } => None,
+            Value::List { vals, .. } if vals.is_empty() => Some(Body::Note("empty list".into())),
+            Value::Record { val, .. } if val.is_empty() => Some(Body::Note("empty record".into())),
+            Value::List { .. } | Value::Record { .. } => {
+                self.nested_table(value, 0).map(Body::Table)
+            }
+            Value::Error { error, .. } => Some(Body::Error(ansi::parse(&error.to_string()))),
+            Value::String { val, .. } => Some(Body::Text(ansi::parse(val))),
+            Value::Binary { val, .. } => Some(Body::Text(ansi::parse(&hex_dump(val)))),
+            other => {
+                let style = self.value_style(other, None);
+                let text = self.text(other);
+                Some(Body::Text(vec![vec![crate::model::Span {
+                    text: text.into(),
+                    style,
+                }]]))
+            }
+        }
+    }
+
+    /// A list table from rows already built with [`Self::rows`].
+    ///
+    /// # Arguments
+    ///
+    /// * `columns` - The columns the rows were built against.
+    /// * `rows` - The rows.
+    pub fn list_table(&self, columns: ColumnSet, rows: Vec<Row>) -> Table {
+        let index = self
+            .request
+            .show_index()
+            .unwrap_or_else(|| self.shows_index(columns.has_index_column));
+        let header = !columns.names.is_empty() && !self.request.no_headers;
+        let mut rows = rows;
+        if !index {
+            for row in &mut rows {
+                row.index = None;
+            }
+        }
+        Table {
+            kind: TableKind::List,
+            columns: columns.into_columns(),
+            header,
+            index,
+            rows,
+            request: self.request.clone(),
+            text: None,
+            metadata: self.metadata.clone(),
+        }
+    }
+
+    /// Rows for list items, growing `columns` with any record keys not yet
+    /// seen. Streams call it once per batch, with `start` the index of the
+    /// batch's first item.
+    ///
+    /// # Arguments
+    ///
+    /// * `values` - The list items.
+    /// * `columns` - The columns so far; new keys are added at the end.
+    /// * `start` - The index of `values[0]` in the whole list.
+    ///
+    /// # Returns
+    ///
+    /// One row per item, its cells ordered as `columns` is after the call.
+    pub fn rows(&self, values: &[Value], columns: &mut ColumnSet, start: usize) -> Vec<Row> {
+        self.rows_at(values, columns, start, 0)
+    }
+
+    /// A list or record as a table whose cells are `depth` levels of
+    /// nesting deep, or `None` when it is neither.
+    fn nested_table(&self, value: &Value, depth: usize) -> Option<Table> {
+        match value {
+            Value::List { vals, .. } => {
+                let mut columns = ColumnSet::default();
+                let rows = self.rows_at(vals, &mut columns, 0, depth);
+                Some(self.list_table(columns, rows))
+            }
+            Value::Record { val, .. } => Some(self.record_table(val, depth)),
+            _ => None,
+        }
+    }
+
+    /// [`Self::rows`] for cells `depth` levels of nesting deep.
+    fn rows_at(
+        &self,
+        values: &[Value],
+        columns: &mut ColumnSet,
+        start: usize,
+        depth: usize,
+    ) -> Vec<Row> {
+        let first_index = self.request.first_index();
+        for value in values {
+            if let Value::Record { val, .. } = value {
+                for key in val.columns() {
+                    columns.insert(key);
+                }
+            }
+        }
+        let width = columns.names.len().max(1);
+        values
+            .iter()
+            .enumerate()
+            .map(|(offset, value)| {
+                let row_number = start + offset;
+                let (index, cells) = match value {
+                    Value::Record { val, .. } if !columns.names.is_empty() => {
+                        let index = val
+                            .get("index")
+                            .map(|index| index.to_expanded_string("", &self.config));
+                        let cells = columns
+                            .names
+                            .iter()
+                            .zip(columns.kinds.iter_mut())
+                            .map(|(name, kinds)| match val.get(name) {
+                                Some(cell) => {
+                                    kinds.add(cell);
+                                    self.cell(cell, Some(name), depth)
+                                }
+                                None => self.missing(),
+                            })
+                            .collect();
+                        (index, cells)
+                    }
+                    other => {
+                        if let Some(kinds) = columns.kinds.first_mut() {
+                            kinds.add(other);
+                        } else {
+                            columns.plain.add(other);
+                        }
+                        let mut cells = Vec::with_capacity(width);
+                        cells.push(self.cell(other, None, depth));
+                        (None, cells)
+                    }
+                };
+                Row {
+                    index: Some(
+                        index
+                            .unwrap_or_else(|| (first_index + row_number).to_string())
+                            .into(),
+                    ),
+                    cells,
+                }
+            })
+            .collect()
+    }
+
+    /// A record: one row per field, the key styled like a header.
+    fn record_table(&self, record: &Record, depth: usize) -> Table {
+        let header_style = TextStyle {
+            bold: true,
+            ..self.named_style("header")
+        };
+        let rows = record
+            .iter()
+            .map(|(key, value)| Row {
+                index: None,
+                cells: vec![
+                    Cell {
+                        text: key.clone().into(),
+                        style: header_style,
+                        align: None,
+                        nested: None,
+                        expanded: None,
+                    },
+                    self.cell(value, Some(key), depth),
+                ],
+            })
+            .collect();
+        Table {
+            kind: TableKind::Record,
+            columns: vec![
+                Column {
+                    name: "key".into(),
+                    align: Align::Left,
+                },
+                Column {
+                    name: "value".into(),
+                    align: Align::Left,
+                },
+            ],
+            header: false,
+            index: false,
+            rows,
+            request: self.request.clone(),
+            text: None,
+            metadata: self.metadata.clone(),
+        }
+    }
+
+    /// One value's cell, `depth` levels of nesting deep. A nested list or
+    /// record shows its summary, such as `[table 3 rows]`, and keeps the
+    /// value so the UI can open it. Within `--expand`'s reach it is a table
+    /// inside the cell instead, or one line with `--flatten`.
+    fn cell(&self, value: &Value, column: Option<&str>, depth: usize) -> Cell {
+        let nested = match value {
+            Value::List { vals, .. } => !vals.is_empty(),
+            Value::Record { val, .. } => !val.is_empty(),
+            _ => false,
+        };
+        let expands = nested && depth < self.request.expand_depth();
+        let flattened = match value {
+            Value::List { vals, .. } if expands && self.request.flatten => self.flattened(vals),
+            _ => None,
+        };
+        let expanded = if expands && flattened.is_none() {
+            self.nested_table(value, depth + 1).map(Arc::new)
+        } else {
+            None
+        };
+        let text = if let Some(flattened) = flattened {
+            flattened
+        } else if nested {
+            value.to_abbreviated_string(&self.config)
+        } else {
+            self.text(value)
+        };
+        let style = self.value_style(value, column);
+        Cell {
+            text: ansi::strip(&clean_cell_text(text)).into(),
+            style,
+            align: None,
+            nested: nested.then(|| Arc::new(value.clone())),
+            expanded,
+        }
+    }
+
+    /// `--flatten`'s one line for a list of plain values, or `None` when an
+    /// item is itself a list or record.
+    fn flattened(&self, values: &[Value]) -> Option<String> {
+        let separator = self.request.flatten_separator.as_deref().unwrap_or(" ");
+        let mut line = String::new();
+        for (position, value) in values.iter().enumerate() {
+            if matches!(value, Value::List { .. } | Value::Record { .. }) {
+                return None;
+            }
+            if position > 0 {
+                line.push_str(separator);
+            }
+            line.push_str(&self.text(value));
+        }
+        Some(line)
+    }
+
+    /// A plain value's text: floats at `float_precision`, nothing empty.
+    fn text(&self, value: &Value) -> String {
+        match value {
+            Value::Float { val, .. } if self.config.float_precision >= 0 => {
+                let precision = usize::try_from(self.config.float_precision).unwrap_or(0);
+                format!("{val:.precision$}")
+            }
+            Value::Nothing { .. } => String::new(),
+            _ => value.to_abbreviated_string(&self.config),
+        }
+    }
+
+    /// The color of a value: `LS_COLORS` for a path in a path column, else
+    /// `color_config` by type.
+    fn value_style(&self, value: &Value, column: Option<&str>) -> TextStyle {
+        if let (Some(column), Value::String { val, .. }) = (column, value)
+            && let Some(style) = self.path_style(column, val)
+        {
+            return style;
+        }
+        let style = self.styles.style_primitive(value);
+        style
+            .color_style
+            .map(|style| TextStyle::from_nu(&style))
+            .unwrap_or_default()
+    }
+
+    /// As `table` does: the file's own metadata, without following a link,
+    /// and a path with no style keeps the default color.
+    fn path_style(&self, column: &str, path: &str) -> Option<TextStyle> {
+        let ls_colors = self.ls_colors.as_ref()?;
+        if !self.path_columns.iter().any(|name| name == column) {
+            return None;
+        }
+        let metadata = std::fs::symlink_metadata(self.cwd.join(path)).ok();
+        Some(
+            ls_colors
+                .style_for_path_with_metadata(path, metadata.as_ref())
+                .map(|style| TextStyle::from_nu(&style.to_nu_ansi_term_style()))
+                .unwrap_or_default(),
+        )
+    }
+
+    fn named_style(&self, name: &str) -> TextStyle {
+        TextStyle::from_nu(
+            &self
+                .styles
+                .compute(name, &Value::nothing(nu_protocol::Span::unknown())),
+        )
+    }
+
+    /// A record in a list that lacks one of the list's columns.
+    fn missing(&self) -> Cell {
+        Cell {
+            text: self.config.table.missing_value_symbol.clone().into(),
+            style: self.named_style("empty"),
+            align: Some(Align::Center),
+            nested: None,
+            expanded: None,
+        }
+    }
+
+    fn shows_index(&self, has_index_column: bool) -> bool {
+        match self.config.table.index_mode {
+            TableIndexMode::Always => true,
+            TableIndexMode::Never => false,
+            TableIndexMode::Auto => has_index_column,
+        }
+    }
+}
+
+/// Counts of a column's value kinds, to pick its alignment as `table` does.
+#[derive(Clone, Copy, Debug, Default)]
+struct Kinds {
+    numbers: usize,
+    other: usize,
+}
+
+impl Kinds {
+    fn add(&mut self, value: &Value) {
+        match value {
+            Value::Int { .. }
+            | Value::Float { .. }
+            | Value::Filesize { .. }
+            | Value::Duration { .. } => self.numbers += 1,
+            Value::Nothing { .. } => {}
+            _ => self.other += 1,
+        }
+    }
+
+    fn align(self) -> Align {
+        if self.other == 0 && self.numbers > 0 {
+            Align::Right
+        } else {
+            Align::Left
+        }
+    }
+}
+
+/// The columns of a list being built, possibly over several stream batches.
+#[derive(Clone, Debug, Default)]
+pub struct ColumnSet {
+    names: Vec<String>,
+    kinds: Vec<Kinds>,
+    positions: HashMap<String, usize>,
+    /// Kinds of the single unnamed column of a list of plain values.
+    plain: Kinds,
+    /// A record had an `index` key, which `index_mode: auto` shows as `#`.
+    has_index_column: bool,
+}
+
+impl ColumnSet {
+    fn insert(&mut self, name: &str) {
+        if name == "index" {
+            self.has_index_column = true;
+            return;
+        }
+        if self.positions.contains_key(name) {
+            return;
+        }
+        self.positions.insert(name.to_string(), self.names.len());
+        self.names.push(name.to_string());
+        self.kinds.push(Kinds::default());
+    }
+
+    /// The model columns, with alignment from the values seen so far.
+    pub fn columns(&self) -> Vec<Column> {
+        if self.names.is_empty() {
+            return vec![Column {
+                name: "".into(),
+                align: self.plain.align(),
+            }];
+        }
+        self.names
+            .iter()
+            .zip(&self.kinds)
+            .map(|(name, kinds)| Column {
+                name: name.clone().into(),
+                align: kinds.align(),
+            })
+            .collect()
+    }
+
+    fn into_columns(self) -> Vec<Column> {
+        self.columns()
+    }
+
+    /// How many named columns there are so far.
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// Whether no record key has been seen yet.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+}
+
+/// A cell's text as `table` cleans it: carriage returns dropped, rather
+/// than taken as a return to the start of the line, and each tab shown as
+/// four spaces. Text with neither comes back untouched, without copying.
+fn clean_cell_text(text: String) -> String {
+    if !text.contains(['\r', '\t']) {
+        return text;
+    }
+    let mut clean = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\r' => {}
+            '\t' => clean.push_str("    "),
+            other => clean.push(other),
+        }
+    }
+    clean
+}
+
+/// A hex dump of the first bytes of `bytes`, like `xxd`, with a note of the
+/// length when it is cut short.
+fn hex_dump(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let shown = &bytes[..bytes.len().min(BINARY_PREVIEW_BYTES)];
+    let mut out = String::with_capacity(shown.len() * 4);
+    for (row, chunk) in shown.chunks(16).enumerate() {
+        let _ = write!(out, "{:08x}  ", row * 16);
+        for index in 0..16 {
+            match chunk.get(index) {
+                Some(byte) => {
+                    let _ = write!(out, "{byte:02x} ");
+                }
+                None => out.push_str("   "),
+            }
+            // A wider gap between the two halves of the row, as `xxd -g1`.
+            if index == 7 {
+                out.push(' ');
+            }
+        }
+        out.push(' ');
+        out.extend(chunk.iter().map(|&byte| {
+            if byte.is_ascii_graphic() || byte == b' ' {
+                char::from(byte)
+            } else {
+                '.'
+            }
+        }));
+        out.push('\n');
+    }
+    if bytes.len() > shown.len() {
+        let _ = write!(out, "… {} bytes in all", bytes.len());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use nu_protocol::{Span, record};
+
+    use super::*;
+    use crate::model::Body;
+
+    fn with_formatter<T>(test: impl FnOnce(&Formatter) -> T) -> T {
+        let engine_state = nu_cmd_lang::create_default_context();
+        let stack = Stack::new();
+        let formatter = Formatter::new(&engine_state, &stack, None);
+        test(&formatter)
+    }
+
+    /// Runs `test` with a formatter for a value `table` drew with `request`.
+    fn with_request<T>(request: TableRequest, test: impl FnOnce(&Formatter) -> T) -> T {
+        let engine_state = nu_cmd_lang::create_default_context();
+        let stack = Stack::new();
+        let mut metadata = PipelineMetadata::default();
+        metadata.custom.insert(
+            TableRequest::METADATA_KEY,
+            nu_protocol::IntoValue::into_value(request, Span::test_data()),
+        );
+        let formatter = Formatter::new(&engine_state, &stack, Some(&metadata));
+        test(&formatter)
+    }
+
+    /// `[[a]; [{x: [[p]; [1]]}]]`: a record holding a list of records.
+    fn twice_nested() -> Value {
+        Value::test_list(vec![Value::test_record(record! {
+            "a" => Value::test_record(record! {
+                "x" => Value::test_list(vec![Value::test_record(record! {
+                    "p" => Value::test_int(1),
+                })]),
+            }),
+        })])
+    }
+
+    fn table_of(body: Option<Body>) -> Table {
+        match body {
+            Some(Body::Table(table)) => table,
+            other => panic!("expected a table, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn expand_draws_every_nested_level_inside_its_cell() {
+        let request = TableRequest {
+            expand: true,
+            ..TableRequest::default()
+        };
+
+        let table = table_of(with_request(request, |formatter| {
+            formatter.body(&twice_nested())
+        }));
+
+        let record = table.expanded(0, 1).expect("`a` drawn inside its cell");
+        assert_eq!(record.kind, TableKind::Record);
+        let list = record.expanded(0, 1).expect("`x` drawn inside its cell");
+        assert_eq!(list.header_texts(), vec!["#", "p"]);
+    }
+
+    #[test]
+    fn expand_deep_stops_at_its_depth() {
+        let request = TableRequest {
+            expand: true,
+            expand_deep: Some(1),
+            ..TableRequest::default()
+        };
+
+        let table = table_of(with_request(request, |formatter| {
+            formatter.body(&twice_nested())
+        }));
+
+        let record = table.expanded(0, 1).expect("the first level opens");
+        assert!(record.expanded(0, 1).is_none());
+        assert_eq!(record.display_text(0, 1), "[table 1 row]");
+    }
+
+    #[test]
+    fn flatten_puts_a_plain_list_on_one_line() {
+        let value = Value::test_list(vec![Value::test_record(record! {
+            "a" => Value::test_list(vec![Value::test_int(1), Value::test_int(2)]),
+        })]);
+        let request = TableRequest {
+            expand: true,
+            flatten: true,
+            flatten_separator: Some(", ".into()),
+            ..TableRequest::default()
+        };
+
+        let table = table_of(with_request(request, |formatter| formatter.body(&value)));
+
+        assert_eq!(table.display_text(0, 1), "1, 2");
+        assert!(table.expanded(0, 1).is_none());
+    }
+
+    #[test]
+    fn index_and_headers_follow_the_flags() {
+        let value = Value::test_list(vec![
+            Value::test_record(record! { "a" => Value::test_int(1) }),
+            Value::test_record(record! { "a" => Value::test_int(2) }),
+        ]);
+        let numbered = TableRequest {
+            index: Some(Value::test_int(5)),
+            no_headers: true,
+            ..TableRequest::default()
+        };
+        let hidden = TableRequest {
+            index: Some(Value::test_bool(false)),
+            ..TableRequest::default()
+        };
+
+        let numbered = table_of(with_request(numbered, |formatter| formatter.body(&value)));
+        let hidden = table_of(with_request(hidden, |formatter| formatter.body(&value)));
+
+        assert!(!numbered.header);
+        assert_eq!(numbered.display_text(1, 0), "6");
+        assert!(!hidden.index);
+    }
+
+    #[test]
+    fn without_expand_nested_values_stay_summaries() {
+        let table = table_of(with_formatter(|formatter| formatter.body(&twice_nested())));
+
+        assert!(table.expanded(0, 1).is_none());
+        assert!(!table.has_tall_rows());
+    }
+
+    #[test]
+    fn list_of_records_is_a_table_with_header_and_index() {
+        let value = Value::test_list(vec![
+            Value::test_record(
+                record! { "name" => Value::test_string("a"), "size" => Value::test_int(1) },
+            ),
+            Value::test_record(record! { "name" => Value::test_string("b") }),
+        ]);
+
+        let body = with_formatter(|formatter| formatter.body(&value));
+
+        let Some(Body::Table(table)) = body else {
+            panic!("expected a table, got {body:?}");
+        };
+        assert_eq!(table.header_texts(), vec!["#", "name", "size"]);
+        assert_eq!(table.display_text(1, 0), "1");
+        assert_eq!(table.display_align(2), Align::Right);
+        // The second record lacks `size`, which shows the missing symbol.
+        assert_eq!(table.rows[1].cells[1].align, Some(Align::Center));
+    }
+
+    #[test]
+    fn nested_values_show_their_summary_and_keep_the_value() {
+        let value = Value::test_record(record! {
+            "tags" => Value::test_list(vec![Value::test_string("x"), Value::test_string("y")]),
+        });
+
+        let body = with_formatter(|formatter| formatter.body(&value));
+
+        let Some(Body::Table(table)) = body else {
+            panic!("expected a table, got {body:?}");
+        };
+        assert_eq!(table.kind, TableKind::Record);
+        assert_eq!(table.rows[0].cells[1].text.as_ref(), "[list 2 items]");
+        assert!(table.rows[0].cells[1].nested.is_some());
+    }
+
+    #[test]
+    fn cells_drop_carriage_returns_and_widen_tabs_as_table_does() {
+        let value = Value::test_record(record! {
+            "a" => Value::test_string("ab\rc\r\nd\te"),
+        });
+
+        let table = table_of(with_formatter(|formatter| formatter.body(&value)));
+
+        assert_eq!(table.display_text(0, 1), "abc\nd    e");
+    }
+
+    #[test]
+    fn plain_values_and_empties() {
+        with_formatter(|formatter| {
+            assert!(formatter.body(&Value::nothing(Span::test_data())).is_none());
+            assert!(matches!(
+                formatter.body(&Value::test_list(vec![])),
+                Some(Body::Note(note)) if note.as_ref() == "empty list"
+            ));
+            let Some(Body::Text(lines)) = formatter.body(&Value::test_int(42)) else {
+                panic!("expected text");
+            };
+            assert_eq!(crate::model::plain_text(&lines), "42");
+        });
+    }
+
+    #[test]
+    fn streamed_batches_grow_the_columns() {
+        with_formatter(|formatter| {
+            let mut columns = ColumnSet::default();
+            let first = formatter.rows(
+                &[Value::test_record(record! { "a" => Value::test_int(1) })],
+                &mut columns,
+                0,
+            );
+            let second = formatter.rows(
+                &[Value::test_record(record! { "b" => Value::test_int(2) })],
+                &mut columns,
+                1,
+            );
+
+            assert_eq!(columns.len(), 2);
+            assert_eq!(first[0].cells.len(), 1);
+            assert_eq!(second[0].cells.len(), 2);
+            assert_eq!(second[0].index.as_deref(), Some("1"));
+        });
+    }
+
+    #[test]
+    fn hex_dump_matches_xxd_layout() {
+        let dump = hex_dump(b"ABC");
+
+        assert!(dump.starts_with("00000000  41 42 43    "));
+        assert!(dump.trim_end().ends_with("ABC"));
+    }
+}

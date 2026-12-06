@@ -1,0 +1,241 @@
+# jake
+
+A graphical Nushell REPL: a data workbench with no terminal underneath. It
+is built for macOS, Windows and Linux; see [Not yet](#not-yet) for how far
+each has been tried.
+
+jake runs the Nushell you already use, including `env.nu`, `config.nu`,
+autoload files, plugins, hooks, prompts and history. Its output is drawn
+rather than printed. Tables are tables, text is text, and a program that
+wants a terminal gets one painted inside the transcript. Copying always gives
+you text.
+
+The words this README uses (Entry, Block, Card, Terminal Block, and so on) are
+defined in [GLOSSARY.md](GLOSSARY.md). The decisions behind the design are in
+[docs/adr](docs/adr).
+
+## The window
+
+- **Toolbar**, in the title bar: Open data file, Export result, Copy result
+  as, Stop, Clear, the light and dark toggle, and Settings.
+- **Transcript**: one Entry per pipeline. Each Entry shows the prompt it ran
+  under, the highlighted source, and its Blocks. A rail on the left is green
+  for a running Entry and red for a failed one. A chip on the right shows the
+  running time, then the duration and any non-zero exit code.
+- **Prompt editor**: your `$env.config.prompt` (left, right and indicator),
+  above a multi-line editor with Nushell highlighting. A background job's
+  `commandline set-prompt` repaints it, as in `nu`.
+- **Status bar**: state, working directory, the selected cells, the last exit
+  code and duration, the table style and copy format, and the Nushell version.
+
+## Output
+
+| What the pipeline returns | How it is drawn |
+| --- | --- |
+| A list of records, or a record | A Table in the chosen style, with `color_config` colors |
+| A string, number, date and so on | Text, styled as `table` would |
+| A streaming list or byte stream | Rows and lines appear as they arrive |
+| An error | Nushell's own report, on a red wash |
+| An external program writing to the screen | A live Terminal Block, frozen to text when it exits |
+
+Blocks taller than about two thirds of the transcript scroll inside a cap.
+**Expand**, under the Block, or cmd-shift-x for the last one, grows it to the
+transcript's height. When `$env.config.table.abbreviated_row_count` is set,
+tables show the first and last rows around "... N more rows", as `nu` does.
+
+Double-click (or cmd-click) a `[table N rows]` cell to open the nested value
+as its own Block.
+
+### Drawn or Text
+
+Every table Block has two views:
+- **Drawn**: as a Card or in Lines, as the table style says.
+- **Text**: exactly what `table` prints, colors and theme included.
+
+**Text** and **Drawn**, under the Block, or cmd-shift-t for the last one,
+switch between them. Settings > Show Tables picks which view a Block opens
+as.
+
+Ending a pipeline with `table` keeps both views. Its flags shape each view:
+- `-e` draws nested lists and records as tables inside their cells (to
+  `-d` levels).
+- `-i`, `--no-headers`, `-a` and `--flatten` apply to both views.
+- Flags only text can show (`-t`, `-w`, `-c`, `-o`) open the Block as
+  Text.
+
+Elsewhere `table` returns text as usual: `ls | table | save ls.txt`.
+
+`$ans` after `ls | table` is the list, not its text. See
+[ADR 0004](docs/adr/0004-table-passes-screen-bound-data-on.md).
+
+Text tables never cut columns to `...` for lack of room: `table` gets as many
+columns as the content needs, as if called with `--width`. To wrap them like
+a terminal would, set Settings > Table Width; `--width` on the call still
+wins.
+
+External programs run in a pseudo-terminal only when their output would
+reach the screen, so `vim`, `htop`, `less`, colored `ls` and progress bars
+work. While a program runs, its block has the keyboard. Piped, captured and
+redirected externals run exactly as in `nu`. `PAGER` and `GIT_PAGER` default
+to `cat`, so output stays in the transcript. Windows has no `cat`, so there
+only `GIT_PAGER` is set.
+
+## Copying and data
+
+- **Drag across text** and press cmd-c (ctrl-c on Windows and Linux) to copy
+  exactly the characters shown.
+- **Drag across table cells**, or click a header to take its column, and
+  copy the same way. Cells copy in the Copy Format from Settings: as `table` prints
+  them (the default), as aligned plain text, or as TSV.
+- **Edit > Copy Result As** and the toolbar's copy menu convert the Result to
+  table text, JSON, NUON, CSV, TSV or Markdown.
+- **File > Open Data File** runs `open` on a file you pick.
+  **File > Export Result As** writes the Result with `save`, in the format
+  the file's extension names.
+- **File > Save Transcript As** writes the whole transcript as text.
+
+## Keys
+
+On Windows and Linux, read ctrl for cmd. Quit and close the window there
+with ctrl-shift-q and ctrl-shift-w, since ctrl-w deletes a word in the prompt
+editor.
+
+| Key | Action |
+| --- | --- |
+| Enter | Run the pipeline; an unfinished one (an open bracket or quote) continues on a new line |
+| Up, Down | History, from the first or last line of the editor |
+| Tab, shift-Tab | Complete; cycle through the menu |
+| ctrl-c, cmd-. | Interrupt; off macOS, ctrl-c copies instead when something is selected |
+| cmd-k, ctrl-l | Clear the transcript |
+| cmd-o | Open data file |
+| cmd-e | Export result |
+| cmd-s | Save transcript |
+| cmd-shift-c | Copy result as text |
+| cmd-shift-x | Expand or collapse the last block |
+| cmd-shift-t | Show the last table Drawn or as Text |
+| cmd-shift-d | Toggle light and dark |
+| cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
+| cmd-l (ctrl-shift-l off macOS) | Focus the prompt editor |
+| cmd-shift-r | Restart Nushell |
+
+While a Terminal Block has focus, keys go to its program, including ctrl-c,
+ctrl-l and Tab. cmd-v pastes into the program, and other cmd shortcuts stay
+jake's. On Windows and Linux every ctrl shortcut goes to the program, as
+`vim` and `emacs` want; ctrl-shift-v pastes, and the ctrl-shift shortcuts
+stay jake's.
+
+## Settings
+
+The **Settings** menu sets:
+- appearance (system, light or dark);
+- the table style (Card, Lines of `table.mode`, or Card in monospace);
+- whether tables open Drawn or as Text;
+- the Table Width;
+- the Copy Format.
+
+It also opens `config.nu`, `env.nu` and jake's own settings file. That file lives
+at `~/Library/Application Support/jake/settings.json` on macOS,
+`%APPDATA%\jake\settings.json` on Windows and `~/.config/jake/settings.json`
+on Linux:
+
+```json
+{
+  "theme": "system",
+  "table_style": "card",
+  "copy_format": "table",
+  "table_view": "drawn",
+  "table_width": 0,
+  "font_size": 14.0,
+  "mono_font": "",
+  "block_max_height": 0.65
+}
+```
+
+An empty or missing `mono_font` picks the first installed of JetBrains Mono,
+Fira Code, Cascadia, Monaspace, SF Mono, Menlo, Consolas, DejaVu Sans Mono and
+Liberation Mono, preferring their Nerd Font builds.
+`block_max_height` is the fraction of the transcript a Block may take before
+it scrolls. `table_view` is `drawn` or `text`. `table_width` is the columns
+`table` may use, or 0 for no limit; the menu offers a few widths, and the file
+takes any.
+
+## Building
+
+```sh
+cargo run --release
+cargo test --workspace
+```
+
+Linux builds need the development packages GPUI links against. On Debian and
+Ubuntu:
+
+```sh
+sudo apt install clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+    libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libx11-xcb-dev
+```
+
+A release build on Windows is a GUI program, so it opens no console window.
+The console programs it starts share one hidden console instead of each
+opening a window. A debug build keeps its console, for logs.
+
+jake logs warnings and errors to the terminal it was started from, except
+those of Nushell's parser. That parser logs an error for some unfinished
+input, which the prompt editor parses as you type, and `nu` shows none of its
+logs unless asked. `RUST_LOG` changes this as usual; `RUST_LOG=nu_parser=error`
+brings the parser's back.
+
+jake builds against Nushell's `main` branch through `[patch.crates-io]`, so
+it runs the same Nushell as a `nu` built from main, and loads the same
+config. To move to the latest main, update, then pin reedline to the revision
+that Nushell commit locks, since reedline's own main may have moved past it:
+
+```nu
+cargo update
+let nushell = open Cargo.lock | from toml | get package
+    | where name == nu-cli | first | get source | split row '#' | last
+let reedline = http get $"https://raw.githubusercontent.com/nushell/nushell/($nushell)/Cargo.lock"
+    | from toml | get package | where name == reedline | first | get source
+    | split row '#' | last
+cargo update -p reedline --precise $reedline
+```
+
+When Nushell main changes its version, change the `nu-*` versions in
+`Cargo.toml` to match.
+
+`crates/jake-term` is the pseudo-terminal and screen emulator behind Terminal
+Blocks: `openpty` on macOS and Linux, ConPTY on Windows.
+
+For development, `--features snapshot` adds a mode that runs pipelines and
+saves the window as a PNG without taking focus. Snapshot runs neither read
+nor write your Nushell history:
+
+```sh
+cargo build --features snapshot
+JAKE_SNAPSHOT=out.png JAKE_SNAPSHOT_RUN=$'ls\nsys host' ./target/debug/jake
+```
+
+`JAKE_SNAPSHOT_AFTER=ms` takes the picture while the last pipeline is still
+running. `JAKE_SNAPSHOT_KEYS='h i enter'` types keys,
+`JAKE_SNAPSHOT_SCROLL=x,y,dx,dy` scrolls the wheel and
+`JAKE_SNAPSHOT_DRAG=x1,y1,x2,y2` drags the mouse. With
+`JAKE_SNAPSHOT_CLIPBOARD=1`, whatever was copied is saved next to the PNG and
+your clipboard is restored afterwards.
+
+## Not yet
+
+- `input` and `explore` need the process's own terminal, which jake does not
+  have. They could run in a Terminal Block later, through `nu` fed NUON.
+- The `display_output` hook is not run, and `print -n` does not hold its line
+  open.
+- Past entries keep the full prompt; the transient prompt is not used.
+- Terminal Blocks do not report the mouse to programs, so mouse scrolling in
+  `vim` or `less` scrolls the transcript instead.
+- A command that ignores interrupts cannot be stopped. Restart starts a fresh
+  session but leaves the old one running.
+- On Windows a Terminal Block draws a synchronized update a program never
+  ends only once more output arrives, not after a timeout.
+- On Windows, jake builds and its tests pass, but the window has not been
+  used at a keyboard yet: the menu bar, the ctrl keys and the hidden console
+  are untried by hand.
+- On Linux, jake builds and its tests pass (Ubuntu under WSL), but its window
+  has not been opened there yet.

@@ -1,0 +1,30 @@
+[package]
+name = "jake-term"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Run a program in a pseudo-terminal and keep an emulated screen of it, for jake"
+license = "MIT"
+
+[dependencies]
+# The terminal emulator: grid, scrollback, escape parsing. Zed's terminal uses it too.
+alacritty_terminal = { version = "0.26.0", default-features = false }
+# Derives `std::error::Error` for `TermError`.
+# Finds clear-screen sequences in program output. Already in the tree.
+memchr = "2.8"
+thiserror = "2.0"
+
+[target."cfg(unix)".dependencies]
+# openpty, the window-size and controlling-terminal ioctls, poll, waitid and killpg.
+libc = "0.2.191"
+
+[target."cfg(windows)".dependencies]
+# ConPTY, job objects and process creation. The version the lockfile already has.
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }

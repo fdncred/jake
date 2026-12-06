@@ -1,0 +1,2033 @@
+//! The main view: toolbar, transcript, prompt editor and status bar, and the
+//! loop that turns engine events into Entries.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::base::{Scrollbar, SelectableText, TextSelection};
+use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::input::Copy;
+use gpui::component::menu::DropdownMenu as _;
+use gpui::component::notification::Notification;
+use gpui::component::{
+    Disableable as _, Icon, Sizable as _, Theme, ThemeMode, TitleBar, WindowExt as _,
+};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
+    FollowMode, FontWeight, InteractiveElement as _, IntoElement, ListAlignment, ListState,
+    ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription, Task, Window,
+    WindowAppearance, div, list, px,
+};
+use nu_protocol::Value;
+
+use super::actions::{self, CONTEXT};
+use super::editor::{PromptEditor, PromptEvent, highlight_lines};
+use super::table::{TableEvent, TableView};
+use super::terminal::{TerminalEvent, TerminalView};
+use super::text::{TextEvent, TextKind, TextView, styled_line};
+use super::{Look, TableLines};
+use crate::copy::{self, Conversion};
+use crate::engine::{
+    self, BootOptions, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot, Status,
+};
+use crate::model::{
+    Block, BlockId, Body, EntryId, Line, Span, TableRequest, TextStyle, plain_text,
+};
+use crate::settings::{
+    CopyFormat, FONT_SIZE_RANGE, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice, ThemeChoice,
+    table_width_label,
+};
+
+/// Height of the title bar that holds the toolbar.
+const TITLE_BAR_HEIGHT: f32 = 44.;
+/// Height of the status bar.
+const STATUS_BAR_HEIGHT: f32 = 28.;
+/// Horizontal space around the transcript's content.
+const GUTTER: f32 = 24.;
+/// Vertical space a terminal block and its Entry take beyond the grid.
+const TERMINAL_CHROME: f32 = 32.;
+
+/// One output block as the transcript shows it.
+enum BlockView {
+    Table(Entity<TableView>),
+    Text(Entity<TextView>),
+    Terminal(Entity<TerminalView>),
+    Note(SharedString),
+}
+
+/// Where an Entry stands.
+#[derive(Clone, Copy, Debug)]
+enum EntryState {
+    Running(Instant),
+    Done {
+        status: Status,
+        exit_code: i64,
+        duration: Duration,
+    },
+}
+
+/// One submitted pipeline and its output.
+struct Entry {
+    id: EntryId,
+    source: Vec<Line>,
+    source_text: SharedString,
+    prompt: Prompt,
+    blocks: Vec<BlockView>,
+    /// The other view of each table Block that has been both Drawn and
+    /// Text, kept so switching back is instant.
+    alternates: Vec<BlockView>,
+    state: EntryState,
+}
+
+/// What the engine is doing.
+#[derive(Clone, Debug)]
+enum Phase {
+    Booting,
+    Idle,
+    Failed(SharedString),
+}
+
+/// The main view.
+pub struct Workspace {
+    engine: EngineHandle,
+    _events: Task<()>,
+    entries: Vec<Entry>,
+    list: ListState,
+    editor: Entity<PromptEditor>,
+    focus: FocusHandle,
+    settings: Settings,
+    prompt: Prompt,
+    snapshot: Option<Snapshot>,
+    cwd: SharedString,
+    nu_version: SharedString,
+    phase: Phase,
+    next_entry: u64,
+    selected_table: Option<Entity<TableView>>,
+    ticker: Option<Task<()>>,
+    /// The terminal grid the viewport holds, as (columns, rows).
+    grid: (u16, u16),
+    boot: BootOptions,
+    /// The menus, drawn in the title bar where the OS has no menu bar of
+    /// its own to put them in.
+    #[cfg(not(target_os = "macos"))]
+    menu_bar: Entity<gpui::component::menu::AppMenuBar>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    /// Starts nushell and builds the window's content.
+    ///
+    /// # Arguments
+    ///
+    /// * `settings` - The user's settings.
+    /// * `boot` - What each session loads; Restart reuses it.
+    /// * `window` - The window.
+    /// * `cx` - The view's context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the engine thread cannot start.
+    pub fn new(
+        settings: Settings,
+        boot: BootOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<Self> {
+        let (engine, events) = engine::spawn(boot.clone())?;
+        let editor = cx.new(|cx| PromptEditor::new(window, cx));
+        let list = ListState::new(0, ListAlignment::Top, px(1200.));
+        list.set_follow_mode(FollowMode::Tail);
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &editor,
+                window,
+                |this, _, event: &PromptEvent, window, cx| {
+                    let PromptEvent::Submit(source) = event;
+                    this.run(source.clone(), window, cx);
+                },
+            ),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                if this.settings.theme == ThemeChoice::System {
+                    this.apply_look(window, cx);
+                }
+            }),
+        ];
+        let mut workspace = Self {
+            engine,
+            _events: Task::ready(()),
+            entries: Vec::new(),
+            list,
+            editor,
+            focus: cx.focus_handle(),
+            settings,
+            prompt: Prompt::default(),
+            snapshot: None,
+            cwd: SharedString::default(),
+            nu_version: SharedString::default(),
+            phase: Phase::Booting,
+            next_entry: 1,
+            selected_table: None,
+            ticker: None,
+            grid: (0, 0),
+            boot,
+            #[cfg(not(target_os = "macos"))]
+            menu_bar: gpui::component::menu::AppMenuBar::new(cx),
+            _subscriptions: subscriptions,
+        };
+        workspace._events = workspace.pump(events, window, cx);
+        workspace.apply_look(window, cx);
+        workspace
+            .editor
+            .update(cx, |editor, cx| editor.focus(window, cx));
+        Ok(workspace)
+    }
+
+    /// Forwards engine events to [`Self::on_event`] until the engine stops.
+    fn pump(
+        &self,
+        events: async_channel::Receiver<EngineEvent>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.on_event(event, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn on_event(&mut self, event: EngineEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            EngineEvent::Ready(ready) => self.on_ready(*ready, window, cx),
+            EngineEvent::Block {
+                entry,
+                block,
+                merge,
+            } => self.add_block(entry, block, merge, window, cx),
+            EngineEvent::AppendRows {
+                entry,
+                block,
+                columns,
+                rows,
+            } => {
+                if let Some(view) = self.table(entry, block, cx) {
+                    view.update(cx, |view, cx| {
+                        view.append(columns, rows);
+                        cx.notify();
+                    });
+                    self.remeasure(entry);
+                }
+            }
+            EngineEvent::AppendLines {
+                entry,
+                block,
+                lines,
+            } => {
+                if let Some(view) = self.text(entry, block, cx) {
+                    view.update(cx, |view, cx| {
+                        view.append(lines);
+                        cx.notify();
+                    });
+                    self.remeasure(entry);
+                }
+            }
+            EngineEvent::BlockValue {
+                entry,
+                block,
+                value,
+            } => {
+                if let Some(view) = self.table(entry, block, cx) {
+                    view.update(cx, |view, _| view.set_value(value));
+                } else if let Some(view) = self.text(entry, block, cx) {
+                    view.update(cx, |view, _| view.set_value(value));
+                }
+            }
+            EngineEvent::BlockText {
+                entry,
+                block,
+                lines,
+            } => self.put_text(entry, block, lines, cx),
+            EngineEvent::TerminalChanged { entry, block } => {
+                if let Some(view) = self.terminal(entry, block, cx) {
+                    view.update(cx, |view, cx| view.changed(cx));
+                }
+            }
+            EngineEvent::TerminalExited {
+                entry,
+                block,
+                lines,
+            } => self.freeze_terminal(entry, block, lines, window, cx),
+            EngineEvent::Finished(finished) => self.on_finished(*finished, cx),
+            EngineEvent::Prompt(prompt) => {
+                self.prompt = *prompt;
+                cx.notify();
+            }
+            EngineEvent::Clear => {
+                self.entries.clear();
+                self.selected_table = None;
+                self.list.reset(0);
+            }
+            EngineEvent::Quit(code) => {
+                cx.quit();
+                std::process::exit(code);
+            }
+            EngineEvent::Failed(message) => {
+                self.phase = Phase::Failed(message.clone().into());
+                window.push_notification(Notification::error(message), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_ready(&mut self, ready: Ready, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = ready.prompt;
+        self.cwd = ready.cwd.into();
+        self.nu_version = ready.nu_version.into();
+        self.phase = Phase::Idle;
+        self.set_snapshot(ready.snapshot, window, cx);
+        let history = ready.history;
+        self.editor
+            .update(cx, |editor, _| editor.set_history(history));
+    }
+
+    fn on_finished(&mut self, finished: Finished, cx: &mut Context<Self>) {
+        if let Some(index) = self.position(finished.entry) {
+            self.entries[index].state = EntryState::Done {
+                status: finished.status,
+                exit_code: finished.exit_code,
+                duration: finished.duration,
+            };
+            self.list.remeasure_items(index..index + 1);
+        }
+        self.prompt = finished.prompt;
+        self.cwd = finished.cwd.into();
+        if !self.running() {
+            self.ticker = None;
+        }
+        let snapshot = finished.snapshot;
+        self.update_look_from_config(&snapshot, cx);
+        self.snapshot = Some(snapshot.clone());
+        self.editor
+            .update(cx, |editor, cx| editor.set_snapshot(snapshot, cx));
+    }
+
+    fn set_snapshot(&mut self, snapshot: Snapshot, _window: &mut Window, cx: &mut Context<Self>) {
+        self.update_look_from_config(&snapshot, cx);
+        self.snapshot = Some(snapshot.clone());
+        self.editor
+            .update(cx, |editor, cx| editor.set_snapshot(snapshot, cx));
+    }
+
+    /// Reads `table.mode` and `table.abbreviated_row_count` from the config.
+    fn update_look_from_config(&self, snapshot: &Snapshot, cx: &mut Context<Self>) {
+        let config = snapshot.stack.get_config(&snapshot.engine_state);
+        let lines = TableLines::from_mode(config.table.mode);
+        let abbreviated = config.table.abbreviated_row_count;
+        let look = cx.global::<Look>();
+        if look.table_lines != lines || look.abbreviated_rows != abbreviated {
+            let mut look = look.clone();
+            look.table_lines = lines;
+            look.abbreviated_rows = abbreviated;
+            cx.set_global(look);
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry.state, EntryState::Running(_)))
+    }
+
+    fn position(&self, id: EntryId) -> Option<usize> {
+        self.entries
+            .binary_search_by_key(&id, |entry| entry.id)
+            .ok()
+    }
+
+    fn remeasure(&self, id: EntryId) {
+        if let Some(index) = self.position(id) {
+            self.list.remeasure_items(index..index + 1);
+        }
+    }
+
+    /// A table Block's drawn view, whether it is shown or kept aside while
+    /// the Block shows Text.
+    fn table(&self, entry: EntryId, block: BlockId, cx: &App) -> Option<Entity<TableView>> {
+        let entry = &self.entries[self.position(entry)?];
+        entry
+            .blocks
+            .iter()
+            .chain(&entry.alternates)
+            .find_map(|view| match view {
+                BlockView::Table(table) if table.read(cx).id() == block => Some(table.clone()),
+                BlockView::Table(_)
+                | BlockView::Text(_)
+                | BlockView::Terminal(_)
+                | BlockView::Note(_) => None,
+            })
+    }
+
+    fn text(&self, entry: EntryId, block: BlockId, cx: &App) -> Option<Entity<TextView>> {
+        let index = self.position(entry)?;
+        self.entries[index]
+            .blocks
+            .iter()
+            .find_map(|view| match view {
+                BlockView::Text(text) if text.read(cx).id() == block => Some(text.clone()),
+                BlockView::Table(_)
+                | BlockView::Text(_)
+                | BlockView::Terminal(_)
+                | BlockView::Note(_) => None,
+            })
+    }
+
+    fn terminal(&self, entry: EntryId, block: BlockId, cx: &App) -> Option<Entity<TerminalView>> {
+        let index = self.position(entry)?;
+        self.entries[index]
+            .blocks
+            .iter()
+            .find_map(|view| match view {
+                BlockView::Terminal(terminal) if terminal.read(cx).id() == block => {
+                    Some(terminal.clone())
+                }
+                BlockView::Table(_)
+                | BlockView::Text(_)
+                | BlockView::Terminal(_)
+                | BlockView::Note(_) => None,
+            })
+    }
+
+    /// Replaces a program's live screen with its final text, or removes it
+    /// when the program left nothing behind (as full-screen programs do),
+    /// and hands the keyboard back to the prompt.
+    fn freeze_terminal(
+        &mut self,
+        entry: EntryId,
+        block: BlockId,
+        lines: Vec<Line>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        let blocks = &mut self.entries[index].blocks;
+        let Some(at) = blocks.iter().position(
+            |view| matches!(view, BlockView::Terminal(terminal) if terminal.read(cx).id() == block),
+        ) else {
+            return;
+        };
+        let BlockView::Terminal(live) = blocks.remove(at) else {
+            return;
+        };
+        if !lines.is_empty() {
+            let frozen = cx.new(|_| TextView::new(block, TextKind::Terminal, lines, None));
+            blocks.insert(at, BlockView::Text(frozen));
+        }
+        if live.read(cx).focus_handle(cx).is_focused(window) {
+            self.editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+        }
+        self.list.remeasure_items(index..index + 1);
+    }
+
+    /// Adds a block to an Entry, or to a startup Entry for output from
+    /// config files.
+    fn add_block(
+        &mut self,
+        entry: EntryId,
+        block: Block,
+        merge: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = match self.position(entry) {
+            Some(index) => index,
+            None => {
+                self.entries.insert(
+                    0,
+                    Entry {
+                        id: entry,
+                        source: Vec::new(),
+                        source_text: SharedString::default(),
+                        prompt: Prompt::default(),
+                        blocks: Vec::new(),
+                        alternates: Vec::new(),
+                        state: EntryState::Done {
+                            status: Status::Done,
+                            exit_code: 0,
+                            duration: Duration::ZERO,
+                        },
+                    },
+                );
+                self.list.splice(0..0, 1);
+                0
+            }
+        };
+        let abbreviated = cx.global::<Look>().abbreviated_rows;
+        let Block { id, body, value } = block;
+        let view = match body {
+            Body::Table(mut table) => {
+                let text = table.text.take();
+                let request = table.request.clone();
+                let drawn = cx.new(|_| TableView::new(id, table, value.clone(), abbreviated));
+                self.watch_table(&drawn, entry, cx);
+                match text {
+                    Some(lines) => {
+                        self.entries[index].alternates.push(BlockView::Table(drawn));
+                        BlockView::Text(self.table_text_view(entry, id, lines, value, request, cx))
+                    }
+                    None => BlockView::Table(drawn),
+                }
+            }
+            Body::Text(lines) => {
+                if merge
+                    && let Some(BlockView::Text(last)) = self.entries[index].blocks.last()
+                    && last.read(cx).kind() == TextKind::Plain
+                {
+                    last.update(cx, |last, cx| {
+                        last.append(lines);
+                        cx.notify();
+                    });
+                    self.list.remeasure_items(index..index + 1);
+                    return;
+                }
+                BlockView::Text(cx.new(|_| TextView::new(id, TextKind::Plain, lines, value)))
+            }
+            Body::Error(lines) => {
+                BlockView::Text(cx.new(|_| TextView::new(id, TextKind::Error, lines, value)))
+            }
+            Body::Terminal(terminal) => {
+                let view = cx.new(|cx| TerminalView::new(id, terminal, cx));
+                cx.subscribe(&view, move |this, _, _: &TerminalEvent, _| {
+                    this.remeasure(entry)
+                })
+                .detach();
+                // As in a terminal, what is typed while a program runs goes
+                // to the program.
+                if self
+                    .editor
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+                {
+                    window.focus(&view.focus_handle(cx), cx);
+                }
+                BlockView::Terminal(view)
+            }
+            Body::Note(note) => BlockView::Note(note),
+        };
+        self.entries[index].blocks.push(view);
+        self.list.remeasure_items(index..index + 1);
+    }
+
+    fn watch_table(&mut self, view: &Entity<TableView>, entry: EntryId, cx: &mut Context<Self>) {
+        let subscription = cx.subscribe(
+            view,
+            move |this, view, event: &TableEvent, cx| match event {
+                TableEvent::Selected => {
+                    if let Some(previous) = this.selected_table.replace(view.clone())
+                        && previous != view
+                    {
+                        previous.update(cx, |previous, cx| previous.clear_selection(cx));
+                    }
+                    cx.notify();
+                }
+                TableEvent::Open { title, value } => {
+                    this.open_nested(entry, &view, title.clone(), value.clone(), cx)
+                }
+                TableEvent::ShowText => this.show_text(entry, view.read(cx).id(), cx),
+            },
+        );
+        // A detached subscription lives as long as the table does.
+        subscription.detach();
+    }
+
+    /// A text block for a table as `table` prints it, which can switch back
+    /// to the drawn table.
+    fn table_text_view(
+        &mut self,
+        entry: EntryId,
+        id: BlockId,
+        lines: Vec<Line>,
+        value: Option<Arc<Value>>,
+        request: Arc<TableRequest>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextView> {
+        let view = cx.new(|_| TextView::new(id, TextKind::Plain, lines, value).with_table(request));
+        cx.subscribe(&view, move |this, _, event: &TextEvent, cx| match event {
+            TextEvent::ShowDrawn => this.show_drawn(entry, id, cx),
+        })
+        .detach();
+        view
+    }
+
+    /// Shows a table Block as `table` prints it: the kept text when there
+    /// is one, else text rendered now from its value in the background.
+    fn show_text(&mut self, entry: EntryId, block: BlockId, cx: &mut Context<Self>) {
+        if self.swap_in(entry, block, |view| matches!(view, BlockView::Text(_)), cx) {
+            return;
+        }
+        self.render_text(entry, block, cx);
+    }
+
+    /// Renders a table Block's text from its value with its flags, at the
+    /// Table Width, and shows it.
+    fn render_text(&mut self, entry: EntryId, block: BlockId, cx: &mut Context<Self>) {
+        let Some(table) = self.table(entry, block, cx) else {
+            return;
+        };
+        let table = table.read(cx);
+        let (Some(value), Some(snapshot)) = (table.value().cloned(), self.snapshot.clone()) else {
+            return;
+        };
+        let request = table.table().request.clone();
+        let metadata = table.table().metadata.as_deref().cloned();
+        let width = engine::table_width(self.settings.table_width);
+        let lines = cx.background_spawn(async move {
+            copy::table_text(&snapshot, Value::clone(&value), metadata, &request, width)
+        });
+        cx.spawn(async move |this, cx| {
+            let lines = lines.await;
+            let _ = this.update(cx, |this, cx| match lines {
+                Ok(lines) => this.put_text(entry, block, lines, cx),
+                Err(err) => log::error!("drawing the table as text failed: {err}"),
+            });
+        })
+        .detach();
+    }
+
+    /// Shows `lines` as a table Block's text, keeping its drawn view aside.
+    fn put_text(
+        &mut self,
+        entry: EntryId,
+        block: BlockId,
+        lines: Vec<Line>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(table) = self.table(entry, block, cx) else {
+            return;
+        };
+        let (value, request) = {
+            let table = table.read(cx);
+            (table.value().cloned(), table.table().request.clone())
+        };
+        let text = self.table_text_view(entry, block, lines, value, request, cx);
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        let Some(at) = self.entries[index]
+            .blocks
+            .iter()
+            .position(|view| view_id(view, cx) == Some(block))
+        else {
+            return;
+        };
+        let shown = std::mem::replace(&mut self.entries[index].blocks[at], BlockView::Text(text));
+        if let BlockView::Table(drawn) = shown {
+            self.set_aside(index, BlockView::Table(drawn), cx);
+        }
+        self.list.remeasure_items(index..index + 1);
+        cx.notify();
+    }
+
+    /// Shows a table Block drawn again.
+    fn show_drawn(&mut self, entry: EntryId, block: BlockId, cx: &mut Context<Self>) {
+        self.swap_in(entry, block, |view| matches!(view, BlockView::Table(_)), cx);
+    }
+
+    /// Swaps the Block's kept view, when it is the kind `wanted` accepts,
+    /// with the one shown. Returns whether it did.
+    fn swap_in(
+        &mut self,
+        entry: EntryId,
+        block: BlockId,
+        wanted: impl Fn(&BlockView) -> bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(index) = self.position(entry) else {
+            return false;
+        };
+        let entry = &mut self.entries[index];
+        let kept = entry
+            .alternates
+            .iter()
+            .position(|view| wanted(view) && view_id(view, cx) == Some(block));
+        let shown = entry
+            .blocks
+            .iter()
+            .position(|view| view_id(view, cx) == Some(block));
+        let (Some(kept), Some(shown)) = (kept, shown) else {
+            return false;
+        };
+        std::mem::swap(&mut entry.alternates[kept], &mut entry.blocks[shown]);
+        if let BlockView::Table(hidden) = &entry.alternates[kept] {
+            let hidden = hidden.clone();
+            self.forget_selection(&hidden, cx);
+        }
+        self.list.remeasure_items(index..index + 1);
+        cx.notify();
+        true
+    }
+
+    /// Keeps `view` aside for its Block, in place of any view kept before.
+    fn set_aside(&mut self, index: usize, view: BlockView, cx: &mut Context<Self>) {
+        if let BlockView::Table(hidden) = &view {
+            self.forget_selection(hidden, cx);
+        }
+        let id = view_id(&view, cx);
+        let alternates = &mut self.entries[index].alternates;
+        alternates.retain(|kept| view_id(kept, cx) != id);
+        alternates.push(view);
+    }
+
+    /// Drops the cell selection of a table going out of sight, so Copy
+    /// does not take cells nobody can see.
+    fn forget_selection(&mut self, table: &Entity<TableView>, cx: &mut Context<Self>) {
+        if self.selected_table.as_ref() == Some(table) {
+            self.selected_table = None;
+            table.update(cx, |table, cx| table.clear_selection(cx));
+        }
+    }
+
+    /// Switches the last table Block between Drawn and Text.
+    fn toggle_last_table_view(&mut self, cx: &mut Context<Self>) {
+        let last = self.entries.iter().rev().find_map(|entry| {
+            entry.blocks.iter().rev().find_map(|view| match view {
+                BlockView::Table(table) if table.read(cx).value().is_some() => {
+                    Some((entry.id, table.read(cx).id(), false))
+                }
+                BlockView::Text(text) if text.read(cx).table_request().is_some() => {
+                    Some((entry.id, text.read(cx).id(), true))
+                }
+                BlockView::Table(_)
+                | BlockView::Text(_)
+                | BlockView::Terminal(_)
+                | BlockView::Note(_) => None,
+            })
+        });
+        match last {
+            Some((entry, block, true)) => self.show_drawn(entry, block, cx),
+            Some((entry, block, false)) => self.show_text(entry, block, cx),
+            None => {}
+        }
+    }
+
+    /// Redraws every table shown as Text, after the Table Width changed.
+    /// Kept texts are dropped, to be drawn afresh when next shown.
+    fn refresh_table_text(&mut self, cx: &mut Context<Self>) {
+        let mut shown = Vec::new();
+        for entry in &mut self.entries {
+            entry
+                .alternates
+                .retain(|view| !matches!(view, BlockView::Text(_)));
+            shown.extend(entry.blocks.iter().filter_map(|view| match view {
+                BlockView::Text(text) if text.read(cx).table_request().is_some() => {
+                    Some((entry.id, text.read(cx).id()))
+                }
+                BlockView::Table(_)
+                | BlockView::Text(_)
+                | BlockView::Terminal(_)
+                | BlockView::Note(_) => None,
+            }));
+        }
+        for (entry, block) in shown {
+            self.render_text(entry, block, cx);
+        }
+    }
+
+    /// Shows a nested value as its own block, right after the table it
+    /// came from.
+    fn open_nested(
+        &mut self,
+        entry: EntryId,
+        parent: &Entity<TableView>,
+        title: SharedString,
+        value: Arc<Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        let formatter =
+            crate::format::Formatter::new(&snapshot.engine_state, &snapshot.stack, None);
+        let Some(Body::Table(table)) = formatter.body(&value) else {
+            return;
+        };
+        let abbreviated = cx.global::<Look>().abbreviated_rows;
+        let id =
+            BlockId(u64::MAX - self.next_entry * 1000 - self.entries[index].blocks.len() as u64);
+        let view =
+            cx.new(|_| TableView::new(id, table, Some(value), abbreviated).with_title(title));
+        self.watch_table(&view, entry, cx);
+        let blocks = &mut self.entries[index].blocks;
+        let at = blocks
+            .iter()
+            .position(|block| matches!(block, BlockView::Table(table) if table == parent))
+            .map_or(blocks.len(), |position| position + 1);
+        blocks.insert(at, BlockView::Table(view));
+        self.list.remeasure_items(index..index + 1);
+        cx.notify();
+    }
+
+    /// Whether nushell has started and nothing is running.
+    pub fn idle(&self) -> bool {
+        matches!(self.phase, Phase::Idle) && !self.running()
+    }
+
+    /// Runs `source` as a new Entry, as pressing Enter does.
+    ///
+    /// # Arguments
+    ///
+    /// * `source` - The pipeline.
+    /// * `window` - The window.
+    /// * `cx` - The view's context.
+    pub fn run(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        if source.trim().is_empty() {
+            return;
+        }
+        // Every Entry, typed or started from a menu, is history, as the
+        // engine's history file records it.
+        self.editor
+            .update(cx, |editor, _| editor.push_history(&source));
+        let id = EntryId(self.next_entry);
+        self.next_entry += 1;
+        let lines = match &self.snapshot {
+            Some(snapshot) => highlight_lines(snapshot, &source),
+            None => crate::ansi::parse(&source),
+        };
+        self.entries.push(Entry {
+            id,
+            source: lines,
+            source_text: source.clone().into(),
+            prompt: self.prompt.clone(),
+            blocks: Vec::new(),
+            alternates: Vec::new(),
+            state: EntryState::Running(Instant::now()),
+        });
+        let count = self.entries.len();
+        self.list.splice(count - 1..count - 1, 1);
+        self.list.scroll_to_end();
+        self.engine.eval(id, source);
+        self.start_ticker(window, cx);
+        cx.notify();
+    }
+
+    /// Redraws every tenth of a second while something runs, for the timer.
+    fn start_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ticker.is_some() {
+            return;
+        }
+        self.ticker = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let running = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.running()
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// The title bar's menu bar; macOS shows the menus in its own.
+    fn menu_bar_element(&self) -> Option<gpui::AnyElement> {
+        #[cfg(target_os = "macos")]
+        return None;
+        #[cfg(not(target_os = "macos"))]
+        Some(
+            div()
+                .h_full()
+                .flex_none()
+                .child(self.menu_bar.clone())
+                .into_any_element(),
+        )
+    }
+
+    fn interrupt(&mut self, cx: &mut Context<Self>) {
+        self.engine.interrupt();
+        cx.notify();
+    }
+
+    fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.engine.interrupt();
+        self.engine.shutdown();
+        match engine::spawn(self.boot.clone()) {
+            Ok((engine, events)) => {
+                self.engine = engine;
+                self._events = self.pump(events, window, cx);
+                self.phase = Phase::Booting;
+                for entry in &mut self.entries {
+                    if let EntryState::Running(started) = entry.state {
+                        entry.state = EntryState::Done {
+                            status: Status::Interrupted,
+                            exit_code: 130,
+                            duration: started.elapsed(),
+                        };
+                    }
+                }
+                self.ticker = None;
+                window.push_notification(Notification::info("Restarting nushell"), cx);
+            }
+            Err(err) => {
+                log::error!("could not restart nushell: {err}");
+                window.push_notification(
+                    Notification::error(format!("Could not restart: {err}")),
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    /// Recomputes the look from settings and the window, and applies it to
+    /// the theme, the menus and every view.
+    fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = match self.settings.theme {
+            ThemeChoice::Dark => true,
+            ThemeChoice::Light => false,
+            ThemeChoice::System => matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
+        };
+        Theme::change(
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            Some(window),
+            cx,
+        );
+        self.engine.set_table_display(
+            self.settings.table_width,
+            self.settings.table_view == TableViewChoice::Text,
+        );
+        let mono = Look::pick_mono_font(&self.settings.mono_font, cx);
+        let previous = cx.try_global::<Look>().cloned();
+        let mut look = Look::new(&self.settings, dark, mono.clone());
+        if let Some(previous) = previous {
+            look.table_lines = previous.table_lines;
+            look.abbreviated_rows = previous.abbreviated_rows;
+            look.viewport_height = previous.viewport_height;
+            look.block_max_height = previous.block_max_height;
+        }
+        let font_id = window.text_system().resolve_font(&look.mono());
+        if let Ok(advance) = window.text_system().em_advance(font_id, look.font_size) {
+            look.cell_width = advance;
+        }
+        let palette = look.palette.clone();
+        Theme::update(cx, |theme| {
+            theme.font_size = look.font_size;
+            theme.mono_font_family = mono.clone();
+            theme.mono_font_size = look.font_size;
+            theme.colors.background = palette.canvas;
+            theme.colors.foreground = palette.ink;
+            theme.colors.border = palette.border;
+            theme.colors.muted_foreground = palette.muted;
+            theme.colors.primary = palette.accent;
+            theme.colors.ring = palette.accent;
+            theme.colors.caret = palette.accent;
+            theme.colors.selection = palette.accent_soft;
+            theme.colors.title_bar = palette.canvas;
+            theme.colors.title_bar_border = palette.border;
+            theme.colors.status_bar = palette.canvas;
+            theme.colors.status_bar_border = palette.border;
+        });
+        cx.set_global(look);
+        actions::install_menus(&self.settings, cx);
+        #[cfg(not(target_os = "macos"))]
+        self.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx));
+        self.editor.update(cx, |editor, cx| editor.rehighlight(cx));
+        self.list.remeasure();
+        cx.notify();
+    }
+
+    fn change_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Settings),
+    ) {
+        let width = self.settings.table_width;
+        change(&mut self.settings);
+        if let Err(err) = self.settings.save() {
+            log::error!("{err}");
+            window.push_notification(Notification::error(err.to_string()), cx);
+        }
+        self.apply_look(window, cx);
+        if self.settings.table_width != width {
+            self.refresh_table_text(cx);
+        }
+    }
+
+    /// Keeps the look's sizes and nushell's grid in step with the window.
+    fn track_viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let size = window.viewport_size();
+        let look = cx.global::<Look>();
+        // The transcript's height as last laid out, or before the first
+        // layout, the window less the bars and a two-line prompt.
+        let measured = self.list.viewport_bounds().size.height;
+        let viewport = if measured > px(0.) {
+            measured
+        } else {
+            size.height - px(TITLE_BAR_HEIGHT + STATUS_BAR_HEIGHT) - look.line_height() * 3.
+        };
+        let viewport = viewport.max(px(160.));
+        let cap = (viewport * self.settings.block_max_height).max(look.line_height() * 4.);
+        // The grid is what fits inside a terminal block: the gutters, the
+        // block's padding and rail, and room for the scrollbar.
+        let cols = ((size.width - px(GUTTER * 2. + 36.)) / look.cell_width).floor();
+        // A full-screen program's block, with its padding and the Entry's,
+        // fits the transcript whole.
+        let rows = ((viewport - px(TERMINAL_CHROME)) / look.line_height()).floor();
+        let grid = (cols.clamp(20., 1000.) as u16, rows.clamp(5., 500.) as u16);
+        if grid != self.grid {
+            self.grid = grid;
+            self.engine.set_grid(grid.0, grid.1);
+            if let Some(entry) = self.entries.last() {
+                for block in &entry.blocks {
+                    if let BlockView::Terminal(view) = block {
+                        view.read(cx).resize(grid.0, grid.1);
+                    }
+                }
+            }
+        }
+        if look.viewport_height != viewport || look.block_max_height != cap {
+            let mut look = look.clone();
+            look.viewport_height = viewport;
+            look.block_max_height = cap;
+            cx.set_global(look);
+            self.list.remeasure();
+        }
+    }
+
+    /// The table cells selected anywhere, as text in the copy format.
+    fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(table) = self.selected_table.clone()
+            && let Some(range) = table.read(cx).selection()
+        {
+            cx.stop_propagation();
+            let view = table.read(cx);
+            let format = self.settings.copy_format;
+            let value = view.value().cloned();
+            match (format, value, self.snapshot.clone()) {
+                (CopyFormat::Table, Some(value), Some(snapshot)) => {
+                    let table = view.table().clone();
+                    let text = cx.background_spawn(async move {
+                        copy::table_cells(&snapshot, &value, &table, range)
+                    });
+                    cx.spawn_in(window, async move |_, cx| match text.await {
+                        Ok(text) => {
+                            let _ = cx.update(|_, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            });
+                        }
+                        Err(err) => log::error!("copy failed: {err}"),
+                    })
+                    .detach();
+                }
+                (CopyFormat::Tsv, _, _) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy::tsv(
+                        view.table(),
+                        range,
+                    )));
+                }
+                (CopyFormat::Aligned | CopyFormat::Table, _, _) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy::aligned(
+                        view.table(),
+                        range,
+                    )));
+                }
+            }
+            return;
+        }
+        if !self.editor.read(cx).has_selection(cx) && TextSelection::has_selection(window, cx) {
+            cx.stop_propagation();
+            let text = TextSelection::selected_text(window, cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Whether Copy has something to take: table cells, or text in the
+    /// prompt editor or the transcript.
+    fn has_selection(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.selected_table
+            .as_ref()
+            .is_some_and(|table| table.read(cx).selection().is_some())
+            || self.editor.read(cx).has_selection(cx)
+            || TextSelection::has_selection(window, cx)
+    }
+
+    /// The value Copy As and Export work on: the selected cells, or else
+    /// the last value in the transcript.
+    fn target_value(&self, cx: &App) -> Option<Value> {
+        if let Some(table) = &self.selected_table {
+            let view = table.read(cx);
+            if let (Some(range), Some(value)) = (view.selection(), view.value()) {
+                return copy::sub_value(value, view.table(), range);
+            }
+        }
+        self.entries.iter().rev().find_map(|entry| {
+            entry.blocks.iter().rev().find_map(|block| match block {
+                BlockView::Table(view) => view.read(cx).value().map(|v| v.as_ref().clone()),
+                BlockView::Text(view) => view.read(cx).value().map(|v| v.as_ref().clone()),
+                BlockView::Terminal(_) | BlockView::Note(_) => None,
+            })
+        })
+    }
+
+    fn copy_as(&mut self, conversion: Conversion, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(value), Some(snapshot)) = (self.target_value(cx), self.snapshot.clone()) else {
+            window.push_notification(Notification::warning("There is no result to copy yet"), cx);
+            return;
+        };
+        let text = cx.background_spawn(async move { copy::convert(&snapshot, value, conversion) });
+        cx.spawn_in(window, async move |_, cx| {
+            let result = text.await;
+            let _ = cx.update(|window, cx| match result {
+                Ok(text) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    window.push_notification(
+                        Notification::success(format!("Copied as {}", conversion.label())),
+                        cx,
+                    );
+                }
+                Err(err) => window.push_notification(Notification::error(err.to_string()), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn open_data_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let source = format!("open {}", nu_quote(&path));
+            let _ = this.update_in(cx, |this, window, cx| this.run(source, window, cx));
+        })
+        .detach();
+    }
+
+    fn export_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(value), Some(snapshot)) = (self.target_value(cx), self.snapshot.clone()) else {
+            window.push_notification(
+                Notification::warning("There is no result to export yet"),
+                cx,
+            );
+            return;
+        };
+        let suggested = if copy::is_tabular(&value) {
+            "result.csv"
+        } else {
+            "result.json"
+        };
+        let path = cx.prompt_for_new_path(&PathBuf::from(self.cwd.as_ref()), Some(suggested));
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = path.await else {
+                return;
+            };
+            let pipeline = format!("save --force {}", nu_quote(&path));
+            let saved = cx
+                .background_spawn(async move { copy::run_pipeline(&snapshot, value, &pipeline) })
+                .await;
+            let _ = cx.update(|window, cx| match saved {
+                Ok(_) => window.push_notification(
+                    Notification::success(format!("Saved {}", path.display())),
+                    cx,
+                ),
+                Err(err) => window.push_notification(Notification::error(err.to_string()), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn save_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.transcript_text(cx);
+        let path =
+            cx.prompt_for_new_path(&PathBuf::from(self.cwd.as_ref()), Some("transcript.txt"));
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = path.await else {
+                return;
+            };
+            let written = std::fs::write(&path, text);
+            let _ = cx.update(|window, cx| match written {
+                Ok(()) => window.push_notification(
+                    Notification::success(format!("Saved {}", path.display())),
+                    cx,
+                ),
+                Err(err) => window.push_notification(Notification::error(err.to_string()), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// The whole transcript as plain text: each prompt, command and output.
+    fn transcript_text(&self, cx: &App) -> String {
+        let mut out = String::new();
+        for entry in &self.entries {
+            if !entry.source_text.is_empty() {
+                out.push_str(&plain_text(&[indicator(&entry.prompt)]));
+                out.push_str(&entry.source_text);
+                out.push('\n');
+            }
+            for block in &entry.blocks {
+                let text = match block {
+                    BlockView::Table(view) => {
+                        let view = view.read(cx);
+                        let table = view.table();
+                        match table.rows.len().checked_sub(1) {
+                            Some(bottom) => copy::aligned(
+                                table,
+                                crate::model::CellRange {
+                                    top: 0,
+                                    bottom,
+                                    left: 0,
+                                    right: table.column_count().saturating_sub(1),
+                                },
+                            ),
+                            None => String::new(),
+                        }
+                    }
+                    BlockView::Text(view) => view.read(cx).plain_text(),
+                    BlockView::Terminal(view) => view.read(cx).plain_text(),
+                    BlockView::Note(note) => note.to_string(),
+                };
+                out.push_str(&text);
+                out.push('\n');
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn toggle_last_block(&mut self, cx: &mut Context<Self>) {
+        let last = self.entries.iter().rev().find_map(|entry| {
+            entry.blocks.iter().rev().find_map(|block| match block {
+                BlockView::Table(view) => Some((entry.id, Ok(view.clone()))),
+                BlockView::Text(view) => Some((entry.id, Err(view.clone()))),
+                BlockView::Terminal(_) | BlockView::Note(_) => None,
+            })
+        });
+        match last {
+            Some((id, Ok(view))) => {
+                view.update(cx, |view, cx| view.toggle_expanded(cx));
+                self.remeasure(id);
+            }
+            Some((id, Err(view))) => {
+                view.update(cx, |view, cx| view.toggle_expanded(cx));
+                self.remeasure(id);
+            }
+            None => {}
+        }
+    }
+
+    fn open_in_system(&self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(path) = path {
+            cx.open_with_system(&path);
+        }
+    }
+
+    /// `config.nu`, or `env.nu` with `env`.
+    fn config_path(&self, env: bool) -> Option<PathBuf> {
+        let dirs = &self.snapshot.as_ref()?.engine_state.config_dirs;
+        Some(
+            if env {
+                &dirs.env_file
+            } else {
+                &dirs.config_file
+            }
+            .to_path_buf(),
+        )
+    }
+
+    fn render_lines(&self, id: impl Into<SharedString>, lines: &[Line], look: &Look) -> AnyElement {
+        let id: SharedString = id.into();
+        div()
+            .flex()
+            .flex_col()
+            .children(lines.iter().enumerate().map(|(index, line)| {
+                let (text, highlights) = styled_line(line, look);
+                div()
+                    .whitespace_nowrap()
+                    .child(SelectableText::new((id.clone(), index), text).highlights(highlights))
+            }))
+            .into_any_element()
+    }
+
+    fn render_entry(
+        &mut self,
+        index: usize,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = cx.global::<Look>().clone();
+        let palette = &look.palette;
+        let Some(entry) = self.entries.get(index) else {
+            return div().into_any_element();
+        };
+        let (rail, chip): (_, AnyElement) = match entry.state {
+            EntryState::Running(started) => (
+                palette.accent,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_color(palette.accent)
+                    .child(Icon::new(gpui::assets::IconName::LoaderCircle).xsmall())
+                    .child(format_duration(started.elapsed()))
+                    .into_any_element(),
+            ),
+            EntryState::Done {
+                status,
+                exit_code,
+                duration,
+            } => {
+                let (color, label) = match status {
+                    Status::Done if exit_code == 0 => (palette.faint, format_duration(duration)),
+                    Status::Done | Status::Failed => (
+                        palette.danger,
+                        format!("exit {exit_code} \u{00b7} {}", format_duration(duration)),
+                    ),
+                    Status::Interrupted => (palette.danger, "interrupted".to_string()),
+                };
+                let rail = if color == palette.faint {
+                    palette.border
+                } else {
+                    color
+                };
+                (
+                    rail,
+                    div().text_color(color).child(label).into_any_element(),
+                )
+            }
+        };
+        let has_source = !entry.source_text.is_empty();
+        let blocks: Vec<AnyElement> = entry
+            .blocks
+            .iter()
+            .map(|block| match block {
+                BlockView::Table(view) => view.clone().into_any_element(),
+                BlockView::Text(view) => view.clone().into_any_element(),
+                BlockView::Terminal(view) => view.clone().into_any_element(),
+                BlockView::Note(note) => div()
+                    .text_color(palette.faint)
+                    .italic()
+                    .child(note.clone())
+                    .into_any_element(),
+            })
+            .collect();
+        let entry_id = entry.id.0;
+        div()
+            .id(("entry", entry_id))
+            .px(px(GUTTER))
+            .pt_3()
+            .pb_2()
+            .child(
+                div()
+                    .pl_3()
+                    .border_l_2()
+                    .border_color(rail)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(has_source, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .font_family(look.mono_font.clone())
+                                        .text_size(look.font_size * 0.86)
+                                        .text_color(palette.muted)
+                                        .when(!entry.prompt.left.is_empty(), |this| {
+                                            this.child(self.render_lines(
+                                                format!("p{entry_id}"),
+                                                &entry.prompt.left,
+                                                &look,
+                                            ))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(look.font_size * 0.8)
+                                        .child(chip),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .font_family(look.mono_font.clone())
+                                .text_size(look.font_size)
+                                .line_height(look.line_height())
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(div().flex_shrink_0().text_color(palette.accent).child(
+                                    self.render_lines(
+                                        format!("i{entry_id}"),
+                                        &[indicator(&entry.prompt)],
+                                        &look,
+                                    ),
+                                ))
+                                .child(self.render_lines(
+                                    format!("s{entry_id}"),
+                                    &entry.source,
+                                    &look,
+                                )),
+                        )
+                    })
+                    .children(blocks),
+            )
+            .into_any_element()
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = cx.global::<Look>().clone();
+        let palette = &look.palette;
+        let running = self.running();
+        let dark = palette.dark;
+        let controls = || {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        TitleBar::new()
+            .h(px(TITLE_BAR_HEIGHT))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(palette.ink)
+                            .child("jake"),
+                    )
+                    .children(self.menu_bar_element())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(look.font_size * 0.85)
+                            .text_color(palette.muted)
+                            .font_family(look.mono_font.clone())
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(self.cwd.clone()),
+                    ),
+            )
+            .child(
+                controls()
+                    .pr_3()
+                    .child(
+                        Button::new("open")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::FolderOpen))
+                            .tooltip("Open a data file")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_data_file(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("export")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::Download))
+                            .tooltip("Export the result")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.export_result(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("copy-as")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::Copy))
+                            .tooltip("Copy the result as...")
+                            .dropdown_menu(|menu, _, _| {
+                                menu.menu("Text", Box::new(actions::CopyAsText))
+                                    .menu("JSON", Box::new(actions::CopyAsJson))
+                                    .menu("NUON", Box::new(actions::CopyAsNuon))
+                                    .menu("CSV", Box::new(actions::CopyAsCsv))
+                                    .menu("TSV", Box::new(actions::CopyAsTsv))
+                                    .menu("Markdown", Box::new(actions::CopyAsMarkdown))
+                            }),
+                    )
+                    .child(div().w(px(1.)).h(px(18.)).mx_1().bg(palette.border))
+                    .child(
+                        Button::new("stop")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::Square))
+                            .tooltip("Interrupt (Ctrl+C)")
+                            .disabled(!running)
+                            .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))),
+                    )
+                    .child(
+                        Button::new("clear")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::Eraser))
+                            .tooltip("Clear the transcript")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.entries.clear();
+                                this.selected_table = None;
+                                this.list.reset(0);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().w(px(1.)).h(px(18.)).mx_1().bg(palette.border))
+                    .child(
+                        Button::new("theme")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(if dark {
+                                gpui::assets::IconName::Sun
+                            } else {
+                                gpui::assets::IconName::Moon
+                            }))
+                            .tooltip("Toggle light and dark")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_theme(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("settings")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::Settings2))
+                            .tooltip("Table style, view, width and copy format")
+                            .dropdown_menu({
+                                let settings = self.settings.clone();
+                                move |menu, _, _| {
+                                    let mut menu = menu.label("Table style");
+                                    for (style, action) in [
+                                        (
+                                            TableStyle::Card,
+                                            Box::new(actions::TableStyleCard)
+                                                as Box<dyn gpui::Action>,
+                                        ),
+                                        (TableStyle::Lines, Box::new(actions::TableStyleLines)),
+                                        (
+                                            TableStyle::CardMono,
+                                            Box::new(actions::TableStyleCardMono),
+                                        ),
+                                    ] {
+                                        menu = menu.menu_with_check(
+                                            style.label(),
+                                            settings.table_style == style,
+                                            action,
+                                        );
+                                    }
+                                    menu = menu.separator().label("Show tables");
+                                    for view in TableViewChoice::ALL {
+                                        menu = menu.menu_with_check(
+                                            view.label(),
+                                            settings.table_view == view,
+                                            actions::table_view_action(view),
+                                        );
+                                    }
+                                    menu = menu.separator().label("Table width");
+                                    for width in TABLE_WIDTHS {
+                                        menu = menu.menu_with_check(
+                                            table_width_label(width),
+                                            settings.table_width == width,
+                                            actions::table_width_action(width),
+                                        );
+                                    }
+                                    menu = menu.separator().label("Copy table cells as");
+                                    for (format, action) in [
+                                        (
+                                            CopyFormat::Table,
+                                            Box::new(actions::CopyFormatTable)
+                                                as Box<dyn gpui::Action>,
+                                        ),
+                                        (CopyFormat::Aligned, Box::new(actions::CopyFormatAligned)),
+                                        (CopyFormat::Tsv, Box::new(actions::CopyFormatTsv)),
+                                    ] {
+                                        menu = menu.menu_with_check(
+                                            format.label(),
+                                            settings.copy_format == format,
+                                            action,
+                                        );
+                                    }
+                                    menu
+                                }
+                            }),
+                    ),
+            )
+    }
+
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = cx.global::<Look>().palette.dark;
+        self.change_settings(window, cx, |settings| {
+            settings.theme = if dark {
+                ThemeChoice::Light
+            } else {
+                ThemeChoice::Dark
+            };
+        });
+    }
+
+    fn render_prompt(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = cx.global::<Look>().clone();
+        let palette = &look.palette;
+        div().px(px(GUTTER)).pt_2().pb_3().child(
+            div()
+                .pl_3()
+                .border_l_2()
+                .border_color(palette.accent)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .font_family(look.mono_font.clone())
+                        .text_size(look.font_size * 0.86)
+                        .text_color(palette.muted)
+                        .child(div().flex_1().min_w_0().child(self.render_lines(
+                            "prompt-left",
+                            &self.prompt.left,
+                            &look,
+                        )))
+                        .child(self.render_lines("prompt-right", &self.prompt.right, &look)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .font_family(look.mono_font.clone())
+                        .text_size(look.font_size)
+                        .line_height(look.line_height())
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .pt(px(2.))
+                                .text_color(palette.accent)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(self.render_lines(
+                                    "prompt-indicator",
+                                    &[indicator(&self.prompt)],
+                                    &look,
+                                )),
+                        )
+                        .child(self.editor.clone()),
+                ),
+        )
+    }
+
+    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = cx.global::<Look>().clone();
+        let palette = &look.palette;
+        let (dot, state): (_, SharedString) = match (&self.phase, self.running()) {
+            (Phase::Failed(message), _) => (palette.danger, message.clone()),
+            (Phase::Booting, _) => (palette.accent, "Starting nushell".into()),
+            (Phase::Idle, true) => {
+                let elapsed = self
+                    .entries
+                    .iter()
+                    .rev()
+                    .find_map(|entry| match entry.state {
+                        EntryState::Running(started) => Some(started.elapsed()),
+                        EntryState::Done { .. } => None,
+                    })
+                    .unwrap_or_default();
+                (
+                    palette.accent,
+                    format!("Running {}", format_duration(elapsed)).into(),
+                )
+            }
+            (Phase::Idle, false) => (palette.success, "Ready".into()),
+        };
+        let selection = self.selected_table.as_ref().and_then(|table| {
+            let range = table.read(cx).selection()?;
+            let rows = range.bottom - range.top + 1;
+            let cols = range.right - range.left + 1;
+            Some(format!("{rows} x {cols} selected"))
+        });
+        let last = self
+            .entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry.state {
+                EntryState::Done {
+                    exit_code,
+                    duration,
+                    ..
+                } if !entry.source_text.is_empty() => Some(format!(
+                    "exit {exit_code} \u{00b7} {}",
+                    format_duration(duration)
+                )),
+                EntryState::Done { .. } | EntryState::Running(_) => None,
+            });
+        div()
+            .h(px(STATUS_BAR_HEIGHT))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_4()
+            .border_t_1()
+            .border_color(palette.border)
+            .bg(palette.canvas)
+            .text_size(look.font_size * 0.78)
+            .text_color(palette.muted)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().size(px(7.)).rounded_full().bg(dot))
+                    .child(state),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(look.mono_font.clone())
+                    .child(self.cwd.clone()),
+            )
+            .when_some(selection, |this, selection| this.child(selection))
+            .when_some(last, |this, last| this.child(last))
+            .child(format!(
+                "{} \u{00b7} {}",
+                self.settings.table_style.label(),
+                self.settings.copy_format.label()
+            ))
+            .child(format!("nu {}", self.nu_version))
+    }
+}
+
+/// The prompt indicator, or `> ` before the session has drawn one.
+fn indicator(prompt: &Prompt) -> Line {
+    if prompt.indicator.iter().all(|span| span.text.is_empty()) {
+        vec![Span {
+            text: "> ".into(),
+            style: TextStyle::default(),
+        }]
+    } else {
+        prompt.indicator.clone()
+    }
+}
+
+/// A duration as `nu` reports `$env.CMD_DURATION_MS`, rounded for reading.
+fn format_duration(duration: Duration) -> String {
+    let millis = duration.as_millis();
+    match millis {
+        0..1_000 => format!("{millis}ms"),
+        1_000..60_000 => format!("{:.1}s", duration.as_secs_f64()),
+        _ => format!("{}m {}s", millis / 60_000, millis % 60_000 / 1_000),
+    }
+}
+
+/// A path as a nushell raw string literal, safe whatever it contains.
+fn nu_quote(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    let mut hashes = String::from("#");
+    while text.contains(&format!("'{hashes}")) {
+        hashes.push('#');
+    }
+    format!("r{hashes}'{text}'{hashes}")
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.track_viewport(window, cx);
+        let look = cx.global::<Look>().clone();
+        let palette = &look.palette;
+        div()
+            .id("workspace")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(palette.canvas)
+            .text_color(palette.ink)
+            .text_size(look.font_size)
+            .font_family(look.ui_font.clone())
+            .capture_action(cx.listener(Self::copy))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if let Some(table) = this.selected_table.take() {
+                    table.update(cx, |table, cx| table.clear_selection(cx));
+                }
+            }))
+            .on_action(|_: &actions::CloseWindow, window, _| window.remove_window())
+            .on_action(|_: &actions::Minimize, window, _| window.minimize_window())
+            .on_action(|_: &actions::Zoom, window, _| window.zoom_window())
+            .on_action(cx.listener(|this, _: &actions::About, window, cx| {
+                let about = format!(
+                    "jake {}: a graphical Nushell REPL, with nushell {}",
+                    env!("CARGO_PKG_VERSION"),
+                    this.nu_version
+                );
+                window.push_notification(Notification::info(about), cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::OpenDataFile, window, cx| {
+                this.open_data_file(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::ExportResult, window, cx| {
+                this.export_result(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::SaveTranscript, window, cx| {
+                    this.save_transcript(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::CopyAsText, window, cx| {
+                this.copy_as(Conversion::Table, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::CopyAsJson, window, cx| {
+                this.copy_as(Conversion::Json, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::CopyAsNuon, window, cx| {
+                this.copy_as(Conversion::Nuon, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::CopyAsCsv, window, cx| {
+                this.copy_as(Conversion::Csv, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::CopyAsTsv, window, cx| {
+                this.copy_as(Conversion::Tsv, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::CopyAsMarkdown, window, cx| {
+                    this.copy_as(Conversion::Markdown, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::Interrupt, _, cx| this.interrupt(cx)))
+            .on_action(
+                cx.listener(|this, _: &actions::CopyOrInterrupt, window, cx| {
+                    if this.has_selection(window, cx) {
+                        // From the focused element, so the prompt editor
+                        // copies its own selection and the transcript its.
+                        window.dispatch_action(Box::new(Copy), cx);
+                    } else {
+                        this.interrupt(cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::RestartSession, window, cx| {
+                    this.restart(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::ClearTranscript, _, cx| {
+                this.entries.clear();
+                this.selected_table = None;
+                this.list.reset(0);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &actions::ToggleTheme, window, cx| {
+                this.toggle_theme(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::ThemeSystem, window, cx| {
+                this.change_settings(window, cx, |s| s.theme = ThemeChoice::System)
+            }))
+            .on_action(cx.listener(|this, _: &actions::ThemeLight, window, cx| {
+                this.change_settings(window, cx, |s| s.theme = ThemeChoice::Light)
+            }))
+            .on_action(cx.listener(|this, _: &actions::ThemeDark, window, cx| {
+                this.change_settings(window, cx, |s| s.theme = ThemeChoice::Dark)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::TableStyleCard, window, cx| {
+                    this.change_settings(window, cx, |s| s.table_style = TableStyle::Card)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::TableStyleLines, window, cx| {
+                    this.change_settings(window, cx, |s| s.table_style = TableStyle::Lines)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::TableStyleCardMono, window, cx| {
+                    this.change_settings(window, cx, |s| s.table_style = TableStyle::CardMono)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::CopyFormatTable, window, cx| {
+                    this.change_settings(window, cx, |s| s.copy_format = CopyFormat::Table)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::CopyFormatAligned, window, cx| {
+                    this.change_settings(window, cx, |s| s.copy_format = CopyFormat::Aligned)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::CopyFormatTsv, window, cx| {
+                this.change_settings(window, cx, |s| s.copy_format = CopyFormat::Tsv)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::IncreaseFontSize, window, cx| {
+                    this.change_settings(window, cx, |s| {
+                        s.font_size = (s.font_size + 1.).min(FONT_SIZE_RANGE.1)
+                    })
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::DecreaseFontSize, window, cx| {
+                    this.change_settings(window, cx, |s| {
+                        s.font_size = (s.font_size - 1.).max(FONT_SIZE_RANGE.0)
+                    })
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::ResetFontSize, window, cx| {
+                this.change_settings(window, cx, |s| s.font_size = Settings::default().font_size)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::ToggleExpand, _, cx| this.toggle_last_block(cx)),
+            )
+            .on_action(cx.listener(|this, _: &actions::ToggleTableView, _, cx| {
+                this.toggle_last_table_view(cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::TableViewDrawn, window, cx| {
+                    this.change_settings(window, cx, |s| s.table_view = TableViewChoice::Drawn)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::TableViewText, window, cx| {
+                this.change_settings(window, cx, |s| s.table_view = TableViewChoice::Text)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::TableWidthNone, window, cx| {
+                    this.change_settings(window, cx, |s| s.table_width = 0)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::TableWidth80, window, cx| {
+                this.change_settings(window, cx, |s| s.table_width = 80)
+            }))
+            .on_action(cx.listener(|this, _: &actions::TableWidth120, window, cx| {
+                this.change_settings(window, cx, |s| s.table_width = 120)
+            }))
+            .on_action(cx.listener(|this, _: &actions::TableWidth200, window, cx| {
+                this.change_settings(window, cx, |s| s.table_width = 200)
+            }))
+            .on_action(cx.listener(|this, _: &actions::FocusEditor, window, cx| {
+                this.editor
+                    .update(cx, |editor, cx| editor.focus(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &actions::OpenConfig, _, cx| {
+                let path = this.config_path(false);
+                this.open_in_system(path, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::OpenEnvConfig, _, cx| {
+                let path = this.config_path(true);
+                this.open_in_system(path, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::OpenSettingsFile, window, cx| {
+                    if let Err(err) = this.settings.save() {
+                        window.push_notification(Notification::error(err.to_string()), cx);
+                    }
+                    this.open_in_system(Settings::path().ok(), cx)
+                }),
+            )
+            .child(self.render_toolbar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                list(
+                                    self.list.clone(),
+                                    cx.processor(|this: &mut Self, index: usize, window, cx| {
+                                        this.render_entry(index, window, cx)
+                                    }),
+                                )
+                                .size_full(),
+                            )
+                            .child(Scrollbar::vertical(&self.list)),
+                    )
+                    .child(self.render_prompt(cx)),
+            )
+            .child(self.render_status(cx))
+    }
+}
+
+/// The Block a view shows, or `None` for a note.
+fn view_id(view: &BlockView, cx: &App) -> Option<BlockId> {
+    match view {
+        BlockView::Table(table) => Some(table.read(cx).id()),
+        BlockView::Text(text) => Some(text.read(cx).id()),
+        BlockView::Terminal(terminal) => Some(terminal.read(cx).id()),
+        BlockView::Note(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_read_like_a_person_would_say_them() {
+        assert_eq!(format_duration(Duration::from_millis(42)), "42ms");
+        assert_eq!(format_duration(Duration::from_millis(1_520)), "1.5s");
+        assert_eq!(format_duration(Duration::from_secs(125)), "2m 5s");
+    }
+
+    #[test]
+    fn paths_quote_as_raw_strings() {
+        assert_eq!(
+            nu_quote(std::path::Path::new("/tmp/a b.csv")),
+            "r#'/tmp/a b.csv'#"
+        );
+        assert_eq!(
+            nu_quote(std::path::Path::new("/tmp/x'#y")),
+            "r##'/tmp/x'#y'##"
+        );
+    }
+
+    #[test]
+    fn indicator_falls_back_to_an_angle() {
+        assert_eq!(plain_text(&[indicator(&Prompt::default())]), "> ");
+    }
+}

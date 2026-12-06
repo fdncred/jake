@@ -1,0 +1,1220 @@
+//! Running Entries: parse, hooks, evaluation, `$ans`, and streaming the
+//! output to the UI as blocks.
+
+use std::io::BufRead;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use nu_cmd_base::hook;
+use nu_engine::command_prelude::*;
+use nu_engine::eval_block_with_early_return;
+use nu_parser::parse;
+use nu_protocol::debugger::WithoutDebug;
+use nu_protocol::engine::StateWorkingSet;
+use nu_protocol::{
+    ByteStream, ByteStreamType, HistoryFileFormat, ListStream, OutDest, PipelineMetadata,
+    format_cli_error,
+};
+use reedline::{
+    FileBackedHistory, History, HistoryItem, HistoryItemId, HistoryTimestamp, SearchDirection,
+    SearchQuery, SqliteBackedHistory,
+};
+
+use super::boot::{self, BootOptions};
+use super::commands::{add_table_text, opens_as_text, table_lines};
+use super::{Bridge, EngineEvent, Finished, Prompt, Ready, Snapshot, Status, prompt, terminal};
+use crate::ansi;
+use crate::format::{ColumnSet, Formatter};
+use crate::model::{Block, Body, EntryId, TableRequest};
+
+/// History entries the UI keeps for Up and Down.
+const HISTORY_FOR_UI: i64 = 2000;
+/// Items a streaming table collects before it shows them.
+const BATCH_ITEMS: usize = 1000;
+/// The longest a streaming block waits before it shows what it has.
+const BATCH_INTERVAL: Duration = Duration::from_millis(50);
+
+/// One window's nushell session, owned by the engine thread.
+pub(crate) struct Session {
+    engine_state: EngineState,
+    stack: Stack,
+    bridge: Arc<Bridge>,
+    history: Option<Box<dyn History>>,
+    /// The machine's name, which history entries record.
+    hostname: Option<String>,
+}
+
+impl Session {
+    /// Starts the session and tells the UI it is ready.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the engine cannot be built; see [`boot::boot`].
+    pub(crate) fn boot(
+        options: BootOptions,
+        interrupt: Arc<AtomicBool>,
+        bridge: Arc<Bridge>,
+    ) -> Result<Self> {
+        let mut stack = Stack::new();
+        let engine_state = boot::boot(&options, interrupt, bridge.clone(), &mut stack)?;
+        let mut session = Self {
+            engine_state,
+            stack,
+            bridge,
+            history: None,
+            hostname: None,
+        };
+        let history = if options.use_history {
+            session.hostname = sysinfo::System::host_name();
+            session.open_history()
+        } else {
+            Vec::new()
+        };
+        let prompt = session.prepare_prompt();
+        let ready = Ready {
+            prompt: prompt.clone(),
+            snapshot: session.snapshot(),
+            cwd: session.cwd(),
+            history,
+            nu_version: boot::nu_version(),
+        };
+        session.bridge.send(EngineEvent::Ready(Box::new(ready)));
+        session.send_newer_prompt(&prompt);
+        Ok(session)
+    }
+
+    /// Runs one Entry from start to finish, as one turn of `nu`'s REPL loop.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - The id the UI gave it.
+    /// * `source` - The pipeline text.
+    pub(crate) fn run_entry(&mut self, entry: EntryId, source: &str) {
+        self.bridge.set_entry(entry);
+        self.engine_state.reset_signals();
+        let saved = self.save_history(source);
+        if let Err(err) =
+            hook::eval_pre_execution_hooks(&mut self.engine_state, &mut self.stack, source)
+        {
+            self.report(&err);
+        }
+
+        let started = Instant::now();
+        self.engine_state.capture_repl_last_result = true;
+        let outcome = self.eval(source);
+        self.engine_state.capture_repl_last_result = false;
+        let status = match outcome {
+            Ok(Parsed::Ran) => {
+                self.stack.set_last_exit_code(0, Span::unknown());
+                Status::Done
+            }
+            Ok(Parsed::Invalid) => {
+                self.stack.set_last_exit_code(1, Span::unknown());
+                Status::Failed
+            }
+            Err(ShellError::Exit { code, .. }) => {
+                self.bridge.send(EngineEvent::Quit(code));
+                Status::Done
+            }
+            Err(err) => {
+                let interrupted = matches!(err, ShellError::Interrupted { .. });
+                self.report(&err);
+                self.stack.set_last_error(&err);
+                if interrupted {
+                    Status::Interrupted
+                } else if matches!(err, ShellError::NonZeroExitCode { .. }) {
+                    Status::Done
+                } else {
+                    Status::Failed
+                }
+            }
+        };
+        let duration = started.elapsed();
+        self.stack.add_env_var(
+            "CMD_DURATION_MS".into(),
+            Value::string(duration.as_millis().to_string(), Span::unknown()),
+        );
+        self.stack
+            .snapshot_ans_repl_metadata(&self.engine_state, duration, source);
+
+        // What the next turn of `nu`'s loop does first: keep `cd` and `$env`
+        // changes, then run the hooks that draw the next prompt.
+        if let Err(err) = self.engine_state.merge_env(&mut self.stack) {
+            self.report(&err);
+        }
+        self.engine_state.reset_signals();
+        let prompt = self.prepare_prompt();
+
+        let exit_code = self
+            .stack
+            .get_env_var(&self.engine_state, "LAST_EXIT_CODE")
+            .and_then(|value| value.as_int().ok())
+            .unwrap_or(0);
+        if let Some(id) = saved {
+            self.finish_history(id, duration, exit_code);
+        }
+        let finished = Finished {
+            entry,
+            status,
+            exit_code,
+            duration,
+            cwd: self.cwd(),
+            prompt: prompt.clone(),
+            snapshot: self.snapshot(),
+        };
+        self.bridge.send(EngineEvent::Finished(Box::new(finished)));
+        self.send_newer_prompt(&prompt);
+    }
+
+    /// Sends the prompt again if a background job changed it since `sent`
+    /// was drawn. Its own repaint may have reached the UI before `sent`
+    /// did, and been replaced by it.
+    fn send_newer_prompt(&self, sent: &Prompt) {
+        let latest = prompt::latest(&self.engine_state, &self.stack);
+        if latest != *sent {
+            self.bridge.send(EngineEvent::Prompt(Box::new(latest)));
+        }
+    }
+
+    /// Parses and evaluates `source`, sending its output as it comes.
+    fn eval(&mut self, source: &str) -> Result<Parsed, ShellError> {
+        let (block, delta) = {
+            let mut working_set = StateWorkingSet::new(&self.engine_state);
+            let block = parse(&mut working_set, Some("entry"), source.as_bytes(), false);
+            let error: Option<&dyn miette::Diagnostic> = working_set
+                .parse_errors
+                .first()
+                .map(|err| err as &dyn miette::Diagnostic)
+                .or_else(|| {
+                    working_set
+                        .compile_errors
+                        .first()
+                        .map(|err| err as &dyn miette::Diagnostic)
+                });
+            if let Some(error) = error {
+                let report = format_cli_error(Some(&self.stack), &working_set, error, None);
+                self.emit_error(&report);
+                return Ok(Parsed::Invalid);
+            }
+            (block, working_set.render())
+        };
+        self.engine_state.merge_delta(delta)?;
+
+        let data = eval_block_with_early_return::<WithoutDebug>(
+            &self.engine_state,
+            &mut self.stack,
+            &block,
+            PipelineData::empty(),
+        )?;
+        self.engine_state.merge_deletions(&mut self.stack);
+
+        // `$ans` itself must not overwrite `$ans.last`.
+        let engine_state = &self.engine_state;
+        let bare_ans = nu_protocol::block_is_bare_last_result_with(&block, &mut |id| {
+            engine_state.get_block(id).as_ref()
+        });
+        self.display(data.body, !bare_ans)?;
+        Ok(Parsed::Ran)
+    }
+
+    /// Sends a pipeline's result to the UI, as `nu` prints it.
+    fn display(&mut self, data: PipelineData, store_ans: bool) -> Result<(), ShellError> {
+        match data {
+            PipelineData::Empty => Ok(()),
+            PipelineData::Value(value, metadata) => {
+                if let Value::Error { error, .. } = value {
+                    return Err(*error);
+                }
+                let body =
+                    Formatter::new(&self.engine_state, &self.stack, metadata.as_ref()).body(&value);
+                let value = Arc::new(value);
+                if let Some(mut body) = body {
+                    add_table_text(
+                        &self.bridge,
+                        &self.engine_state,
+                        &mut self.stack,
+                        &mut body,
+                        &value,
+                    )?;
+                    self.bridge.emit(
+                        Block {
+                            id: self.bridge.block_id(),
+                            body,
+                            value: Some(value.clone()),
+                        },
+                        false,
+                    );
+                }
+                if store_ans {
+                    self.store_ans(Value::clone(&value), metadata);
+                }
+                Ok(())
+            }
+            PipelineData::ListStream(stream, metadata) => {
+                let value = self.stream_list(stream, metadata.as_ref())?;
+                if store_ans {
+                    self.store_ans(value, metadata);
+                }
+                Ok(())
+            }
+            PipelineData::ByteStream(stream, metadata) => self.stream_bytes(stream, metadata),
+        }
+    }
+
+    /// Shows a list as it streams: the first rows right away, then more in
+    /// batches. A list that opens as Text shows once it is whole, unless it
+    /// takes long enough that its rows are worth seeing first. Returns the
+    /// whole list.
+    fn stream_list(
+        &mut self,
+        stream: ListStream,
+        metadata: Option<&PipelineMetadata>,
+    ) -> Result<Value, ShellError> {
+        let span = stream.span();
+        let request = TableRequest::from_metadata(metadata);
+        let text = opens_as_text(&self.bridge, &request);
+        let formatter = Formatter::new(&self.engine_state, &self.stack, metadata);
+        let block = self.bridge.block_id();
+        let mut columns = ColumnSet::default();
+        let mut shown_columns = 0;
+        let mut all = Vec::new();
+        let mut batch = Vec::new();
+        // A `Cell` so the loop can read it while `flush` holds it to set.
+        let started = std::cell::Cell::new(false);
+        let mut last_flush = Instant::now();
+
+        let mut flush = |batch: &mut Vec<Value>, all: &mut Vec<Value>, columns: &mut ColumnSet| {
+            if batch.is_empty() {
+                return;
+            }
+            let rows = formatter.rows(batch, columns, all.len());
+            if started.get() {
+                let new_columns = (columns.len() != shown_columns).then(|| columns.columns());
+                self.bridge.send(EngineEvent::AppendRows {
+                    entry: self.bridge.entry(),
+                    block,
+                    columns: new_columns,
+                    rows,
+                });
+            } else {
+                let table = formatter.list_table(columns.clone(), rows);
+                self.bridge.emit(
+                    Block {
+                        id: block,
+                        body: Body::Table(table),
+                        value: None,
+                    },
+                    false,
+                );
+                started.set(true);
+            }
+            shown_columns = columns.len();
+            all.append(batch);
+        };
+
+        for value in stream {
+            if let Value::Error { error, .. } = value {
+                flush(&mut batch, &mut all, &mut columns);
+                return Err(*error);
+            }
+            batch.push(value);
+            // Text needs the whole list, so a list that opens as Text only
+            // streams its rows when it is slow.
+            if last_flush.elapsed() >= BATCH_INTERVAL || !text && batch.len() >= BATCH_ITEMS {
+                flush(&mut batch, &mut all, &mut columns);
+                last_flush = Instant::now();
+            }
+        }
+        if started.get() {
+            flush(&mut batch, &mut all, &mut columns);
+        } else {
+            all.append(&mut batch);
+        }
+        drop(flush);
+        let started = started.get();
+
+        let table = (!started && !all.is_empty()).then(|| {
+            let rows = formatter.rows(&all, &mut columns, 0);
+            formatter.list_table(columns, rows)
+        });
+        drop(formatter);
+        let value = Value::list(all, span);
+        let lines = if text && !value.is_empty() {
+            let width = self.bridge.table_width();
+            Some(table_lines(
+                &self.engine_state,
+                &mut self.stack,
+                &request,
+                width,
+                PipelineData::value(value.clone(), metadata.cloned()),
+            )?)
+        } else {
+            None
+        };
+        match table {
+            Some(mut table) => {
+                table.text = lines;
+                self.bridge.emit(
+                    Block {
+                        id: block,
+                        body: Body::Table(table),
+                        value: Some(Arc::new(value.clone())),
+                    },
+                    false,
+                );
+            }
+            None if started => {
+                let entry = self.bridge.entry();
+                self.bridge.send(EngineEvent::BlockValue {
+                    entry,
+                    block,
+                    value: Arc::new(value.clone()),
+                });
+                if let Some(lines) = lines {
+                    self.bridge.send(EngineEvent::BlockText {
+                        entry,
+                        block,
+                        lines,
+                    });
+                }
+            }
+            None => {}
+        }
+        Ok(value)
+    }
+
+    /// Shows a byte stream: text line by line as it arrives, binary as a
+    /// hex dump.
+    fn stream_bytes(
+        &self,
+        stream: ByteStream,
+        metadata: Option<PipelineMetadata>,
+    ) -> Result<(), ShellError> {
+        let span = stream.span();
+        if stream.type_() == ByteStreamType::Binary {
+            let value = Value::binary(stream.into_bytes()?, span);
+            let body =
+                Formatter::new(&self.engine_state, &self.stack, metadata.as_ref()).body(&value);
+            if let Some(body) = body {
+                self.bridge.emit(
+                    Block {
+                        id: self.bridge.block_id(),
+                        body,
+                        value: Some(Arc::new(value)),
+                    },
+                    false,
+                );
+            }
+            return Ok(());
+        }
+        let Some(reader) = stream.reader() else {
+            return Ok(());
+        };
+        let mut reader = std::io::BufReader::new(reader);
+        let block = self.bridge.block_id();
+        let mut started = false;
+        let mut pending = String::new();
+        let mut last_flush = Instant::now();
+        let mut line = Vec::new();
+        let mut send = |pending: &mut String| {
+            if pending.is_empty() {
+                return;
+            }
+            let lines = ansi::parse(pending);
+            pending.clear();
+            if started {
+                self.bridge.send(EngineEvent::AppendLines {
+                    entry: self.bridge.entry(),
+                    block,
+                    lines,
+                });
+            } else {
+                self.bridge.emit(
+                    Block {
+                        id: block,
+                        body: Body::Text(lines),
+                        value: None,
+                    },
+                    false,
+                );
+                started = true;
+            }
+        };
+        loop {
+            line.clear();
+            let read = reader.read_until(b'\n', &mut line).map_err(|err| {
+                ShellError::Io(nu_protocol::shell_error::io::IoError::new(err, span, None))
+            })?;
+            if read == 0 {
+                break;
+            }
+            pending.push_str(&String::from_utf8_lossy(&line));
+            if last_flush.elapsed() >= BATCH_INTERVAL {
+                send(&mut pending);
+                last_flush = Instant::now();
+            }
+        }
+        send(&mut pending);
+        Ok(())
+    }
+
+    /// Keeps the result as `$ans`, without the `table` flags it was drawn
+    /// with: `$ans` shows as a plain value.
+    fn store_ans(&mut self, value: Value, mut metadata: Option<PipelineMetadata>) {
+        if let Some(metadata) = metadata.as_mut() {
+            metadata.custom.remove(TableRequest::METADATA_KEY);
+        }
+        let budget = self
+            .stack
+            .get_config(&self.engine_state)
+            .max_last_result_size_bytes();
+        self.stack.set_last_result(value, metadata, budget);
+    }
+
+    /// Shows an error as `nu` reports it, unless `display_errors` hides it.
+    fn report(&self, error: &ShellError) {
+        let config = self.stack.get_config(&self.engine_state);
+        if !config.display_errors.should_show(error) {
+            return;
+        }
+        let working_set = StateWorkingSet::new(&self.engine_state);
+        let report = format_cli_error(
+            Some(&self.stack),
+            &working_set,
+            error,
+            Some("nu::shell::error"),
+        );
+        self.emit_error(&report);
+    }
+
+    fn emit_error(&self, report: &str) {
+        self.bridge.emit(
+            Block {
+                id: self.bridge.block_id(),
+                body: Body::Error(ansi::parse(report.trim_end())),
+                value: None,
+            },
+            false,
+        );
+    }
+
+    /// `env_change` and `pre_prompt` hooks, which run before each prompt.
+    fn prepare_prompt(&mut self) -> Prompt {
+        prompt::begin(&self.engine_state);
+        let env_change = self.engine_state.get_config().hooks.env_change.clone();
+        if let Err(err) =
+            hook::eval_env_change_hook(&env_change, &mut self.engine_state, &mut self.stack)
+        {
+            self.report(&err);
+        }
+        if let Err(err) = hook::eval_pre_prompt_hooks(&mut self.engine_state, &mut self.stack) {
+            self.report(&err);
+        }
+        if let Err(err) = self.engine_state.merge_env(&mut self.stack) {
+            self.report(&err);
+        }
+        prompt::update(&self.engine_state, &self.stack, &self.bridge)
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            engine_state: Arc::new(self.engine_state.clone()),
+            stack: Arc::new(self.stack.clone()),
+        }
+    }
+
+    fn cwd(&self) -> String {
+        self.engine_state
+            .cwd(Some(&self.stack))
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Opens the history file `nu` uses, so both share one history. Returns
+    /// its latest commands, oldest first.
+    fn open_history(&mut self) -> Vec<String> {
+        let (Some(config), Some(path)) = (
+            self.engine_state.history_config(),
+            self.engine_state.history_path(),
+        ) else {
+            return Vec::new();
+        };
+        let history: Result<Box<dyn History>, _> = match config.file_format {
+            HistoryFileFormat::Sqlite => SqliteBackedHistory::with_file(path, None, None)
+                .map(|history| Box::new(history) as Box<dyn History>),
+            HistoryFileFormat::Plaintext => FileBackedHistory::with_file(
+                usize::try_from(config.max_size).unwrap_or(10_000),
+                path,
+            )
+            .map(|history| Box::new(history) as Box<dyn History>),
+        };
+        let history = match history {
+            Ok(history) => history,
+            Err(err) => {
+                log::error!("could not open the history file: {err}");
+                return Vec::new();
+            }
+        };
+        let mut query = SearchQuery::everything(SearchDirection::Backward, None);
+        query.limit = Some(HISTORY_FOR_UI);
+        let mut commands: Vec<String> = history
+            .search(query)
+            .map(|items| items.into_iter().map(|item| item.command_line).collect())
+            .unwrap_or_default();
+        commands.reverse();
+        self.history = Some(history);
+        commands
+    }
+
+    /// Records `source` in history with when, where and on which machine it
+    /// ran, as `nu` does. Returns the entry's id when the history file can
+    /// take the rest later (SQLite can; plain text cannot).
+    fn save_history(&mut self, source: &str) -> Option<HistoryItemId> {
+        let config = self.engine_state.history_config()?;
+        let history = self.history.as_mut()?;
+        if source.trim().is_empty() || (config.ignore_space_prefixed && source.starts_with(' ')) {
+            return None;
+        }
+        let item = HistoryItem {
+            start_timestamp: Some(HistoryTimestamp::now()),
+            hostname: self.hostname.clone(),
+            cwd: self
+                .engine_state
+                .cwd(Some(&self.stack))
+                .ok()
+                .map(|cwd| cwd.to_string_lossy().into_owned()),
+            ..HistoryItem::from_command_line(source)
+        };
+        let saved = match history.save(item) {
+            Ok(saved) => saved.id,
+            Err(err) => {
+                log::error!("could not save to the history file: {err}");
+                None
+            }
+        };
+        if let Err(err) = history.sync() {
+            log::error!("could not sync the history file: {err}");
+        }
+        saved.filter(|_| config.file_format == HistoryFileFormat::Sqlite)
+    }
+
+    /// Adds how long an Entry took and its exit code to its history entry.
+    fn finish_history(&mut self, id: HistoryItemId, duration: Duration, exit_code: i64) {
+        let Some(history) = self.history.as_mut() else {
+            return;
+        };
+        let finished = history.update(id, &|item| HistoryItem {
+            duration: Some(duration),
+            exit_status: Some(exit_code),
+            ..item
+        });
+        if let Err(err) = finished {
+            log::error!("could not finish the history entry: {err}");
+        }
+    }
+}
+
+/// Whether an Entry's source parsed and ran.
+enum Parsed {
+    /// It ran; errors while running come back as `Err` instead.
+    Ran,
+    /// A parse or compile error, already shown.
+    Invalid,
+}
+
+/// `run-external`, which jake runs in a pseudo-terminal when its output goes
+/// to the screen, so colors, progress bars and full-screen programs work.
+/// When its output goes anywhere else, nushell's own command runs it.
+#[derive(Clone)]
+pub(crate) struct External {
+    pub(crate) inner: Box<dyn Command>,
+    pub(crate) bridge: Arc<Bridge>,
+}
+
+impl Command for External {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn signature(&self) -> Signature {
+        self.inner.signature()
+    }
+
+    fn description(&self) -> &str {
+        self.inner.description()
+    }
+
+    fn extra_description(&self) -> &str {
+        self.inner.extra_description()
+    }
+
+    fn search_terms(&self) -> Vec<&str> {
+        self.inner.search_terms()
+    }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        self.inner.examples()
+    }
+
+    fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
+        self.inner.pipe_redirection()
+    }
+
+    fn run(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        if terminal::to_screen(engine_state, stack) {
+            terminal::run(&self.bridge, engine_state, stack, call, input)
+        } else {
+            self.inner.run(engine_state, stack, call, input)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    /// A session without the user's config, and the events it sent.
+    fn session() -> (Session, async_channel::Receiver<EngineEvent>) {
+        let (sender, receiver) = async_channel::unbounded();
+        let bridge = Arc::new(Bridge::new(sender));
+        let session = Session::boot(
+            BootOptions {
+                load_user_config: false,
+                use_history: false,
+            },
+            Arc::new(AtomicBool::new(false)),
+            bridge,
+        )
+        .expect("boot without user config");
+        assert!(matches!(receiver.try_recv(), Ok(EngineEvent::Ready(_))));
+        (session, receiver)
+    }
+
+    fn events(receiver: &async_channel::Receiver<EngineEvent>) -> Vec<EngineEvent> {
+        std::iter::from_fn(|| receiver.try_recv().ok()).collect()
+    }
+
+    fn finished(events: &[EngineEvent]) -> &Finished {
+        events
+            .iter()
+            .find_map(|event| match event {
+                EngineEvent::Finished(finished) => Some(finished.as_ref()),
+                _ => None,
+            })
+            .expect("a Finished event")
+    }
+
+    #[test]
+    fn the_prompt_comes_from_config_and_a_legacy_variable_still_wins() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(
+            EntryId(1),
+            r#"$env.config.prompt.left = "configured"; $env.config.prompt.indicator = {|| "I> " }"#,
+        );
+        let configured = session.prepare_prompt();
+        session.run_entry(EntryId(2), r#"$env.PROMPT_COMMAND = "legacy""#);
+        let legacy = session.prepare_prompt();
+
+        let _ = events(&receiver);
+        assert_eq!(crate::model::plain_text(&configured.left), "configured");
+        assert_eq!(crate::model::plain_text(&[configured.indicator]), "I> ");
+        assert_eq!(crate::model::plain_text(&legacy.left), "legacy");
+    }
+
+    #[test]
+    fn a_background_job_can_repaint_the_prompt() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(
+            EntryId(1),
+            r#"job spawn { sleep 100ms; commandline set-prompt "pushed" --right "late" } | ignore"#,
+        );
+
+        let pushed = (0..100)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                events(&receiver).into_iter().find_map(|event| match event {
+                    EngineEvent::Prompt(prompt) => Some(prompt),
+                    _ => None,
+                })
+            })
+            .expect("the job's prompt within two seconds");
+        assert_eq!(crate::model::plain_text(&pushed.left), "pushed");
+        assert_eq!(crate::model::plain_text(&pushed.right), "late");
+    }
+
+    #[test]
+    fn a_table_value_becomes_a_table_block() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "[[a b]; [1 2] [3 4]]");
+
+        let events = events(&receiver);
+        let table = events.iter().find_map(|event| match event {
+            EngineEvent::Block {
+                block:
+                    Block {
+                        body: Body::Table(table),
+                        ..
+                    },
+                ..
+            } => Some(table),
+            _ => None,
+        });
+        let table = table.expect("a table block");
+        assert_eq!(table.rows.len(), 2);
+        assert_eq!(finished(&events).status, Status::Done);
+    }
+
+    #[test]
+    fn print_output_and_value_arrive_in_order() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "print hi; print there; 42");
+
+        let texts: Vec<String> = events(&receiver)
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::Block {
+                    block:
+                        Block {
+                            body: Body::Text(lines),
+                            ..
+                        },
+                    ..
+                } => Some(crate::model::plain_text(lines)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["hi", "there", "42"]);
+    }
+
+    #[test]
+    fn parse_errors_are_reported_as_error_blocks() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "let x = ");
+
+        let events = events(&receiver);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            EngineEvent::Block {
+                block: Block {
+                    body: Body::Error(_),
+                    ..
+                },
+                ..
+            }
+        )));
+        assert_eq!(finished(&events).exit_code, 1);
+    }
+
+    #[test]
+    fn env_and_cd_persist_between_entries() {
+        let (mut session, receiver) = session();
+        let dir = std::env::temp_dir();
+
+        session.run_entry(
+            EntryId(1),
+            &format!("cd '{}'; $env.JAKE_T = 5", dir.display()),
+        );
+        session.run_entry(EntryId(2), "$env.JAKE_T + 1");
+
+        let events = events(&receiver);
+        let last = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                EngineEvent::Finished(finished) => Some(finished),
+                _ => None,
+            })
+            .expect("finished");
+        let canonical = dir.canonicalize().expect("temp dir exists");
+        assert_eq!(
+            std::path::Path::new(&last.cwd).canonicalize().ok(),
+            Some(canonical)
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            EngineEvent::Block { block: Block { body: Body::Text(lines), .. }, .. }
+                if crate::model::plain_text(lines) == "6"
+        )));
+    }
+
+    #[test]
+    fn ans_holds_the_last_value() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "$env.config.max_last_result_size = 1mb");
+        session.run_entry(EntryId(1), "[1 2 3]");
+        session.run_entry(EntryId(2), "$ans.last | math sum");
+
+        assert!(events(&receiver).iter().any(|event| matches!(
+            event,
+            EngineEvent::Block { block: Block { body: Body::Text(lines), .. }, .. }
+                if crate::model::plain_text(lines) == "6"
+        )));
+    }
+
+    #[test]
+    fn streams_send_rows_before_they_end() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "1..3 | each {|i| sleep 60ms; {i: $i} }");
+
+        let events = events(&receiver);
+        let appended = events
+            .iter()
+            .filter(|event| matches!(event, EngineEvent::AppendRows { .. }))
+            .count();
+        assert!(appended >= 1, "expected streamed batches");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::BlockValue { .. }))
+        );
+    }
+
+    #[test]
+    fn term_size_reports_the_grid() {
+        let (mut session, receiver) = session();
+        session.bridge.grid.store(
+            super::super::pack_grid(132, 43),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+
+        session.run_entry(EntryId(1), "term size | $'($in.columns)x($in.rows)'");
+
+        assert!(events(&receiver).iter().any(|event| matches!(
+            event,
+            EngineEvent::Block { block: Block { body: Body::Text(lines), .. }, .. }
+                if crate::model::plain_text(lines) == "132x43"
+        )));
+    }
+
+    #[test]
+    fn exit_asks_the_ui_to_quit() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "exit 3");
+
+        assert!(
+            events(&receiver)
+                .iter()
+                .any(|event| matches!(event, EngineEvent::Quit(3)))
+        );
+    }
+
+    /// The final text of every program that ran in a terminal.
+    fn terminal_output(events: &[EngineEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::TerminalExited { lines, .. } => Some(crate::model::plain_text(lines)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The table bodies the events carried.
+    fn tables(events: &[EngineEvent]) -> Vec<&crate::model::Table> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::Block {
+                    block:
+                        Block {
+                            body: Body::Table(table),
+                            ..
+                        },
+                    ..
+                } => Some(table),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn table_at_the_end_keeps_its_flags_for_the_drawn_table() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "[[a b]; [1 {x: 1}]] | table -e -i 3");
+
+        let events = events(&receiver);
+        let tables = tables(&events);
+        assert_eq!(tables.len(), 1);
+        let table = tables[0];
+        assert!(table.request.expand);
+        assert!(table.text.is_none(), "drawn by default");
+        assert_eq!(table.display_text(0, 0), "3");
+        let inner = table.expanded(0, 2).expect("`b` drawn inside its cell");
+        assert_eq!(inner.display_text(0, 0), "x");
+    }
+
+    #[test]
+    fn flags_only_text_can_show_open_the_table_as_text() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "[[a]; [1]] | table -t basic");
+
+        let events = events(&receiver);
+        let text = tables(&events)[0]
+            .text
+            .as_deref()
+            .map(crate::model::plain_text)
+            .expect("text from the start");
+        assert!(text.contains("| a |"), "{text}");
+    }
+
+    #[test]
+    fn a_streamed_list_opens_as_text_in_one_block() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(
+            EntryId(1),
+            "[[a]; [1] [2]] | each {|row| $row } | table -t basic",
+        );
+
+        let events = events(&receiver);
+        let tables = tables(&events);
+        assert_eq!(tables.len(), 1);
+        assert!(tables[0].text.is_some());
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::BlockText { .. }))
+        );
+    }
+
+    #[test]
+    fn a_slow_stream_is_drawn_first_and_gets_its_text_at_the_end() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(
+            EntryId(1),
+            "1..2 | each {|i| sleep 300ms; {a: $i} } | table -t basic",
+        );
+
+        let events = events(&receiver);
+        let text = events
+            .iter()
+            .find_map(|event| match event {
+                EngineEvent::BlockText { lines, .. } => Some(crate::model::plain_text(lines)),
+                _ => None,
+            })
+            .expect("the text once the stream ends");
+        assert!(text.contains("| a |"), "{text}");
+        assert!(
+            tables(&events)[0].text.is_none(),
+            "rows drawn while streaming"
+        );
+    }
+
+    #[test]
+    fn table_list_still_lists_themes() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "[[a]; [1]] | table --list");
+
+        let events = events(&receiver);
+        let themes = tables(&events)[0];
+        assert!(
+            (0..themes.rows.len()).any(|row| themes.display_text(row, 1) == "rounded"),
+            "{:?}",
+            themes.header_texts()
+        );
+    }
+
+    #[test]
+    fn the_setting_opens_every_table_as_text() {
+        let (mut session, receiver) = session();
+        session.bridge.text_tables.store(true, Ordering::Relaxed);
+
+        session.run_entry(EntryId(1), "[[a]; [1]]");
+
+        let events = events(&receiver);
+        assert!(tables(&events)[0].text.is_some());
+    }
+
+    #[test]
+    fn table_text_is_as_wide_as_its_content() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(
+            EntryId(1),
+            "[{a: ('' | fill -c x -w 400)}] | table | ansi strip | lines | get 1 | str length -g",
+        );
+
+        let width: usize = texts(&events(&receiver))[0].parse().expect("a number");
+        assert!(width > 400, "{width}");
+    }
+
+    #[test]
+    fn the_table_width_setting_limits_table_text() {
+        let (mut session, receiver) = session();
+        session.bridge.table_width.store(40, Ordering::Relaxed);
+
+        session.run_entry(
+            EntryId(1),
+            "[{a: ('' | fill -c x -w 400)}] | table | ansi strip | lines | get 1 | str length -g",
+        );
+
+        let width: usize = texts(&events(&receiver))[0].parse().expect("a number");
+        assert!(width <= 40, "{width}");
+    }
+
+    #[test]
+    fn table_in_a_pipeline_still_returns_text() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "[[a]; [1]] | table -e | describe");
+        session.run_entry(EntryId(2), "[[a]; [1]] | each { table } | describe");
+        session.run_entry(EntryId(3), "[[a]; [1]] | table -e | str length | describe");
+
+        let texts = texts(&events(&receiver));
+        assert!(texts[0].starts_with("string"), "{texts:?}");
+        assert!(texts[1].starts_with("list<string>"), "{texts:?}");
+        assert_eq!(texts[2], "int");
+    }
+
+    #[test]
+    fn ans_forgets_the_flags_a_table_was_drawn_with() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "[[a]; [1]] | table -t basic");
+        session.run_entry(EntryId(2), "$ans");
+
+        let events = events(&receiver);
+        let tables = tables(&events);
+        assert_eq!(tables.len(), 2);
+        assert_eq!(*tables[1].request, TableRequest::default());
+        assert!(tables[1].text.is_none());
+    }
+
+    fn texts(events: &[EngineEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::Block {
+                    block:
+                        Block {
+                            body: Body::Text(lines),
+                            ..
+                        },
+                    ..
+                } => Some(crate::model::plain_text(lines)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `script` run by the platform's shell, as a nushell external call.
+    fn shell(script: &str) -> String {
+        if cfg!(windows) {
+            format!("^cmd /d /c '{script}'")
+        } else {
+            format!("^sh -c '{script}'")
+        }
+    }
+
+    /// A program that copies its stdin to its stdout, line by line.
+    const CAT: &str = if cfg!(windows) { "^sort" } else { "^cat" };
+
+    #[test]
+    fn history_records_where_when_and_how_an_entry_ran() {
+        let (mut session, receiver) = session();
+        session.engine_state.history_enabled = true;
+        let mut config = session.engine_state.get_config().as_ref().clone();
+        config.history.file_format = HistoryFileFormat::Sqlite;
+        session.engine_state.set_config(config);
+        session.history = Some(Box::new(
+            SqliteBackedHistory::in_memory().expect("an in-memory history"),
+        ));
+
+        let failing = shell("exit 1");
+        session.run_entry(EntryId(1), &failing);
+
+        let _ = events(&receiver);
+        let history = session.history.as_ref().expect("history stays open");
+        let items = history
+            .search(SearchQuery::everything(SearchDirection::Backward, None))
+            .expect("search history");
+        let [item] = items.as_slice() else {
+            panic!("one history item, not {}", items.len());
+        };
+        assert_eq!(item.command_line, failing);
+        assert_eq!(item.exit_status, Some(1));
+        assert!(item.start_timestamp.is_some());
+        assert!(item.cwd.is_some());
+        assert!(item.duration.is_some());
+    }
+
+    #[test]
+    fn externals_shown_on_screen_run_in_a_terminal() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "^echo shown; do { ^echo nested }");
+
+        let events = events(&receiver);
+        assert_eq!(terminal_output(&events), ["shown", "nested"]);
+        assert_eq!(finished(&events).status, Status::Done);
+    }
+
+    #[test]
+    fn externals_feeding_a_pipeline_or_variable_do_not() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "let x = (^echo kept); $x");
+        session.run_entry(EntryId(2), "^echo piped | str upcase");
+
+        let events = events(&receiver);
+        assert!(terminal_output(&events).is_empty());
+        assert_eq!(texts(&events), ["kept", "PIPED"]);
+    }
+
+    #[test]
+    fn redirected_stderr_keeps_an_external_out_of_the_terminal() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(
+            EntryId(1),
+            &format!("{} e>| str upcase", shell("echo err>&2")),
+        );
+
+        let events = events(&receiver);
+        assert!(terminal_output(&events).is_empty());
+        assert_eq!(texts(&events), ["ERR"]);
+    }
+
+    #[test]
+    fn pipeline_input_reaches_a_terminal_program() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), &format!("'from nu' | {CAT}"));
+
+        assert_eq!(terminal_output(&events(&receiver)), ["from nu"]);
+    }
+
+    #[test]
+    fn a_failing_terminal_program_sets_the_exit_code() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), &shell("exit 4"));
+
+        let events = events(&receiver);
+        let finished = finished(&events);
+        assert_eq!(finished.exit_code, 4);
+        assert_eq!(finished.status, Status::Done);
+    }
+}

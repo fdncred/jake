@@ -1,0 +1,16 @@
+//! jake: a graphical Nushell REPL.
+//!
+//! A full Nushell session runs in process on its own thread ([`engine`]).
+//! Its output becomes typed blocks ([`model`]) that the UI ([`ui`]) draws
+//! graphically, with plain text under every block for copying.
+
+pub mod ansi;
+#[cfg(windows)]
+pub mod console;
+pub mod copy;
+pub mod engine;
+pub mod format;
+pub mod model;
+pub mod settings;
+pub mod stdio;
+pub mod ui;

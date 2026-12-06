@@ -1,0 +1,270 @@
+//! The window: menus, toolbar, transcript, prompt editor and status bar.
+
+pub mod actions;
+mod editor;
+pub mod palette;
+mod table;
+mod terminal;
+mod text;
+mod workspace;
+
+use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::{Icon, Sizable as _};
+use gpui::{App, Font, FontFeatures, FontStyle, FontWeight, Global, Pixels, SharedString, px};
+use nu_protocol::TableMode;
+
+pub use palette::Palette;
+pub use terminal::TERMINAL_CONTEXT;
+pub use workspace::Workspace;
+
+use crate::model::BlockId;
+use crate::settings::{Settings, TableStyle};
+
+/// The button under a capped block that grows it to the viewport, or
+/// shrinks it back.
+fn expand_button(block: BlockId, expanded: bool) -> Button {
+    let (icon, label) = if expanded {
+        (gpui::assets::IconName::Minimize2, "Collapse")
+    } else {
+        (gpui::assets::IconName::Maximize2, "Expand")
+    };
+    Button::new(("expand", block.0))
+        .ghost()
+        .xsmall()
+        .icon(Icon::new(icon))
+        .label(label)
+}
+
+/// The footer button that switches a table Block between Drawn and Text.
+///
+/// # Arguments
+///
+/// * `block` - The block, for the button's id.
+/// * `showing_text` - Whether the block shows Text now, so the button
+///   offers Drawn.
+fn view_button(block: BlockId, showing_text: bool) -> Button {
+    let (icon, label) = if showing_text {
+        (gpui::assets::IconName::LayoutDashboard, "Drawn")
+    } else {
+        (gpui::assets::IconName::SquareTerminal, "Text")
+    };
+    Button::new(("view", block.0))
+        .ghost()
+        .xsmall()
+        .icon(Icon::new(icon))
+        .label(label)
+}
+
+/// Monospace fonts to try, best first. Nerd Font variants come early since
+/// nushell prompts often draw their glyphs.
+const MONO_FONTS: [&str; 13] = [
+    "JetBrainsMono Nerd Font Mono",
+    "JetBrains Mono",
+    "FiraCode Nerd Font Mono",
+    "Fira Code",
+    "CaskaydiaMono Nerd Font Mono",
+    "Cascadia Mono NF",
+    "Cascadia Mono",
+    "Monaspace Neon",
+    "SF Mono",
+    "Menlo",
+    "Consolas",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+];
+
+/// The monospace font the OS always has.
+#[cfg(target_os = "macos")]
+const SYSTEM_MONO_FONT: &str = "Menlo";
+#[cfg(windows)]
+const SYSTEM_MONO_FONT: &str = "Consolas";
+#[cfg(not(any(target_os = "macos", windows)))]
+const SYSTEM_MONO_FONT: &str = "DejaVu Sans Mono";
+
+/// Fonts to fall back on for glyphs the chosen monospace font lacks.
+const FALLBACK_FONTS: [&str; 3] = [
+    "Symbols Nerd Font Mono",
+    "FiraCode Nerd Font Mono",
+    SYSTEM_MONO_FONT,
+];
+
+/// The lines of a table drawn in [`TableStyle::Lines`], read from
+/// `$env.config.table.mode`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableLines {
+    /// A frame around the whole table.
+    pub outer: bool,
+    /// Lines between columns.
+    pub vertical: bool,
+    /// A line under the header.
+    pub header: bool,
+    /// Lines between rows.
+    pub rows: bool,
+    /// Corner radius of the frame.
+    pub radius: f32,
+    /// Line thickness.
+    pub weight: f32,
+}
+
+impl TableLines {
+    /// The lines a nushell table mode draws, as near as lines in a GUI get.
+    pub fn from_mode(mode: TableMode) -> Self {
+        let lines = |outer, vertical, header, rows, radius, weight| Self {
+            outer,
+            vertical,
+            header,
+            rows,
+            radius,
+            weight,
+        };
+        match mode {
+            TableMode::Rounded | TableMode::AsciiRounded => lines(true, true, true, false, 8., 1.),
+            TableMode::Single | TableMode::Reinforced => lines(true, true, true, false, 0., 1.),
+            TableMode::Heavy => lines(true, true, true, false, 0., 2.),
+            TableMode::Double => lines(true, true, true, false, 0., 2.),
+            TableMode::Basic | TableMode::Thin | TableMode::Dots => {
+                lines(true, true, true, true, 0., 1.)
+            }
+            TableMode::BasicCompact | TableMode::Markdown => lines(true, true, true, false, 0., 1.),
+            TableMode::Compact | TableMode::Frameless | TableMode::Psql | TableMode::WithLove => {
+                lines(false, true, true, false, 0., 1.)
+            }
+            TableMode::CompactDouble => lines(false, true, true, false, 0., 2.),
+            TableMode::Light | TableMode::Restructured => lines(false, false, true, false, 0., 1.),
+            TableMode::None => lines(false, false, false, false, 0., 1.),
+        }
+    }
+}
+
+/// How everything is drawn right now. Every view reads it; the workspace
+/// rewrites it when settings, the appearance or the window size change.
+#[derive(Clone, Debug)]
+pub struct Look {
+    /// Colors.
+    pub palette: Palette,
+    /// The interface font.
+    pub ui_font: SharedString,
+    /// The monospace font for code, text output and monospace tables.
+    pub mono_font: SharedString,
+    /// Base text size.
+    pub font_size: Pixels,
+    /// How tables are drawn.
+    pub table_style: TableStyle,
+    /// The lines of `table.mode`, for [`TableStyle::Lines`].
+    pub table_lines: TableLines,
+    /// `table.abbreviated_row_count`.
+    pub abbreviated_rows: Option<usize>,
+    /// The tallest an output block grows before it scrolls on its own.
+    pub block_max_height: Pixels,
+    /// The transcript's height, which an expanded block fills.
+    pub viewport_height: Pixels,
+    /// The advance of one monospace character.
+    pub cell_width: Pixels,
+}
+
+impl Global for Look {}
+
+impl Look {
+    /// The look for `settings` before the window is measured.
+    ///
+    /// # Arguments
+    ///
+    /// * `settings` - The user's settings.
+    /// * `dark` - Whether to draw dark.
+    /// * `mono_font` - The monospace font to use.
+    pub fn new(settings: &Settings, dark: bool, mono_font: SharedString) -> Self {
+        let font_size = px(settings.font_size);
+        Self {
+            palette: Palette::for_dark(dark),
+            ui_font: ".SystemUIFont".into(),
+            mono_font,
+            font_size,
+            table_style: settings.table_style,
+            table_lines: TableLines::from_mode(TableMode::Rounded),
+            abbreviated_rows: None,
+            block_max_height: px(480.),
+            viewport_height: px(720.),
+            cell_width: font_size * 0.6,
+        }
+    }
+
+    /// The height of one line of text.
+    pub fn line_height(&self) -> Pixels {
+        (self.font_size * 1.45).round()
+    }
+
+    /// The monospace font.
+    pub fn mono(&self) -> Font {
+        Font {
+            family: self.mono_font.clone(),
+            features: FontFeatures::default(),
+            fallbacks: Some(gpui::FontFallbacks::from_fonts(
+                FALLBACK_FONTS.iter().map(|name| name.to_string()).collect(),
+            )),
+            weight: FontWeight::NORMAL,
+            style: FontStyle::Normal,
+        }
+    }
+
+    /// The font table cells are drawn in: the interface font with tabular
+    /// digits for the card, the monospace font otherwise.
+    pub fn table_font(&self) -> Font {
+        if self.table_style.monospace() {
+            return self.mono();
+        }
+        Font {
+            family: self.ui_font.clone(),
+            features: FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)])),
+            fallbacks: None,
+            weight: FontWeight::NORMAL,
+            style: FontStyle::Normal,
+        }
+    }
+
+    /// Picks the first installed monospace font from `preferred`, then
+    /// jake's list.
+    ///
+    /// # Arguments
+    ///
+    /// * `preferred` - The font the user chose, or empty.
+    /// * `cx` - The app, for the installed fonts.
+    pub fn pick_mono_font(preferred: &str, cx: &App) -> SharedString {
+        let installed = cx.text_system().all_font_names();
+        std::iter::once(preferred)
+            .chain(MONO_FONTS)
+            .find(|name| !name.is_empty() && installed.iter().any(|font| font == name))
+            .unwrap_or(SYSTEM_MONO_FONT)
+            .to_string()
+            .into()
+    }
+
+    /// A look for tests, which never touch fonts.
+    #[cfg(test)]
+    pub fn test() -> Self {
+        Self::new(&Settings::default(), false, "Menlo".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_modes_map_to_lines() {
+        let rounded = TableLines::from_mode(TableMode::Rounded);
+        let none = TableLines::from_mode(TableMode::None);
+        let heavy = TableLines::from_mode(TableMode::Heavy);
+
+        assert!(rounded.outer && rounded.vertical && rounded.radius > 0.);
+        assert!(!none.outer && !none.vertical && !none.header);
+        assert_eq!(heavy.weight, 2.);
+    }
+
+    #[test]
+    fn line_height_scales_with_font_size() {
+        let mut look = Look::test();
+        look.font_size = px(20.);
+
+        assert_eq!(look.line_height(), px(29.));
+    }
+}

@@ -1,0 +1,308 @@
+//! What the menus, toolbar and keyboard can ask for, and where each is bound.
+
+use gpui::component::input::Copy;
+use gpui::{App, KeyBinding, Menu, MenuItem, OsAction};
+
+use crate::settings::{
+    CopyFormat, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice, ThemeChoice, table_width_label,
+};
+
+gpui::actions!(
+    jake,
+    [
+        About,
+        Quit,
+        CloseWindow,
+        Minimize,
+        Zoom,
+        OpenDataFile,
+        ExportResult,
+        SaveTranscript,
+        CopyOrInterrupt,
+        CopyAsText,
+        CopyAsJson,
+        CopyAsNuon,
+        CopyAsCsv,
+        CopyAsTsv,
+        CopyAsMarkdown,
+        Interrupt,
+        RestartSession,
+        ClearTranscript,
+        ThemeSystem,
+        ThemeLight,
+        ThemeDark,
+        ToggleTheme,
+        TableStyleCard,
+        TableStyleLines,
+        TableStyleCardMono,
+        CopyFormatTable,
+        CopyFormatAligned,
+        CopyFormatTsv,
+        TableViewDrawn,
+        TableViewText,
+        ToggleTableView,
+        TableWidthNone,
+        TableWidth80,
+        TableWidth120,
+        TableWidth200,
+        IncreaseFontSize,
+        DecreaseFontSize,
+        ResetFontSize,
+        ToggleExpand,
+        FocusEditor,
+        OpenConfig,
+        OpenEnvConfig,
+        OpenSettingsFile,
+    ]
+);
+
+/// The key context of the workspace, where most bindings live.
+pub const CONTEXT: &str = "Jake";
+
+/// Prefixes a keystroke with the platform's primary modifier: `cmd` on
+/// macOS, `ctrl` elsewhere. `KeyBinding::new` wants a `&'static str`, so
+/// `concat!` joins the two at compile time.
+#[cfg(target_os = "macos")]
+macro_rules! secondary {
+    ($keys:literal) => {
+        concat!("cmd-", $keys)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! secondary {
+    ($keys:literal) => {
+        concat!("ctrl-", $keys)
+    };
+}
+
+/// Binds jake's keys. Call once at startup, after `gpui::init`.
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new(secondary!("o"), OpenDataFile, context),
+        KeyBinding::new(secondary!("e"), ExportResult, context),
+        KeyBinding::new(secondary!("s"), SaveTranscript, context),
+        KeyBinding::new(secondary!("shift-c"), CopyAsText, context),
+        KeyBinding::new(secondary!("k"), ClearTranscript, context),
+        KeyBinding::new("ctrl-l", ClearTranscript, context),
+        KeyBinding::new(secondary!("."), Interrupt, context),
+        KeyBinding::new(secondary!("shift-r"), RestartSession, context),
+        KeyBinding::new(secondary!("="), IncreaseFontSize, context),
+        KeyBinding::new(secondary!("+"), IncreaseFontSize, context),
+        KeyBinding::new(secondary!("-"), DecreaseFontSize, context),
+        KeyBinding::new(secondary!("0"), ResetFontSize, context),
+        KeyBinding::new(secondary!("shift-d"), ToggleTheme, context),
+        KeyBinding::new(secondary!("shift-x"), ToggleExpand, context),
+        KeyBinding::new(secondary!("shift-t"), ToggleTableView, context),
+    ]);
+    // A program in a terminal block reads these keys itself; `NoAction`
+    // in its deeper context hides jake's and the root view's bindings.
+    let terminal = Some(super::TERMINAL_CONTEXT);
+    cx.bind_keys(
+        ["ctrl-c", "ctrl-l", "tab", "shift-tab"]
+            .map(|key| KeyBinding::new(key, gpui::NoAction, terminal)),
+    );
+    // On macOS, cmd copies and ctrl-c interrupts.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-l", FocusEditor, context),
+        KeyBinding::new("ctrl-c", Interrupt, context),
+    ]);
+    // Elsewhere ctrl does both, as in a terminal: ctrl-c copies when
+    // something is selected and otherwise interrupts, in the prompt editor
+    // too, whose own ctrl-c binding this later one overrides. ctrl-w deletes
+    // a word and ctrl-l clears, as in a shell, so closing, quitting and
+    // focusing the editor take shift.
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-shift-q", Quit, None),
+        KeyBinding::new("ctrl-shift-w", CloseWindow, None),
+        KeyBinding::new("ctrl-shift-l", FocusEditor, context),
+        KeyBinding::new("ctrl-c", CopyOrInterrupt, context),
+        KeyBinding::new("ctrl-c", CopyOrInterrupt, Some("Jake > Input")),
+    ]);
+    // Programs such as vim and emacs read ctrl keys, so jake's ctrl
+    // shortcuts give way inside a terminal block; the ctrl-shift ones stay.
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys(
+        [
+            "ctrl-o", "ctrl-e", "ctrl-s", "ctrl-k", "ctrl-.", "ctrl-=", "ctrl-+", "ctrl--",
+            "ctrl-0",
+        ]
+        .map(|key| KeyBinding::new(key, gpui::NoAction, terminal)),
+    );
+}
+
+/// Installs the menus: the native menu bar on macOS, and elsewhere the list
+/// the title bar's menu bar draws.
+///
+/// # Arguments
+///
+/// * `settings` - Which theme, table style and copy format to check.
+/// * `cx` - The app.
+pub fn install_menus(settings: &Settings, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    cx.set_menus(menus(settings));
+    #[cfg(not(target_os = "macos"))]
+    gpui::component::GlobalState::global_mut(cx)
+        .set_app_menus(menus(settings).into_iter().map(Menu::owned).collect());
+}
+
+/// The menu bar, with the current settings checked.
+///
+/// # Arguments
+///
+/// * `settings` - Which theme, table style and copy format to check.
+fn menus(settings: &Settings) -> Vec<Menu> {
+    let check = |name: &'static str, action: Box<dyn gpui::Action>, on: bool| MenuItem::Action {
+        name: name.into(),
+        action,
+        os_action: None,
+        checked: on,
+        disabled: false,
+    };
+    vec![
+        Menu::new("jake").items([
+            MenuItem::action("About jake", About),
+            MenuItem::separator(),
+            MenuItem::action("Quit jake", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("Open Data File...", OpenDataFile),
+            MenuItem::action("Export Result As...", ExportResult),
+            MenuItem::separator(),
+            MenuItem::action("Save Transcript As...", SaveTranscript),
+            MenuItem::separator(),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::submenu(Menu::new("Copy Result As").items([
+                MenuItem::action("Text", CopyAsText),
+                MenuItem::action("JSON", CopyAsJson),
+                MenuItem::action("NUON", CopyAsNuon),
+                MenuItem::action("CSV", CopyAsCsv),
+                MenuItem::action("TSV", CopyAsTsv),
+                MenuItem::action("Markdown", CopyAsMarkdown),
+            ])),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Toggle Light and Dark", ToggleTheme),
+            MenuItem::separator(),
+            MenuItem::action("Bigger Text", IncreaseFontSize),
+            MenuItem::action("Smaller Text", DecreaseFontSize),
+            MenuItem::action("Actual Size", ResetFontSize),
+            MenuItem::separator(),
+            MenuItem::action("Expand or Collapse Last Result", ToggleExpand),
+            MenuItem::action("Show Last Table Drawn or as Text", ToggleTableView),
+        ]),
+        Menu::new("Session").items([
+            MenuItem::action("Interrupt", Interrupt),
+            MenuItem::action("Restart Nushell", RestartSession),
+            MenuItem::separator(),
+            MenuItem::action("Clear Transcript", ClearTranscript),
+            MenuItem::separator(),
+            MenuItem::action("Edit config.nu", OpenConfig),
+            MenuItem::action("Edit env.nu", OpenEnvConfig),
+        ]),
+        Menu::new("Settings").items([
+            MenuItem::submenu(Menu::new("Appearance").items([
+                check(
+                    "Match System",
+                    Box::new(ThemeSystem),
+                    settings.theme == ThemeChoice::System,
+                ),
+                check(
+                    "Light",
+                    Box::new(ThemeLight),
+                    settings.theme == ThemeChoice::Light,
+                ),
+                check(
+                    "Dark",
+                    Box::new(ThemeDark),
+                    settings.theme == ThemeChoice::Dark,
+                ),
+            ])),
+            MenuItem::submenu(Menu::new("Table Style").items([
+                check(
+                    TableStyle::Card.label(),
+                    Box::new(TableStyleCard),
+                    settings.table_style == TableStyle::Card,
+                ),
+                check(
+                    TableStyle::Lines.label(),
+                    Box::new(TableStyleLines),
+                    settings.table_style == TableStyle::Lines,
+                ),
+                check(
+                    TableStyle::CardMono.label(),
+                    Box::new(TableStyleCardMono),
+                    settings.table_style == TableStyle::CardMono,
+                ),
+            ])),
+            MenuItem::submenu(
+                Menu::new("Show Tables").items(TableViewChoice::ALL.map(|view| {
+                    check(
+                        view.label(),
+                        table_view_action(view),
+                        settings.table_view == view,
+                    )
+                })),
+            ),
+            MenuItem::submenu(Menu::new("Table Width").items(TABLE_WIDTHS.map(|width| {
+                MenuItem::Action {
+                    name: table_width_label(width).into(),
+                    action: table_width_action(width),
+                    os_action: None,
+                    checked: settings.table_width == width,
+                    disabled: false,
+                }
+            }))),
+            MenuItem::submenu(Menu::new("Copy Table Cells As").items([
+                check(
+                    CopyFormat::Table.label(),
+                    Box::new(CopyFormatTable),
+                    settings.copy_format == CopyFormat::Table,
+                ),
+                check(
+                    CopyFormat::Aligned.label(),
+                    Box::new(CopyFormatAligned),
+                    settings.copy_format == CopyFormat::Aligned,
+                ),
+                check(
+                    CopyFormat::Tsv.label(),
+                    Box::new(CopyFormatTsv),
+                    settings.copy_format == CopyFormat::Tsv,
+                ),
+            ])),
+            MenuItem::separator(),
+            MenuItem::action("Open Settings File", OpenSettingsFile),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+        ]),
+    ]
+}
+
+/// The action that makes table Blocks open as `view`.
+pub fn table_view_action(view: TableViewChoice) -> Box<dyn gpui::Action> {
+    match view {
+        TableViewChoice::Drawn => Box::new(TableViewDrawn),
+        TableViewChoice::Text => Box::new(TableViewText),
+    }
+}
+
+/// The action that sets the Table Width to `width`, one of
+/// [`TABLE_WIDTHS`]; any other width is the settings file's to set.
+pub fn table_width_action(width: u32) -> Box<dyn gpui::Action> {
+    match width {
+        80 => Box::new(TableWidth80),
+        120 => Box::new(TableWidth120),
+        200 => Box::new(TableWidth200),
+        _ => Box::new(TableWidthNone),
+    }
+}

@@ -1,0 +1,301 @@
+//! jake's own settings, chosen in the Settings dialog and kept in
+//! `settings.json` in jake's configuration directory.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Errors reading or writing the settings file.
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    /// The system has no configuration directory.
+    #[error("there is no configuration directory to keep settings in")]
+    NoConfigDir,
+    /// Reading or writing the file failed.
+    #[error("settings file {path}: {source}")]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// What went wrong.
+        source: std::io::Error,
+    },
+    /// The file is not valid settings JSON.
+    #[error("settings file {path}: {source}")]
+    Json {
+        /// The file.
+        path: PathBuf,
+        /// What went wrong.
+        source: serde_json::Error,
+    },
+}
+
+/// Light, dark, or whatever the system uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    /// Follow the system appearance.
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+/// How tables are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TableStyle {
+    /// `nu_plugin_render`'s card: header band, zebra rows, no lines, in the
+    /// interface font with tabular digits.
+    #[default]
+    Card,
+    /// The lines of `$env.config.table.mode`, in the monospace font.
+    Lines,
+    /// The card, in the monospace font.
+    CardMono,
+}
+
+impl TableStyle {
+    /// Every style, in the order the Settings dialog lists them.
+    pub const ALL: [Self; 3] = [Self::Card, Self::Lines, Self::CardMono];
+
+    /// The name the Settings dialog shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Card => "Card",
+            Self::Lines => "Lines of table.mode",
+            Self::CardMono => "Card, monospace",
+        }
+    }
+
+    /// Whether cells use the monospace font.
+    pub fn monospace(self) -> bool {
+        matches!(self, Self::Lines | Self::CardMono)
+    }
+}
+
+/// How a table Block opens: drawn, or as the text `table` prints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TableViewChoice {
+    /// Drawn in the Table Style.
+    #[default]
+    Drawn,
+    /// The text `table` prints.
+    Text,
+}
+
+impl TableViewChoice {
+    /// Both views, in the order the Settings menu lists them.
+    pub const ALL: [Self; 2] = [Self::Drawn, Self::Text];
+
+    /// The name the Settings menu shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Drawn => "Drawn",
+            Self::Text => "Text, as table prints it",
+        }
+    }
+}
+
+/// The Table Width choices the Settings menu offers, in columns; 0 is no
+/// limit. The settings file takes any width.
+pub const TABLE_WIDTHS: [u32; 4] = [0, 80, 120, 200];
+
+/// The Settings menu's name for a Table Width.
+pub fn table_width_label(width: u32) -> String {
+    match width {
+        0 => "No Limit".to_string(),
+        columns => format!("{columns} Columns"),
+    }
+}
+
+/// What Cmd+C puts on the clipboard for a range of table cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyFormat {
+    /// What `table` prints for the selected rows and columns.
+    #[default]
+    Table,
+    /// Header and rows, columns padded with spaces, no lines.
+    Aligned,
+    /// Tab-separated cells, for spreadsheets.
+    Tsv,
+}
+
+impl CopyFormat {
+    /// Every format, in the order the Settings dialog lists them.
+    pub const ALL: [Self; 3] = [Self::Table, Self::Aligned, Self::Tsv];
+
+    /// The name the Settings dialog shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Table => "As table prints it",
+            Self::Aligned => "Aligned plain text",
+            Self::Tsv => "Tab-separated (TSV)",
+        }
+    }
+}
+
+/// What the Settings dialog changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Light or dark.
+    pub theme: ThemeChoice,
+    /// How tables look.
+    pub table_style: TableStyle,
+    /// What copying table cells yields.
+    pub copy_format: CopyFormat,
+    /// How table Blocks open.
+    pub table_view: TableViewChoice,
+    /// The columns `table` may use for its text when not given `--width`;
+    /// 0 for as wide as the content, so no column is cut to `...`.
+    pub table_width: u32,
+    /// Base text size in points.
+    pub font_size: f32,
+    /// The monospace font, or empty to pick the best one installed.
+    pub mono_font: String,
+    /// The tallest an output block grows, as a fraction of the viewport,
+    /// before it scrolls on its own.
+    pub block_max_height: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::System,
+            table_style: TableStyle::Card,
+            copy_format: CopyFormat::Table,
+            table_view: TableViewChoice::Drawn,
+            table_width: 0,
+            font_size: 14.0,
+            mono_font: String::new(),
+            block_max_height: 0.65,
+        }
+    }
+}
+
+/// The smallest and largest font sizes the View menu steps between.
+pub const FONT_SIZE_RANGE: (f32, f32) = (10.0, 28.0);
+
+impl Settings {
+    /// Where the settings file lives.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::NoConfigDir`] when the system has none.
+    pub fn path() -> Result<PathBuf, SettingsError> {
+        dirs::config_dir()
+            .map(|dir| dir.join("jake").join("settings.json"))
+            .ok_or(SettingsError::NoConfigDir)
+    }
+
+    /// Reads the settings file, or the defaults when there is none yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file exists but cannot be read or parsed.
+    pub fn load() -> Result<Self, SettingsError> {
+        let path = Self::path()?;
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                Self::from_json(&text).map_err(|source| SettingsError::Json { path, source })
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(source) => Err(SettingsError::Io { path, source }),
+        }
+    }
+
+    /// Writes the settings file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory or file cannot be written.
+    pub fn save(&self) -> Result<(), SettingsError> {
+        let path = Self::path()?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|source| SettingsError::Io {
+                path: dir.to_path_buf(),
+                source,
+            })?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(|source| SettingsError::Json {
+            path: path.clone(),
+            source,
+        })?;
+        std::fs::write(&path, text).map_err(|source| SettingsError::Io { path, source })
+    }
+
+    /// Parses settings, filling anything missing with defaults and keeping
+    /// the font size in range.
+    fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        let mut settings: Self = serde_json::from_str(text)?;
+        settings.font_size = settings
+            .font_size
+            .clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1);
+        settings.block_max_height = settings.block_max_height.clamp(0.2, 1.0);
+        Ok(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let settings = Settings::from_json(r#"{"copy_format": "tsv"}"#).expect("valid json");
+
+        assert_eq!(settings.copy_format, CopyFormat::Tsv);
+        assert_eq!(settings.table_style, TableStyle::Card);
+        assert_eq!(settings.font_size, 14.0);
+    }
+
+    #[test]
+    fn out_of_range_values_are_clamped() {
+        let settings =
+            Settings::from_json(r#"{"font_size": 99, "block_max_height": 4}"#).expect("valid");
+
+        assert_eq!(settings.font_size, FONT_SIZE_RANGE.1);
+        assert_eq!(settings.block_max_height, 1.0);
+    }
+
+    #[test]
+    fn round_trips_through_json() {
+        let settings = Settings {
+            table_style: TableStyle::Lines,
+            ..Settings::default()
+        };
+
+        let text = serde_json::to_string(&settings).expect("serializes");
+
+        assert_eq!(Settings::from_json(&text).expect("parses"), settings);
+        assert!(text.contains(r#""table_style":"lines""#));
+    }
+
+    #[test]
+    fn tables_open_drawn_and_unlimited_by_default() {
+        let settings = Settings::from_json("{}").expect("valid json");
+
+        assert_eq!(settings.table_view, TableViewChoice::Drawn);
+        assert_eq!(settings.table_width, 0);
+    }
+
+    #[test]
+    fn table_view_and_width_read_from_json() {
+        let settings = Settings::from_json(r#"{"table_view": "text", "table_width": 2000}"#)
+            .expect("valid json");
+
+        assert_eq!(settings.table_view, TableViewChoice::Text);
+        assert_eq!(settings.table_width, 2000);
+    }
+
+    #[test]
+    fn table_widths_are_labeled() {
+        assert_eq!(table_width_label(0), "No Limit");
+        assert_eq!(table_width_label(120), "120 Columns");
+    }
+}

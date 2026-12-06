@@ -1,0 +1,102 @@
+# jake
+
+jake is a graphical Nushell REPL: a window with a menubar, toolbar, transcript
+and status bar, where pipelines run as they do in `nu` but their output is
+drawn as tables, text and program screens instead of terminal cells.
+
+## The transcript
+
+**Transcript**:
+The scrolling record of everything run in a window, oldest at the top.
+_Avoid_: Scrollback, history, console
+
+**Entry**:
+One submitted pipeline in the Transcript: the prompt it ran under, its source,
+its Blocks, and how it ended.
+_Avoid_: Command, cell, run
+
+**Block**:
+One piece of an Entry's output: a Table, Text, a Terminal Block, an error, or
+a Note.
+_Avoid_: Output, result, cell
+
+**Note**:
+A muted one-line Block that stands in for output with nothing to draw, such as
+an empty list.
+
+**Prompt Editor**:
+The multi-line editor at the bottom of the window where pipelines are typed.
+_Avoid_: Input box, line editor, command line
+
+**Session**:
+The one Nushell environment, variables and working directory that every Entry
+in a window shares. Restart replaces it with a fresh one.
+_Avoid_: Shell, engine, kernel
+
+## Output
+
+**Card**:
+The default Table look: a rounded surface with a header band and alternating
+row shades, in the interface font.
+
+**Lines**:
+The Table look drawn with the rules `$env.config.table.mode` names.
+
+**Abbreviated Table**:
+A Table that shows its first and last rows around a "... N more rows" divider,
+as `$env.config.table.abbreviated_row_count` asks.
+
+**Expand**:
+Growing a Block past its usual height cap to the full height of the Transcript.
+Not `table --expand`, which draws Nested Tables.
+_Avoid_: Maximize, unfold
+
+**Nested Value**:
+A list or record inside a Table cell, shown as `[table N rows]`; opening it
+adds it as its own titled Block.
+
+**Nested Table**:
+A Nested Value drawn as a Table inside its cell, as `table --expand` asks.
+_Avoid_: expanded table
+
+**Table View**:
+How a table Block shows its value: Drawn, as a Card or in Lines, or Text,
+exactly as `table` prints it. Every table Block can switch between the two;
+a setting picks which one it opens as.
+_Avoid_: mode, render
+
+**Table Width**:
+The columns `table` may use for its text when not given `--width`. There is
+no limit unless the setting names one, so no column is cut to `...`.
+
+**Terminal Block**:
+A Block showing the live screen of an external program that writes to the
+screen. When the program exits it becomes Text.
+_Avoid_: Terminal, console, PTY
+
+**Screen-bound**:
+Said of an external program whose output would reach the screen rather than a
+pipe, a variable or a file. Only Screen-bound programs get a Terminal Block.
+
+**Grid**:
+The columns and rows the Transcript has room for, which programs see as their
+terminal size.
+
+## Copying
+
+**Text Layer**:
+The selectable text beneath every Block's graphics. Copying always yields the
+Text Layer, never pixels.
+
+**Copy Format**:
+The setting that decides how selected Table cells become text: as `table`
+prints them, as aligned plain text, or as tab-separated values.
+
+**Copy As**:
+Converting the Result to a named format (table text, JSON, NUON, CSV, TSV or
+Markdown) and putting it on the clipboard.
+
+**Result**:
+The value Copy As and Export act on: the selected cells if there are any,
+otherwise the newest Block that holds a value.
+_Avoid_: Output, last value
