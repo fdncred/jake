@@ -11,6 +11,7 @@ pub mod copy;
 pub mod engine;
 pub mod format;
 pub mod model;
+pub mod refine;
 pub mod settings;
 pub mod stages;
 pub mod stdio;

@@ -46,6 +46,19 @@ tables show the first and last rows around "... N more rows", as `nu` does.
 Double-click (or cmd-click) a `[table N rows]` cell to open the nested value
 as its own Block.
 
+### Refining a result
+
+Right-click a header or cell of an Entry's result for a menu that writes
+nushell for you. A header offers `sort-by`, `reject`, `select` and `get`. A
+cell adds `where` to keep or drop rows equal to it, and above or below it
+for numbers, sizes, durations and dates. The pipeline, with the new command
+on the end, goes into the prompt editor, where you can read it, change it and
+press Enter: `ls | where size > 1kb` becomes
+`ls | where size > 1kb | where type == file`. Picking another item while the
+editor still holds that pipeline adds to it. A trailing `table` is dropped
+first, and values are written as NUON literals. The output of a Stage shown
+from the Stage Strip refines the same way, from that Stage.
+
 ### Stages
 
 An Entry whose pipeline has more than one Stage gets a **Stages** button.

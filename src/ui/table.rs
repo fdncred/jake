@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::base::TextSelection;
+use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Div, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -19,6 +20,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::Look;
 use crate::model::{Align, BlockId, Cell, CellRange, Column, Row, Table, TableKind};
+use crate::refine::{self, Refinement};
 use crate::settings::TableStyle;
 
 /// The rows measured for column widths before the table is first drawn.
@@ -46,6 +48,17 @@ pub enum TableEvent {
     },
     /// The user asked to see this table as `table` prints it.
     ShowText,
+    /// The user picked a refinement from a header or cell menu.
+    Refine(Refinement),
+}
+
+/// What a right click landed on, which decides what its menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuTarget {
+    /// A header, by display column.
+    Header(usize),
+    /// A cell, as (data row, display column).
+    Cell(usize, usize),
 }
 
 /// One table block.
@@ -79,6 +92,10 @@ pub struct TableView {
     anchor: Option<(usize, usize)>,
     dragging: bool,
     abbreviated: Option<usize>,
+    /// Whether its header and cell menus offer refinements, which only the
+    /// result of a pipeline can take.
+    refinable: bool,
+    menu_target: Option<MenuTarget>,
 }
 
 impl EventEmitter<TableEvent> for TableView {}
@@ -118,8 +135,102 @@ impl TableView {
             anchor: None,
             dragging: false,
             abbreviated: table.request.abbreviated().or(abbreviated),
+            refinable: false,
+            menu_target: None,
             table,
         }
+    }
+
+    /// Offers refinements on right click, for a table that is the result of
+    /// a pipeline.
+    pub fn set_refinable(&mut self, refinable: bool, cx: &mut Context<Self>) {
+        self.refinable = refinable;
+        cx.notify();
+    }
+
+    /// What the menu at the last right click offers, in groups.
+    fn refinements(&self) -> Vec<Vec<Refinement>> {
+        let Some(target) = self.menu_target else {
+            return Vec::new();
+        };
+        let index = usize::from(self.table.index);
+        let column_name = |column: usize| {
+            column
+                .checked_sub(index)
+                .and_then(|column| self.table.columns.get(column))
+                .map(|column| column.name.to_string())
+        };
+        match (self.table.kind, target) {
+            (TableKind::List, MenuTarget::Header(column)) => column_name(column)
+                .filter(|name| !name.is_empty())
+                .map(|name| vec![refine::for_column(&name)])
+                .unwrap_or_default(),
+            (TableKind::List, MenuTarget::Cell(row, column)) => {
+                let Some(name) = column_name(column) else {
+                    return Vec::new();
+                };
+                let item = match self.value.as_deref() {
+                    Some(Value::List { vals, .. }) => vals.get(row),
+                    _ => None,
+                };
+                let (value, column) = match item {
+                    Some(Value::Record { val, .. }) if !name.is_empty() => {
+                        (val.get(&name), Some(name))
+                    }
+                    Some(value) if name.is_empty() => (Some(value), None),
+                    Some(_) | None => (None, Some(name)),
+                };
+                let shown = self.table.display_text(row, target_column(target));
+                let rows = value
+                    .map(|value| refine::for_cell(column.as_deref(), value, shown))
+                    .unwrap_or_default();
+                let columns = column
+                    .map(|name| refine::for_column(&name))
+                    .unwrap_or_default();
+                vec![rows, columns]
+            }
+            (TableKind::Record, MenuTarget::Cell(row, _)) => match self.value.as_deref() {
+                Some(Value::Record { val, .. }) => val
+                    .iter()
+                    .nth(row)
+                    .map(|(field, _)| vec![refine::for_field(field)])
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            },
+            (TableKind::Record, MenuTarget::Header(_)) => Vec::new(),
+        }
+    }
+
+    /// Fills the right-click menu with what the click landed on offers.
+    fn build_menu(this: &gpui::WeakEntity<Self>, menu: PopupMenu, cx: &gpui::App) -> PopupMenu {
+        let Some(view) = this.upgrade() else {
+            return menu;
+        };
+        let groups: Vec<Vec<Refinement>> = view
+            .read(cx)
+            .refinements()
+            .into_iter()
+            .filter(|group| !group.is_empty())
+            .collect();
+        if groups.is_empty() {
+            return menu.label("Nothing to refine here");
+        }
+        groups
+            .into_iter()
+            .enumerate()
+            .fold(menu, |menu, (number, group)| {
+                let menu = if number > 0 { menu.separator() } else { menu };
+                group.into_iter().fold(menu, |menu, refinement| {
+                    let this = this.clone();
+                    menu.item(
+                        PopupMenuItem::new(refinement.label()).on_click(move |_, _, cx| {
+                            let refinement = refinement.clone();
+                            let _ =
+                                this.update(cx, |_, cx| cx.emit(TableEvent::Refine(refinement)));
+                        }),
+                    )
+                })
+            })
     }
 
     /// Shows `title` above the table, for a nested value opened from another.
@@ -506,6 +617,12 @@ impl TableView {
                         }
                     }),
                 )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, _| {
+                        this.menu_target = Some(MenuTarget::Cell(row, column));
+                    }),
+                )
                 .into_any_element()
         });
         div()
@@ -566,6 +683,12 @@ impl TableView {
                             this.select_column(column, event.modifiers.shift, window, cx);
                         }),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, _| {
+                            this.menu_target = Some(MenuTarget::Header(column));
+                        }),
+                    )
             }))
     }
 
@@ -587,6 +710,13 @@ impl TableView {
                 if rows == 1 { "field" } else { "fields" }
             ),
         }
+    }
+}
+
+/// The display column a menu target names.
+fn target_column(target: MenuTarget) -> usize {
+    match target {
+        MenuTarget::Header(column) | MenuTarget::Cell(_, column) => column,
     }
 }
 
@@ -949,6 +1079,14 @@ impl Render for TableView {
                     })
                     .child(rows),
             );
+        let frame = if self.refinable {
+            let this = cx.entity().downgrade();
+            frame
+                .context_menu(move |menu, _, cx| Self::build_menu(&this, menu, cx))
+                .into_any_element()
+        } else {
+            frame.into_any_element()
+        };
 
         div()
             .flex()

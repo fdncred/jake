@@ -37,6 +37,7 @@ use crate::engine::{
 use crate::model::{
     Block, BlockId, Body, EntryId, Line, Span, Table, TableRequest, TextStyle, plain_text,
 };
+use crate::refine::{self, Refinement};
 use crate::settings::{
     CopyFormat, FONT_SIZE_RANGE, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice, ThemeChoice,
     table_width_label,
@@ -93,9 +94,17 @@ struct Entry {
     result: Option<BlockId>,
     /// The open Stage strip.
     stages: Option<Entity<StageStrip>>,
-    /// The Block that shows one Stage's output, above the others, and its
-    /// caption.
-    stage_output: Option<(BlockId, SharedString)>,
+    /// The Block that shows one Stage's output, above the others.
+    stage_output: Option<StageOutput>,
+}
+
+/// The Block that shows what one Stage of an Entry passed on.
+struct StageOutput {
+    block: BlockId,
+    /// Which Stage, counting from 0.
+    stage: usize,
+    /// The line above it, such as `Stage 2 of 3: where size > 1kb`.
+    caption: SharedString,
 }
 
 impl Entry {
@@ -352,6 +361,21 @@ impl Workspace {
                 duration: finished.duration,
             };
             self.entries[index].result = finished.result;
+            if let Some(result) = finished.result {
+                let entry = &self.entries[index];
+                let view = entry
+                    .blocks
+                    .iter()
+                    .chain(&entry.alternates)
+                    .find(|view| view_id(view, cx) == Some(result))
+                    .and_then(|view| match view {
+                        BlockView::Table(table) => Some(BlockView::Table(table.clone())),
+                        BlockView::Text(_) | BlockView::Terminal(_) | BlockView::Note(_) => None,
+                    });
+                if let Some(view) = view {
+                    self.set_refinable(&view, cx);
+                }
+            }
             self.list.remeasure_items(index..index + 1);
         }
         self.prompt = finished.prompt;
@@ -647,11 +671,12 @@ impl Workspace {
         let Some(index) = self.position(entry) else {
             return;
         };
-        if let Some((old, _)) = self.entries[index].stage_output.take() {
+        if let Some(old) = self.entries[index].stage_output.take() {
             let kept = &mut self.entries[index];
-            kept.blocks.retain(|view| view_id(view, cx) != Some(old));
+            kept.blocks
+                .retain(|view| view_id(view, cx) != Some(old.block));
             kept.alternates
-                .retain(|view| view_id(view, cx) != Some(old));
+                .retain(|view| view_id(view, cx) != Some(old.block));
         }
         let (Some((stage, value)), Some(snapshot), Some(pipeline)) = (
             shown,
@@ -669,7 +694,11 @@ impl Workspace {
             pipeline.stages.len(),
             pipeline.stages[stage].label
         );
-        self.entries[index].stage_output = Some((id, caption.into()));
+        self.entries[index].stage_output = Some(StageOutput {
+            block: id,
+            stage,
+            caption: caption.into(),
+        });
         let for_body = value.clone();
         let body = cx.background_spawn(async move {
             crate::format::Formatter::new(&snapshot.engine_state, &snapshot.stack, None)
@@ -685,14 +714,16 @@ impl Workspace {
                 if this.entries[index]
                     .stage_output
                     .as_ref()
-                    .map(|(shown, _)| *shown)
+                    .map(|shown| shown.block)
                     != Some(id)
                 {
                     return;
                 }
                 let view = match body {
                     Some(Body::Table(table)) => {
-                        this.table_block_view(entry, index, id, table, Some(value), cx)
+                        let view = this.table_block_view(entry, index, id, table, Some(value), cx);
+                        this.set_refinable(&view, cx);
+                        view
                     }
                     Some(Body::Text(lines)) => BlockView::Text(
                         cx.new(|_| TextView::new(id, TextKind::Plain, lines, Some(value))),
@@ -746,6 +777,48 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Lets a table Block, shown or kept aside, offer refinements.
+    fn set_refinable(&self, view: &BlockView, cx: &mut Context<Self>) {
+        if let BlockView::Table(table) = view {
+            table.update(cx, |table, cx| table.set_refinable(true, cx));
+        }
+    }
+
+    /// Puts an Entry's pipeline, with `refinement` added, in the Prompt
+    /// Editor. It adds to what the editor holds when that already builds on
+    /// the same pipeline.
+    fn refine(
+        &mut self,
+        entry: EntryId,
+        block: BlockId,
+        refinement: &Refinement,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return;
+        };
+        let entry = &self.entries[index];
+        let through = match &entry.stage_output {
+            Some(shown) if shown.block == block => Some(shown.stage),
+            Some(_) | None if entry.result == Some(block) => None,
+            Some(_) | None => return,
+        };
+        let code = match refinement.code(&snapshot.engine_state) {
+            Ok(code) => code,
+            Err(err) => {
+                log::error!("writing the refinement failed: {err}");
+                return;
+            }
+        };
+        let base = refine::base(&entry.source_text, entry.pipeline.as_deref(), through);
+        let text = refine::compose(&self.editor.read(cx).text(cx), base, &code);
+        self.editor
+            .update(cx, |editor, cx| editor.request_text(text, cx));
+    }
+
     fn watch_table(&mut self, view: &Entity<TableView>, entry: EntryId, cx: &mut Context<Self>) {
         let subscription = cx.subscribe(
             view,
@@ -762,6 +835,9 @@ impl Workspace {
                     this.open_nested(entry, &view, title.clone(), value.clone(), cx)
                 }
                 TableEvent::ShowText => this.show_text(entry, view.read(cx).id(), cx),
+                TableEvent::Refine(refinement) => {
+                    this.refine(entry, view.read(cx).id(), refinement, cx)
+                }
             },
         );
         // A detached subscription lives as long as the table does.
@@ -1581,7 +1657,7 @@ impl Workspace {
                         .into_any_element(),
                 };
                 match stage_output {
-                    Some((id, caption)) if view_id(block, cx) == Some(*id) => div()
+                    Some(shown) if view_id(block, cx) == Some(shown.block) => div()
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -1589,7 +1665,7 @@ impl Workspace {
                             div()
                                 .text_size(look.font_size * 0.8)
                                 .text_color(palette.accent)
-                                .child(caption.clone()),
+                                .child(shown.caption.clone()),
                         )
                         .child(element)
                         .into_any_element(),

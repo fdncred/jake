@@ -274,23 +274,27 @@ mod snapshot {
         }
     }
 
-    /// Clicks the left button at each point `JAKE_SNAPSHOT_CLICKS` gives,
-    /// as `x,y;x,y` in window coordinates, waiting between clicks for what
-    /// they start.
+    /// Clicks at each point `JAKE_SNAPSHOT_CLICKS` gives, as `x,y;x,y` in
+    /// window coordinates, with the left button or, for `x,y,right`, the
+    /// right one, waiting between clicks for what they start.
     async fn clicks(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
         let Ok(spec) = std::env::var("JAKE_SNAPSHOT_CLICKS") else {
             return;
         };
         for click in spec.split(';') {
-            let Some((x, y)) = click
-                .split_once(',')
-                .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
-            else {
+            let mut parts = click.split(',').map(str::trim);
+            let (Some(Ok(x)), Some(Ok(y))) = (
+                parts.next().map(str::parse::<f32>),
+                parts.next().map(str::parse::<f32>),
+            ) else {
                 log::error!("JAKE_SNAPSHOT_CLICKS wants points as x,y;x,y, not {spec}");
                 return;
             };
             let position = point(px(x), px(y));
-            let button = MouseButton::Left;
+            let button = match parts.next() {
+                Some("right") => MouseButton::Right,
+                Some(_) | None => MouseButton::Left,
+            };
             let modifiers = Modifiers::default();
             let events = [
                 PlatformInput::MouseMove(MouseMoveEvent {

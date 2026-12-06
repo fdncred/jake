@@ -82,6 +82,12 @@ pipe, a variable or a file. Only Screen-bound programs get a Terminal Block.
 The columns and rows the Transcript has room for, which programs see as their
 terminal size.
 
+**Refinement**:
+A command a right-click on a result's header or cell writes, such as
+`where status == failed`, added to the end of the Entry's pipeline in the
+Prompt Editor. It is never run until the user presses Enter.
+_Avoid_: Filter, quick action
+
 ## Stages
 
 **Stage**:

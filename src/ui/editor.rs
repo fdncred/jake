@@ -58,6 +58,8 @@ pub struct PromptEditor {
     draft: String,
     menu: Option<CompletionMenu>,
     completing: Option<Task<()>>,
+    /// Text asked for where no window was at hand, put in at the next draw.
+    requested: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -103,6 +105,7 @@ impl PromptEditor {
             draft: String::new(),
             menu: None,
             completing: None,
+            requested: None,
             _subscriptions: vec![subscription],
         }
     }
@@ -143,6 +146,13 @@ impl PromptEditor {
             state.set_value(text, window, cx);
             state.set_selected_range(end..end, cx);
         });
+    }
+
+    /// Replaces the text and takes the keyboard at the next draw, for
+    /// callers without the window, such as a table's menu.
+    pub fn request_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.requested = Some(text);
+        cx.notify();
     }
 
     /// The text being edited.
@@ -483,7 +493,11 @@ fn common_prefix(items: &[Suggestion], text: &str) -> Option<String> {
 }
 
 impl Render for PromptEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(text) = self.requested.take() {
+            self.set_text(&text, window, cx);
+            self.focus(window, cx);
+        }
         let look = cx.global::<Look>().clone();
         let lines = (self.state.read(cx).value().matches('\n').count() + 1).min(MAX_LINES);
         let height = look.line_height() * lines as f32 + px(4.);

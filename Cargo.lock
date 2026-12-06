@@ -4830,6 +4830,7 @@ dependencies = [
  "nu-protocol",
  "nu-std",
  "nu-utils",
+ "nuon",
  "reedline",
  "serde",
  "serde_json",
