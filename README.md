@@ -77,6 +77,12 @@ cargo binstall --git https://github.com/fdncred/jake jake
 binstall looks for the release that matches the version in `Cargo.toml` on
 `main`. If there is none, it builds from source, as below.
 
+On Linux, jake adds itself to your app launcher when it starts: it writes
+`jake.desktop` to `~/.local/share/applications` and its icon to
+`~/.local/share/icons/hicolor` (under `$XDG_DATA_HOME` when that is set).
+Wayland shows jake's icon only through that entry. jake rewrites the entry
+if you run it from somewhere else. To uninstall, delete those files too.
+
 ## Building
 
 ```sh

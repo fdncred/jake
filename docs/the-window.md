@@ -13,6 +13,9 @@ pick, stop the running pipeline, clear the Transcript, show or hide the
 [Scope Panel](scope-panel.md), switch between light and dark, and set the
 table style, view, width and copy format.
 
+On Windows and Linux the title bar also holds the menus. jake's name opens
+About and Quit, and the File through Window menus follow it.
+
 ## The Transcript
 
 Each pipeline you run adds an Entry to the bottom of the Transcript. An Entry
@@ -84,6 +87,8 @@ runs the pipeline. When the pipeline is unfinished, with a bracket or quote
 still open, Enter adds a new line instead. Up and Down walk history from the
 first or last line of the editor, Tab completes, and shift-Tab cycles back
 through the completion menu. History is the same file `nu` reads and writes.
+A click anywhere in the window that nothing else takes, such as an empty
+part of the Transcript, puts the caret back in the editor.
 
 Above the editor, a strip can preview what each Stage of the pipeline being
 typed passes on. See [Stages](stages.md#while-you-type). Signature Help floats

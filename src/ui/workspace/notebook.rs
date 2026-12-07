@@ -25,8 +25,8 @@ use crate::engine::{Snapshot, Status};
 use crate::format::Formatter;
 use crate::model::{Block, Body, EntryId, Line};
 use crate::notebook::{self, Notebook, Output, SavedEntry, Shown};
-use crate::ui::Look;
 use crate::ui::text::TextKind;
+use crate::ui::{Look, MonoText as _};
 
 /// Why an Entry's output may not be what its pipeline gives now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -484,7 +484,7 @@ impl Workspace {
                 .child(div().text_color(palette.accent).child("Editing"))
                 .child(
                     div()
-                        .font_family(look.mono_font.clone())
+                        .mono_text(look)
                         .text_color(palette.ink)
                         .child(first_line),
                 )

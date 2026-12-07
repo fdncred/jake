@@ -20,7 +20,7 @@ use gpui::{
 use nu_protocol::Value;
 use unicode_width::UnicodeWidthStr;
 
-use super::Look;
+use super::{Look, MonoText as _};
 use crate::model::{BlockId, Line, TableRequest, plain_text};
 use crate::picture::{self, Cut};
 
@@ -447,7 +447,7 @@ impl Render for TextView {
         let body = div()
             .id(("text", self.id.0))
             .w_full()
-            .font_family(look.mono_font.clone())
+            .mono_text(&look)
             .text_size(look.font_size)
             .line_height(line_height)
             .text_color(palette.ink)

@@ -1,0 +1,3 @@
+// Icon resource 1: GPUI loads it as the window icon, and Explorer shows it
+// as the icon of jake.exe.
+1 ICON "jake.ico"

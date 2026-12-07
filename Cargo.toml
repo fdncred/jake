@@ -98,6 +98,18 @@ libc = "0.2.191"
 # Standard handles and the hidden console. The version the lockfile already has.
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Console"] }
 
+# Sets the Dock icon, since jake runs as a bare binary rather than an app
+# bundle. The versions the lockfile already has through arboard.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData"] }
+
+[build-dependencies]
+# Embeds the icon in the Windows executable. Already in the tree: GPUI embeds
+# its manifest with it.
+embed-resource = "3.0.12"
+
 # Nushell main, and the reedline main it builds against: Nushell's own patch
 # for reedline does not reach crates that depend on Nushell. Reedline's main
 # can run ahead of what Nushell main builds with, so after `cargo update`, pin

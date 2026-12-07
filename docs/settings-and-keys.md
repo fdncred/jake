@@ -7,6 +7,7 @@
 The **Settings** menu sets:
 
 - the appearance: match the system, light or dark;
+- the Font for code, output, prompts and the Prompt Editor;
 - the table style: Card, Lines of `table.mode`, or Card in monospace;
 - whether tables open Drawn or as Text;
 - whether drawn tables show Data Bars;
@@ -44,9 +45,13 @@ The settings file is `settings.json` in jake's configuration directory:
 A few settings exist only in the file, or take more values there than the
 menu offers:
 
-- `mono_font`, left empty, picks the first installed of JetBrains Mono, Fira
-  Code, Cascadia, Monaspace, SF Mono, Menlo, Consolas, DejaVu Sans Mono and
-  Liberation Mono, preferring their Nerd Font builds.
+- `mono_font` takes any installed font. The **Font** menu offers jake's
+  list and any monospace Nerd Font installed. Left empty, as **Automatic**
+  sets it, it picks the first installed Nerd Font build of JetBrains Mono,
+  Fira Code or Cascadia, then JetBrains Mono, Fira Code, Cascadia,
+  Monaspace, SF Mono, Menlo, Consolas, DejaVu Sans Mono and Liberation
+  Mono. Whatever the font, an installed Nerd Font draws the icons it lacks,
+  so prompt glyphs don't show as boxes.
 - `block_max_height` is the fraction of the Transcript a Block may take
   before it scrolls.
 - `table_width` is the columns `table` may use, or 0 for no limit. The menu

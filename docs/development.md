@@ -35,6 +35,24 @@ lists the files and the other settings.
 `ghostty-vt-sys` supports only macOS at run time so far. Its CI builds Linux
 and Windows, and that is all it promises for them.
 
+## The icon
+
+`assets/icon/jake.svg` is the icon as Windows and Linux show it, a tile that
+fills its square. `jake-macos.svg` is the same drawing on Apple's 824-pixel
+tile, with its shadow, on a 1024-pixel canvas. The PNGs and `jake.ico` are
+renderings of the two. Sizes up to 64 pixels are drawn with the bars snapped
+to whole pixels rather than scaled down from `jake.svg`, so they stay sharp.
+
+- On Windows, `build.rs` embeds `jake.ico` in `jake.exe` as icon resource 1,
+  which GPUI loads as the window icon. That needs the Windows SDK's `rc.exe`,
+  which Visual Studio installs. Without it the build still succeeds, and jake
+  has Windows' blank icon.
+- On macOS, jake sets its Dock icon from `jake-macos.png` when it starts,
+  since it runs as a bare binary rather than an app bundle.
+- On Linux, jake sets the X11 window icon and writes the desktop entry the
+  README describes. A build run with `cargo run` points that entry at
+  itself until the installed jake runs again.
+
 ## Logs
 
 jake logs warnings and errors to the terminal it was started from, except

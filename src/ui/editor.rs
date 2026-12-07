@@ -20,7 +20,7 @@ use gpui::{
 use nu_cli::{CompletionEngine, NuHighlighter, NuValidator};
 use reedline::{Highlighter as _, Suggestion, ValidationResult, Validator as _};
 
-use super::Look;
+use super::{Look, MonoText as _};
 use crate::engine::Snapshot;
 use crate::help::{Help, SignatureHelp};
 use crate::model::{Line, Span, TextStyle};
@@ -509,7 +509,7 @@ impl PromptEditor {
                     .cursor_pointer()
                     .child(
                         div()
-                            .font_family(look.mono_font.clone())
+                            .mono_text(look)
                             .text_color(palette.ink)
                             .whitespace_nowrap()
                             .child(item.display_value().to_string()),
@@ -710,7 +710,7 @@ impl PromptEditor {
                         )
                         .child(
                             div()
-                                .font_family(look.mono_font.clone())
+                                .mono_text(look)
                                 .text_color(palette.ink)
                                 .child(example.source.clone()),
                         )
@@ -755,7 +755,7 @@ impl PromptEditor {
                     .flex()
                     .flex_wrap()
                     .gap_x(look.cell_width)
-                    .font_family(look.mono_font.clone())
+                    .mono_text(look)
                     .text_color(palette.ink)
                     .children(parts),
             )
@@ -775,7 +775,7 @@ impl PromptEditor {
             )
             .children(signature.parameter.clone().map(|parameter| {
                 div()
-                    .font_family(look.mono_font.clone())
+                    .mono_text(look)
                     .text_size(look.font_size * 0.8)
                     .text_color(palette.faint)
                     .child(parameter)

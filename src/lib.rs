@@ -14,6 +14,7 @@ pub mod diff;
 pub mod engine;
 pub mod format;
 pub mod help;
+pub mod icon;
 pub mod live;
 pub mod model;
 pub mod notebook;

@@ -15,7 +15,7 @@ use gpui::{
     Window, div, px, uniform_list,
 };
 
-use super::Look;
+use super::{Look, MonoText as _};
 use crate::ask::{Aligned, Answer, LineQuestion, PickQuestion, Question};
 use crate::engine::Reply;
 use crate::model::BlockId;
@@ -505,7 +505,7 @@ impl Render for AskView {
             .flex()
             .flex_col()
             .gap_1()
-            .font_family(look.mono_font.clone())
+            .mono_text(&look)
             .text_size(look.font_size)
             .text_color(palette.ink);
         let said = match &self.state {

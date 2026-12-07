@@ -31,7 +31,7 @@ use super::inspector::{StageStrip, StripEvent, StripMode};
 use super::table::{TableEvent, TableView};
 use super::terminal::{TerminalEvent, TerminalView};
 use super::text::{TextEvent, TextKind, TextView, styled_line};
-use super::{Look, TableLines};
+use super::{Look, MonoFonts, MonoText as _, TableLines};
 use crate::chart::ChartRequest;
 use crate::copy::{self, Conversion};
 use crate::engine::{
@@ -1624,9 +1624,9 @@ impl Workspace {
             self.settings.table_width,
             self.settings.table_view == TableViewChoice::Text,
         );
-        let mono = Look::pick_mono_font(&self.settings.mono_font, cx);
+        let mono = MonoFonts::installed(&self.settings.mono_font, cx);
         let previous = cx.try_global::<Look>().cloned();
-        let mut look = Look::new(&self.settings, dark, mono.clone());
+        let mut look = Look::new(&self.settings, dark, &mono);
         if let Some(previous) = previous {
             look.table_lines = previous.table_lines;
             look.abbreviated_rows = previous.abbreviated_rows;
@@ -1640,7 +1640,7 @@ impl Workspace {
         let palette = look.palette.clone();
         Theme::update(cx, |theme| {
             theme.font_size = look.font_size;
-            theme.mono_font_family = mono.clone();
+            theme.mono_font_family = mono.family.clone();
             theme.mono_font_size = look.font_size;
             theme.colors.background = palette.canvas;
             theme.colors.foreground = palette.ink;
@@ -1656,7 +1656,7 @@ impl Workspace {
             theme.colors.status_bar_border = palette.border;
         });
         cx.set_global(look);
-        actions::install_menus(&self.settings, cx);
+        actions::install_menus(&self.settings, &mono.choices, cx);
         #[cfg(not(target_os = "macos"))]
         self.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx));
         self.editor.update(cx, |editor, cx| editor.rehighlight(cx));
@@ -2120,7 +2120,7 @@ impl Workspace {
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
-                                        .font_family(look.mono_font.clone())
+                                        .mono_text(&look)
                                         .text_size(look.font_size * 0.86)
                                         .text_color(palette.muted)
                                         .when(!entry.prompt.left.is_empty(), |this| {
@@ -2149,7 +2149,7 @@ impl Workspace {
                             div()
                                 .flex()
                                 .items_start()
-                                .font_family(look.mono_font.clone())
+                                .mono_text(&look)
                                 .text_size(look.font_size)
                                 .line_height(look.line_height())
                                 .font_weight(FontWeight::MEDIUM)
@@ -2199,19 +2199,14 @@ impl Workspace {
                     .gap_3()
                     .min_w_0()
                     .flex_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(palette.ink)
-                            .child("jake"),
-                    )
+                    .child(app_title(&look))
                     .children(self.menu_bar_element())
                     .child(
                         div()
                             .min_w_0()
                             .text_size(look.font_size * 0.85)
                             .text_color(palette.muted)
-                            .font_family(look.mono_font.clone())
+                            .mono_text(&look)
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .child(self.cwd.clone()),
@@ -2410,7 +2405,7 @@ impl Workspace {
                     div()
                         .flex()
                         .gap_3()
-                        .font_family(look.mono_font.clone())
+                        .mono_text(&look)
                         .text_size(look.font_size * 0.86)
                         .text_color(palette.muted)
                         .child(div().flex_1().min_w_0().child(self.render_lines(
@@ -2424,7 +2419,7 @@ impl Workspace {
                     div()
                         .flex()
                         .items_start()
-                        .font_family(look.mono_font.clone())
+                        .mono_text(&look)
                         .text_size(look.font_size)
                         .line_height(look.line_height())
                         .child(
@@ -2513,7 +2508,7 @@ impl Workspace {
                     .min_w_0()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .font_family(look.mono_font.clone())
+                    .mono_text(&look)
                     .child(self.cwd.clone()),
             )
             .when_some(selection, |this, selection| this.child(selection))
@@ -2528,6 +2523,42 @@ impl Workspace {
                 None => format!("nu {}", self.nu_version),
             })
     }
+}
+
+/// jake's name at the start of the title bar. On macOS the app menu lives in
+/// the system's menu bar, so the name is a label; elsewhere it opens the app
+/// menu, ahead of the title bar's own menu bar.
+fn app_title(look: &Look) -> AnyElement {
+    #[cfg(target_os = "macos")]
+    return div()
+        .font_weight(FontWeight::BOLD)
+        .text_color(look.palette.ink)
+        .child("jake")
+        .into_any_element();
+    #[cfg(not(target_os = "macos"))]
+    div()
+        // Clicks open the menu rather than drag the window.
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            Button::new("app-menu")
+                .ghost()
+                .small()
+                .compact()
+                .label("jake")
+                .font_weight(FontWeight::BOLD)
+                .text_color(look.palette.ink)
+                .dropdown_menu(|menu, _, _| {
+                    actions::app_menu()
+                        .items
+                        .into_iter()
+                        .fold(menu, |menu, item| match item {
+                            gpui::MenuItem::Action { name, action, .. } => menu.menu(name, action),
+                            gpui::MenuItem::Separator => menu.separator(),
+                            gpui::MenuItem::Submenu(_) | gpui::MenuItem::SystemMenu(_) => menu,
+                        })
+                }),
+        )
+        .into_any_element()
 }
 
 /// The prompt indicator, or `> ` before the session has drawn one.
@@ -2583,6 +2614,17 @@ impl Render for Workspace {
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 if let Some(table) = this.selected_table.take() {
                     table.update(cx, |table, cx| table.clear_selection(cx));
+                }
+            }))
+            // A click no view inside takes, which would focus the workspace,
+            // focuses the prompt editor instead, so typing starts at once.
+            // Views that keep focus, such as a Terminal Block, prevent default
+            // first; preventing it here stops the workspace taking focus.
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                if !window.default_prevented() {
+                    window.prevent_default();
+                    this.editor
+                        .update(cx, |editor, cx| editor.focus(window, cx));
                 }
             }))
             .on_action(|_: &actions::CloseWindow, window, _| window.remove_window())
@@ -2816,6 +2858,11 @@ impl Render for Workspace {
                 let path = this.config_path(true);
                 this.open_in_system(path, cx)
             }))
+            .on_action(
+                cx.listener(|this, font: &actions::SetMonoFont, window, cx| {
+                    this.change_settings(window, cx, |s| s.mono_font = font.0.to_string())
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &actions::OpenSettingsFile, window, cx| {
                     if let Err(err) = this.settings.save() {

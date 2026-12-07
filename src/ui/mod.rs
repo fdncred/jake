@@ -15,16 +15,17 @@ mod text;
 mod workspace;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{Icon, Sizable as _};
 use gpui::{
-    App, Bounds, EntityId, Font, FontFeatures, FontStyle, FontWeight, Global, Hsla,
+    App, Bounds, EntityId, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Global, Hsla,
     InteractiveElement, IntoElement, ListOffset, ListState, ParentElement, Pixels, Point,
-    ScrollEvent, ScrollHandle, SharedString, Styled as _, UniformListScrollHandle, Window, canvas,
-    fill, linear_color_stop, linear_gradient, point, px, size,
+    ScrollEvent, ScrollHandle, SharedString, Styled, UniformListScrollHandle, Window, canvas, fill,
+    linear_color_stop, linear_gradient, point, px, size,
 };
 use nu_protocol::TableMode;
 
@@ -367,15 +368,19 @@ fn edge_fades(
     .size_0()
 }
 
-/// Monospace fonts to try, best first. Nerd Font variants come early since
-/// nushell prompts often draw their glyphs.
-const MONO_FONTS: [&str; 13] = [
+/// Monospace fonts to try, best first. Every Nerd Font build comes before
+/// any plain font, since nushell prompts often draw their glyphs. Nerd Fonts
+/// shortens `... Nerd Font Mono` to `... NFM` on Windows.
+const MONO_FONTS: [&str; 16] = [
     "JetBrainsMono Nerd Font Mono",
-    "JetBrains Mono",
+    "JetBrainsMono NFM",
     "FiraCode Nerd Font Mono",
-    "Fira Code",
+    "FiraCode NFM",
     "CaskaydiaMono Nerd Font Mono",
+    "CaskaydiaMono NFM",
     "Cascadia Mono NF",
+    "JetBrains Mono",
+    "Fira Code",
     "Cascadia Mono",
     "Monaspace Neon",
     "SF Mono",
@@ -385,6 +390,9 @@ const MONO_FONTS: [&str; 13] = [
     "Liberation Mono",
 ];
 
+/// The Nerd Font that holds only the icons, the best to fall back on.
+const SYMBOLS_NERD_FONT: &str = "Symbols Nerd Font Mono";
+
 /// The monospace font the OS always has.
 #[cfg(target_os = "macos")]
 const SYSTEM_MONO_FONT: &str = "Menlo";
@@ -393,12 +401,112 @@ const SYSTEM_MONO_FONT: &str = "Consolas";
 #[cfg(not(any(target_os = "macos", windows)))]
 const SYSTEM_MONO_FONT: &str = "DejaVu Sans Mono";
 
-/// Fonts to fall back on for glyphs the chosen monospace font lacks.
-const FALLBACK_FONTS: [&str; 3] = [
-    "Symbols Nerd Font Mono",
-    "FiraCode Nerd Font Mono",
-    SYSTEM_MONO_FONT,
-];
+/// Whether a font family is a Nerd Font build, which draws the icons
+/// prompts use.
+fn is_nerd_font(family: &str) -> bool {
+    family.contains("Nerd Font") || [" NF", " NFM", " NFP"].iter().any(|s| family.ends_with(s))
+}
+
+/// Whether a font family is a monospace Nerd Font build worth offering as
+/// the font, rather than a proportional or icons-only one.
+fn is_nerd_mono(family: &str) -> bool {
+    !family.starts_with("Symbols")
+        && [" Nerd Font Mono", " NFM", " NF"]
+            .iter()
+            .any(|s| family.ends_with(s))
+}
+
+/// The monospace fonts installed, and the one jake draws code, output and
+/// prompts in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MonoFonts {
+    /// What the Settings menu offers: jake's list, then any other monospace
+    /// Nerd Font, then the chosen font, as installed.
+    pub choices: Vec<SharedString>,
+    /// The font in use.
+    pub family: SharedString,
+    /// Fonts for the glyphs `family` lacks: an installed Nerd Font, so
+    /// prompt icons never draw as boxes, then the system's monospace font.
+    pub fallbacks: FontFallbacks,
+}
+
+impl MonoFonts {
+    /// Reads the installed fonts and picks from them.
+    ///
+    /// # Arguments
+    ///
+    /// * `preferred` - The font the user chose, or empty for the best one.
+    /// * `cx` - The app, for the installed fonts.
+    pub fn installed(preferred: &str, cx: &App) -> Self {
+        Self::new(preferred, &cx.text_system().all_font_names())
+    }
+
+    /// Picks `preferred` when it is installed, otherwise the first installed
+    /// font of jake's list, otherwise the system's.
+    ///
+    /// # Arguments
+    ///
+    /// * `preferred` - The font the user chose, or empty for the best one.
+    /// * `installed` - The installed font families, in any order.
+    pub fn new(preferred: &str, installed: &[String]) -> Self {
+        let installed: HashSet<&str> = installed.iter().map(String::as_str).collect();
+        let family = std::iter::once(preferred)
+            .chain(MONO_FONTS)
+            .find(|name| installed.contains(name))
+            .unwrap_or(SYSTEM_MONO_FONT);
+        let mut nerd_monos: Vec<&str> = installed
+            .iter()
+            .copied()
+            .filter(|name| is_nerd_mono(name) && !MONO_FONTS.contains(name))
+            .collect();
+        // A `HashSet` iterates in no fixed order; the menu wants one.
+        nerd_monos.sort_unstable();
+        let mut choices: Vec<SharedString> = MONO_FONTS
+            .into_iter()
+            .filter(|name| installed.contains(name))
+            .chain(nerd_monos)
+            .map(|name| SharedString::from(name.to_string()))
+            .collect();
+        if !choices.iter().any(|choice| choice.as_ref() == family) {
+            choices.push(family.to_string().into());
+        }
+        // The icons-only font, then a monospace build, so icons keep to the
+        // grid; by name among equals, for the same pick on every run.
+        let nerd = installed
+            .iter()
+            .copied()
+            .filter(|name| is_nerd_font(name))
+            .min_by_key(|name| (*name != SYMBOLS_NERD_FONT, !is_nerd_mono(name), *name));
+        let fallbacks = nerd
+            .into_iter()
+            .chain([SYSTEM_MONO_FONT])
+            .map(str::to_string)
+            .collect();
+        Self {
+            choices,
+            family: family.to_string().into(),
+            fallbacks: FontFallbacks::from_fonts(fallbacks),
+        }
+    }
+}
+
+/// Styles text in jake's monospace font, with the fonts that fill its gaps.
+pub trait MonoText: Styled + Sized {
+    /// Sets the monospace font and its fallbacks for this element and its
+    /// children.
+    ///
+    /// # Arguments
+    ///
+    /// * `look` - The look, for the font.
+    fn mono_text(mut self, look: &Look) -> Self {
+        let style = self.text_style();
+        style.font_family = Some(look.mono_font.clone());
+        style.font_fallbacks = Some(look.mono_fallbacks.clone());
+        self
+    }
+}
+
+impl<T: Styled> MonoText for T {}
 
 /// The lines of a table drawn in [`TableStyle::Lines`], read from
 /// `$env.config.table.mode`.
@@ -456,8 +564,11 @@ pub struct Look {
     pub palette: Palette,
     /// The interface font.
     pub ui_font: SharedString,
-    /// The monospace font for code, text output and monospace tables.
+    /// The monospace font for code, text output, prompts and monospace
+    /// tables.
     pub mono_font: SharedString,
+    /// The fonts for glyphs `mono_font` lacks.
+    pub mono_fallbacks: FontFallbacks,
     /// Base text size.
     pub font_size: Pixels,
     /// How tables are drawn.
@@ -487,13 +598,14 @@ impl Look {
     ///
     /// * `settings` - The user's settings.
     /// * `dark` - Whether to draw dark.
-    /// * `mono_font` - The monospace font to use.
-    pub fn new(settings: &Settings, dark: bool, mono_font: SharedString) -> Self {
+    /// * `mono` - The monospace font to use.
+    pub fn new(settings: &Settings, dark: bool, mono: &MonoFonts) -> Self {
         let font_size = px(settings.font_size);
         Self {
             palette: Palette::for_dark(dark),
             ui_font: ".SystemUIFont".into(),
-            mono_font,
+            mono_font: mono.family.clone(),
+            mono_fallbacks: mono.fallbacks.clone(),
             font_size,
             table_style: settings.table_style,
             table_lines: TableLines::from_mode(TableMode::Rounded),
@@ -516,9 +628,7 @@ impl Look {
         Font {
             family: self.mono_font.clone(),
             features: FontFeatures::default(),
-            fallbacks: Some(gpui::FontFallbacks::from_fonts(
-                FALLBACK_FONTS.iter().map(|name| name.to_string()).collect(),
-            )),
+            fallbacks: Some(self.mono_fallbacks.clone()),
             weight: FontWeight::NORMAL,
             style: FontStyle::Normal,
         }
@@ -539,27 +649,15 @@ impl Look {
         }
     }
 
-    /// Picks the first installed monospace font from `preferred`, then
-    /// jake's list.
-    ///
-    /// # Arguments
-    ///
-    /// * `preferred` - The font the user chose, or empty.
-    /// * `cx` - The app, for the installed fonts.
-    pub fn pick_mono_font(preferred: &str, cx: &App) -> SharedString {
-        let installed = cx.text_system().all_font_names();
-        std::iter::once(preferred)
-            .chain(MONO_FONTS)
-            .find(|name| !name.is_empty() && installed.iter().any(|font| font == name))
-            .unwrap_or(SYSTEM_MONO_FONT)
-            .to_string()
-            .into()
-    }
-
     /// A look for tests, which never touch fonts.
     #[cfg(test)]
     pub fn test() -> Self {
-        Self::new(&Settings::default(), false, "Menlo".into())
+        let mono = MonoFonts {
+            choices: Vec::new(),
+            family: "Menlo".into(),
+            fallbacks: FontFallbacks::default(),
+        };
+        Self::new(&Settings::default(), false, &mono)
     }
 }
 
@@ -632,6 +730,80 @@ mod tests {
         assert!(!at_top.can_scroll(px(10.)));
         assert!(at_bottom.can_scroll(px(10.)));
         assert!(!at_bottom.can_scroll(px(-10.)));
+    }
+
+    fn installed(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_nerd_font_wins_over_a_plain_font_listed_before_it() {
+        let fonts = installed(&["Arial", "JetBrains Mono", "Cascadia Mono NF", "Consolas"]);
+
+        let mono = MonoFonts::new("", &fonts);
+
+        assert_eq!(mono.family, "Cascadia Mono NF");
+        assert_eq!(
+            mono.fallbacks.fallback_list(),
+            ["Cascadia Mono NF", SYSTEM_MONO_FONT]
+        );
+    }
+
+    #[test]
+    fn the_chosen_font_wins_and_is_offered_when_installed() {
+        let fonts = installed(&["Hack", "JetBrains Mono", "Symbols Nerd Font Mono"]);
+
+        let chosen = MonoFonts::new("Hack", &fonts);
+        let missing = MonoFonts::new("Iosevka", &fonts);
+
+        assert_eq!(chosen.family, "Hack");
+        assert_eq!(chosen.choices, ["JetBrains Mono", "Hack"]);
+        assert_eq!(
+            chosen.fallbacks.fallback_list(),
+            [SYMBOLS_NERD_FONT, SYSTEM_MONO_FONT],
+            "the icons-only Nerd Font is the best fallback"
+        );
+        assert_eq!(missing.family, "JetBrains Mono");
+    }
+
+    #[test]
+    fn other_monospace_nerd_fonts_are_offered_in_order() {
+        let fonts = installed(&[
+            "Hack Nerd Font Mono",
+            "Hack Nerd Font Propo",
+            "FiraCode Nerd Font Mono",
+            "Cascadia Code NF",
+            "Symbols Nerd Font Mono",
+        ]);
+
+        let mono = MonoFonts::new("", &fonts);
+
+        assert_eq!(
+            mono.choices,
+            [
+                "FiraCode Nerd Font Mono",
+                "Cascadia Code NF",
+                "Hack Nerd Font Mono"
+            ]
+        );
+    }
+
+    #[test]
+    fn without_known_fonts_the_system_font_draws() {
+        let mono = MonoFonts::new("", &installed(&["Arial"]));
+
+        assert_eq!(mono.family, SYSTEM_MONO_FONT);
+        assert_eq!(mono.fallbacks.fallback_list(), [SYSTEM_MONO_FONT]);
+    }
+
+    #[test]
+    fn nerd_font_names_are_recognized() {
+        assert!(is_nerd_font("JetBrainsMono NFM"));
+        assert!(is_nerd_font("Hack Nerd Font Propo"));
+        assert!(!is_nerd_font("JetBrains Mono"));
+        assert!(is_nerd_mono("Cascadia Mono NF"));
+        assert!(!is_nerd_mono("Hack Nerd Font Propo"));
+        assert!(!is_nerd_mono("Symbols Nerd Font Mono"));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, uniform_list,
 };
 
-use super::Look;
+use super::{Look, MonoText as _};
 use crate::ask::{Case, Choices};
 use crate::help::Command;
 
@@ -157,7 +157,7 @@ impl CommandSearch {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .font_family(look.mono_font.clone())
+                                .mono_text(look)
                                 .text_color(palette.ink)
                                 .child(command.name.clone()),
                         )

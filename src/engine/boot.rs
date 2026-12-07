@@ -301,12 +301,28 @@ fn seed_lib_dirs(engine_state: &mut EngineState) -> Result<()> {
 
 /// jake draws colors itself, so `use_ansi_coloring: auto` must mean on even
 /// though no output is a terminal. An explicit `false` stays off.
-fn force_color(engine_state: &mut EngineState) {
+///
+/// Assigning any `$env.config` key, as prompt hooks often do, rebuilds the
+/// config from the `$env.config` record, so the record says `true` too.
+/// Call again after merging a Stack, since `$env.config = {...}` can bring
+/// `auto` back.
+pub(crate) fn force_color(engine_state: &mut EngineState) {
     let config = engine_state.get_config();
-    if matches!(config.use_ansi_coloring, UseAnsiColoring::Auto) {
-        let mut config = config.as_ref().clone();
-        config.use_ansi_coloring = UseAnsiColoring::True;
-        engine_state.set_config(config);
+    if !matches!(config.use_ansi_coloring, UseAnsiColoring::Auto) {
+        return;
+    }
+    let mut config = config.as_ref().clone();
+    config.use_ansi_coloring = UseAnsiColoring::True;
+    engine_state.set_config(config);
+    if let Some(Value::Record {
+        val, internal_span, ..
+    }) = engine_state.get_env_var("config")
+    {
+        let span = *internal_span;
+        // `into_owned` copies the shared record, leaving other holders intact.
+        let mut record = val.clone().into_owned();
+        record.insert("use_ansi_coloring", Value::bool(true, span));
+        engine_state.add_env_var("config".into(), Value::record(record, span));
     }
 }
 

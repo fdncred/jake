@@ -15,7 +15,7 @@ use gpui::{
     Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
-use super::Look;
+use super::{Look, MonoText as _};
 use crate::scope::{Change, Item, Section};
 
 /// How wide the panel is.
@@ -211,7 +211,7 @@ impl ScopePanel {
                                     .max_w(px(WIDTH * 0.45))
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .font_family(look.mono_font.clone())
+                                    .mono_text(look)
                                     .text_size(look.font_size * 0.86)
                                     .text_color(palette.ink)
                                     .child(item.name.clone()),
@@ -232,7 +232,7 @@ impl ScopePanel {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .font_family(look.mono_font.clone())
+                                    .mono_text(look)
                                     .text_size(look.font_size * 0.8)
                                     .text_color(palette.muted)
                                     .child(item.preview.clone()),

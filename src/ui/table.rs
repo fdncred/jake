@@ -21,7 +21,7 @@ use gpui::{
 use nu_protocol::Value;
 use unicode_width::UnicodeWidthStr;
 
-use super::Look;
+use super::{Look, MonoText as _};
 use crate::chart::Extent;
 use crate::diff::{Mark, Marks};
 use crate::model::{Align, BlockId, Cell, CellRange, Column, Row, Table, TableKind};
@@ -330,7 +330,7 @@ impl TableView {
             .flex_wrap()
             .items_center()
             .gap_1()
-            .font_family(look.mono_font.clone())
+            .mono_text(look)
             .text_size(look.font_size * 0.85);
         for level in 0..depth {
             trail = trail
@@ -1520,7 +1520,7 @@ impl Render for TableView {
             Some(explorer) => Some(self.render_trail(explorer, &look, cx)),
             None => self.title.clone().map(|title| {
                 div()
-                    .font_family(look.mono_font.clone())
+                    .mono_text(&look)
                     .text_size(look.font_size * 0.85)
                     .text_color(palette.muted)
                     .child(title)

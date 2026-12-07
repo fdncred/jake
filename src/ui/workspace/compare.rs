@@ -16,8 +16,8 @@ use super::{BlockView, Entry, EntryKind, EntryState, Workspace};
 use crate::diff::{self, Comparison, Side, TableComparison};
 use crate::engine::Status;
 use crate::model::{EntryId, Line, Paint, Span, TextStyle, plain_text};
-use crate::ui::Look;
 use crate::ui::text::{TextKind, TextView};
+use crate::ui::{Look, MonoText as _};
 
 /// A result picked to compare, waiting for the one to compare it with.
 pub(super) struct Pick {
@@ -243,12 +243,7 @@ impl Workspace {
                 .text_size(look.font_size * 0.8)
                 .text_color(palette.muted)
                 .child(div().text_color(palette.accent).child("Comparing"))
-                .child(
-                    div()
-                        .font_family(look.mono_font.clone())
-                        .text_color(palette.ink)
-                        .child(source),
-                )
+                .child(div().mono_text(look).text_color(palette.ink).child(source))
                 .child("\u{00b7} pick Compare on another Entry")
                 .child(
                     Button::new("compare-cancel")

@@ -12,8 +12,9 @@ use gpui::{
     point, px, size,
 };
 use jake::engine::BootOptions;
+use jake::icon;
 use jake::settings::Settings;
-use jake::ui::{Look, Workspace, actions};
+use jake::ui::{Look, MonoFonts, Workspace, actions};
 
 gpui::assets::icon_assets!(
     ExtraIcons,
@@ -99,12 +100,9 @@ fn main() {
         .run(move |cx: &mut App| {
             gpui::init(cx);
             actions::bind_keys(cx);
-            cx.set_global(Look::new(
-                &settings,
-                false,
-                Look::pick_mono_font(&settings.mono_font, cx),
-            ));
-            actions::install_menus(&settings, cx);
+            let mono = MonoFonts::installed(&settings.mono_font, cx);
+            cx.set_global(Look::new(&settings, false, &mono));
+            actions::install_menus(&settings, &mono.choices, cx);
             cx.on_action(|_: &actions::Quit, cx| cx.quit());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -116,6 +114,13 @@ fn main() {
                 cfg!(feature = "snapshot") && std::env::var_os("JAKE_SNAPSHOT").is_some();
             if !snapshot {
                 cx.activate(true);
+            }
+            #[cfg(target_os = "macos")]
+            icon::set_dock_icon();
+            // Off the main thread: it reads and maybe writes a few files.
+            #[cfg(target_os = "linux")]
+            if !snapshot {
+                std::thread::spawn(icon::install_desktop_entry);
             }
 
             // Development snapshots must not write to the user's history.
@@ -132,6 +137,9 @@ fn main() {
                     traffic_light_position: Some(point(px(12.), px(14.))),
                     ..TitleBar::title_bar_options()
                 }),
+                app_id: Some(icon::APP_ID.into()),
+                #[cfg(target_os = "linux")]
+                icon: icon::window_icon(),
                 ..TitleBar::window_options()
             };
             let workspace = std::rc::Rc::new(std::cell::RefCell::new(None));

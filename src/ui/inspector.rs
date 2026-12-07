@@ -16,7 +16,7 @@ use gpui::{
 };
 use nu_protocol::{ShellError, Value};
 
-use super::Look;
+use super::{Look, MonoText as _};
 use crate::engine::Snapshot;
 use crate::stages::{Output, Pipeline, Probe, Stage, StageError};
 
@@ -345,7 +345,7 @@ impl StageStrip {
             .bg(background)
             .child(
                 div()
-                    .font_family(look.mono_font.clone())
+                    .mono_text(look)
                     .text_color(palette.ink)
                     .child(stage.label.clone()),
             )

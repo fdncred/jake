@@ -547,6 +547,8 @@ impl Session {
 
     /// `env_change` and `pre_prompt` hooks, which run before each prompt.
     fn prepare_prompt(&mut self) -> Prompt {
+        // Before the hooks too, which may build prompt pieces themselves.
+        boot::force_color(&mut self.engine_state);
         prompt::begin(&self.engine_state);
         let env_change = self.engine_state.get_config().hooks.env_change.clone();
         if let Err(err) =
@@ -560,6 +562,7 @@ impl Session {
         if let Err(err) = self.engine_state.merge_env(&mut self.stack) {
             self.report(&err);
         }
+        boot::force_color(&mut self.engine_state);
         prompt::update(&self.engine_state, &self.stack, &self.bridge)
     }
 
@@ -812,6 +815,49 @@ mod tests {
         assert_eq!(crate::model::plain_text(&configured.left), "configured");
         assert_eq!(crate::model::plain_text(&[configured.indicator]), "I> ");
         assert_eq!(crate::model::plain_text(&legacy.left), "legacy");
+    }
+
+    #[test]
+    fn colors_stay_on_after_config_changes() {
+        let (mut session, receiver) = session();
+        // `auto` would otherwise read the parent's CLICOLOR, which may be on.
+        session
+            .engine_state
+            .add_env_var("CLICOLOR".into(), Value::string("0", Span::unknown()));
+
+        session.run_entry(
+            EntryId(1),
+            r#"$env.config.table.mode = "light"
+            $env.config.prompt.left = {|| config use-colors | into string }
+            if not (config use-colors) { error make { msg: "colors off" } }"#,
+        );
+
+        let events = events(&receiver);
+        let finished = finished(&events);
+        assert_eq!(finished.status, Status::Done);
+        assert_eq!(crate::model::plain_text(&finished.prompt.left), "true");
+    }
+
+    #[test]
+    fn hooks_see_colors_on_after_config_is_replaced() {
+        let (mut session, receiver) = session();
+        session
+            .engine_state
+            .add_env_var("CLICOLOR".into(), Value::string("0", Span::unknown()));
+
+        session.run_entry(
+            EntryId(1),
+            r#"$env.config = ($env.config | merge {
+                use_ansi_coloring: auto
+                hooks: { pre_prompt: [{|| $env.HOOK_COLORS = (config use-colors) }] }
+                prompt: { left: {|| $env.HOOK_COLORS | into string } }
+            })"#,
+        );
+
+        let events = events(&receiver);
+        let finished = finished(&events);
+        assert_eq!(finished.status, Status::Done);
+        assert_eq!(crate::model::plain_text(&finished.prompt.left), "true");
     }
 
     #[test]

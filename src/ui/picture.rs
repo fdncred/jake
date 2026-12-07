@@ -14,7 +14,7 @@ use gpui::{
 use image::RgbaImage;
 use unicode_width::UnicodeWidthStr;
 
-use super::Look;
+use super::{Look, MonoText as _};
 use crate::picture::{self, PictureError};
 
 /// The space around the Block.
@@ -121,7 +121,7 @@ impl Render for PictureView {
                 .children(self.caption.clone().map(|caption| {
                     div()
                         .whitespace_nowrap()
-                        .font_family(look.mono_font.clone())
+                        .mono_text(&look)
                         .text_size(look.font_size)
                         .line_height(look.line_height())
                         .text_color(palette.muted)

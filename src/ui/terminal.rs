@@ -18,8 +18,8 @@ use gpui::{
 use jake_term::keys::{Key, encode, encode_paste};
 use jake_term::{Size, Snapshot};
 
-use super::Look;
 use super::text::styled_line;
+use super::{Look, MonoText as _};
 use crate::model::{BlockId, LiveTerminal, terminal_row};
 
 /// The key context terminal blocks set, so keys a program reads itself
@@ -258,7 +258,7 @@ impl Render for TerminalView {
                 cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
             )
             .w_full()
-            .font_family(look.mono_font.clone())
+            .mono_text(&look)
             .text_size(look.font_size)
             .line_height(line_height)
             .text_color(palette.ink)

@@ -42,6 +42,10 @@ A few things differ because jake is a GUI app:
 - Whatever Nushell or a plugin writes to stdout or stderr is collected and
   shown in the Transcript, and copied to the original stderr for whoever
   launched jake.
+- No output is a terminal, but jake draws colors itself, so
+  `use_ansi_coloring: auto` means on: jake sets `$env.config.use_ansi_coloring`
+  to `true`, which stays when a hook or Entry changes `$env.config`. An
+  explicit `false` stays off.
 - `PAGER` and `GIT_PAGER` default to `cat` unless set. Windows has no `cat`,
   so there only `GIT_PAGER` does.
 - On Windows a release build has no console. jake keeps a hidden one, an
