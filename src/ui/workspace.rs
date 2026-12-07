@@ -46,7 +46,7 @@ use crate::settings::{
     CopyFormat, FONT_SIZE_RANGE, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice, ThemeChoice,
     table_width_label,
 };
-use crate::stages::{self, Pipeline};
+use crate::stages::{self, Output, Pipeline};
 
 mod command_search;
 mod compare;
@@ -963,14 +963,14 @@ impl Workspace {
     fn show_stage_output(
         &mut self,
         entry: EntryId,
-        shown: Option<(usize, Arc<Value>)>,
+        shown: Option<(usize, Output)>,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.position(entry) else {
             return;
         };
         let asked = &self.entries[index];
-        let (Some((stage, value)), Some(snapshot), Some(pipeline)) =
+        let (Some((stage, output)), Some(snapshot), Some(pipeline)) =
             (shown, asked.snapshot.clone(), asked.pipeline.clone())
         else {
             self.hide_stage_output(index, cx);
@@ -989,10 +989,16 @@ impl Workspace {
             pipeline.stages[stage].label
         )
         .into();
-        let for_body = value.clone();
+        let value = output.value.clone();
+        // The metadata names the columns that hold paths, which LS_COLORS
+        // colors, as it does in the result.
         let body = cx.background_spawn(async move {
-            crate::format::Formatter::new(&snapshot.engine_state, &snapshot.stack, None)
-                .body(&for_body)
+            crate::format::Formatter::new(
+                &snapshot.engine_state,
+                &snapshot.stack,
+                output.metadata.as_deref(),
+            )
+            .body(&output.value)
         });
         cx.spawn(async move |this, cx| {
             let body = body.await;

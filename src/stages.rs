@@ -460,6 +460,9 @@ pub struct Output {
     pub value: Arc<Value>,
     /// Whether a list had more items than were kept.
     pub truncated: bool,
+    /// The metadata it came with, such as the columns of `ls` that hold
+    /// paths, which `LS_COLORS` colors.
+    pub metadata: Option<Arc<PipelineMetadata>>,
 }
 
 impl Output {
@@ -515,8 +518,8 @@ pub struct Probe {
     engine_state: EngineState,
     stack: Stack,
     pipeline: Arc<Pipeline>,
-    /// What the last Stage run passed on, and its metadata.
-    last: Option<(Value, Option<PipelineMetadata>)>,
+    /// What the last Stage run passed on.
+    last: Option<Output>,
     /// The next Stage to run.
     next: usize,
 }
@@ -570,22 +573,21 @@ impl Probe {
                 self.eval(pipeline.prelude_text(), PipelineData::empty())?;
             }
             let input = match self.last.take() {
-                Some((value, metadata)) => PipelineData::value(value, metadata),
+                Some(last) => PipelineData::value(
+                    Arc::unwrap_or_clone(last.value),
+                    last.metadata.map(Arc::unwrap_or_clone),
+                ),
                 None => PipelineData::empty(),
             };
-            let (output, metadata) = self.eval(pipeline.stage_text(index), input)?;
-            self.last = Some((Value::clone(&output.value), metadata));
+            let output = self.eval(pipeline.stage_text(index), input)?;
+            self.last = Some(output.clone());
             Ok(output)
         });
         Some((index, result))
     }
 
     /// Parses and runs `source` on `input`, keeping what it defines.
-    fn eval(
-        &mut self,
-        source: &str,
-        input: PipelineData,
-    ) -> Result<(Output, Option<PipelineMetadata>), StageError> {
+    fn eval(&mut self, source: &str, input: PipelineData) -> Result<Output, StageError> {
         let (block, delta) = {
             let mut working_set = StateWorkingSet::new(&self.engine_state);
             let block = parse(&mut working_set, Some("stage"), source.as_bytes(), false);
@@ -602,23 +604,23 @@ impl Probe {
             input,
         )?
         .body;
-        let metadata = data.metadata_ref().cloned();
-        Ok((collect(data)?, metadata))
+        Ok(collect(data)?)
     }
 }
 
 /// Collects what a Stage passed on, keeping at most [`ROW_LIMIT`] items of a
 /// list and [`BYTE_LIMIT`] bytes of a stream.
 fn collect(data: PipelineData) -> Result<Output, ShellError> {
-    let whole = |value: Value| Output {
+    let whole = |value: Value, metadata: Option<PipelineMetadata>| Output {
         value: Arc::new(value),
         truncated: false,
+        metadata: metadata.map(Arc::new),
     };
     match data {
-        PipelineData::Empty => Ok(whole(Value::nothing(nu_protocol::Span::unknown()))),
+        PipelineData::Empty => Ok(whole(Value::nothing(nu_protocol::Span::unknown()), None)),
         PipelineData::Value(Value::Error { error, .. }, _) => Err(*error),
-        PipelineData::Value(value, _) => Ok(whole(value)),
-        PipelineData::ListStream(stream, _) => {
+        PipelineData::Value(value, metadata) => Ok(whole(value, metadata)),
+        PipelineData::ListStream(stream, metadata) => {
             let span = stream.span();
             let mut values = Vec::new();
             let mut truncated = false;
@@ -635,9 +637,10 @@ fn collect(data: PipelineData) -> Result<Output, ShellError> {
             Ok(Output {
                 value: Arc::new(Value::list(values, span)),
                 truncated,
+                metadata: metadata.map(Arc::new),
             })
         }
-        PipelineData::ByteStream(stream, _) => {
+        PipelineData::ByteStream(stream, metadata) => {
             let span = stream.span();
             let binary = stream.type_() == ByteStreamType::Binary;
             let mut bytes = Vec::new();
@@ -654,7 +657,7 @@ fn collect(data: PipelineData) -> Result<Output, ShellError> {
             } else {
                 Value::string(String::from_utf8_lossy(&bytes), span)
             };
-            Ok(whole(value))
+            Ok(whole(value, metadata))
         }
     }
 }
@@ -979,6 +982,35 @@ mod tests {
                 Ok("2 rows".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn each_stage_keeps_the_path_columns_it_passes_on() {
+        let snapshot = snapshot();
+        let pipeline = split(
+            &snapshot.engine_state,
+            "[[name size]; [b 2kb] [a 1kb]] | metadata set --path-columns [name] \
+             | where size < 200kb | sort-by size | first 1",
+        )
+        .expect("five stages");
+        let mut probe = Probe::new(
+            &snapshot,
+            Arc::new(pipeline),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        probe.step().expect("a first stage").1.expect("a table");
+        let path_columns = std::iter::from_fn(|| probe.step())
+            .map(|(_, output)| {
+                output
+                    .expect("each stage runs")
+                    .metadata
+                    .map(|metadata| metadata.path_columns.clone())
+            })
+            .collect::<Vec<_>>();
+
+        let named = Some(vec!["name".to_string()]);
+        assert_eq!(path_columns, vec![named; 4]);
     }
 
     #[test]

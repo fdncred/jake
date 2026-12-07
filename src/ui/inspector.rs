@@ -49,8 +49,8 @@ pub enum StripMode {
 /// What the strip tells the workspace.
 #[derive(Clone, Debug)]
 pub enum StripEvent {
-    /// Show what a Stage passed on, as `(index, value)`, or nothing.
-    Show(Option<(usize, Arc<Value>)>),
+    /// Show what a Stage passed on, as `(index, output)`, or nothing.
+    Show(Option<(usize, Output)>),
     /// The strip's height may have changed.
     Resized,
 }
@@ -110,6 +110,7 @@ impl StageStrip {
             *last = StageStatus::Done(Output {
                 value,
                 truncated: false,
+                metadata: None,
             });
         }
         let deadline = (mode == StripMode::Live).then(|| {
@@ -241,7 +242,7 @@ impl StageStrip {
             cx.emit(StripEvent::Show(None));
         } else {
             self.shown = Some(index);
-            cx.emit(StripEvent::Show(Some((index, output.value.clone()))));
+            cx.emit(StripEvent::Show(Some((index, output.clone()))));
         }
         cx.notify();
     }
