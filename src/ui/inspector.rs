@@ -380,10 +380,8 @@ impl StageStrip {
                     .into_any_element(),
                 Some(
                     format!(
-                        "Not previewed: `{}` {}. Only built-in commands that read and compute \
-                         run as you type",
-                        hold.text,
-                        hold.kind.description(),
+                        "Not previewed: {}. Only commands that read and compute run as you type",
+                        hold.reason(),
                     )
                     .into(),
                 ),

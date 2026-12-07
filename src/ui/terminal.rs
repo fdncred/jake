@@ -248,7 +248,7 @@ impl Render for TerminalView {
         let width = look.cell_width * f32::from(self.screen.size.cols);
         let focused = self.focus.is_focused(window);
 
-        div()
+        let area = div()
             .id(("terminal", self.id.0))
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
@@ -285,12 +285,14 @@ impl Render for TerminalView {
                 .track_scroll(&self.scroll)
                 .h(height)
                 .min_w(width),
-            )
-            .child(super::edge_fades(
-                (&self.scroll).into(),
-                palette.surface,
-                &look,
-            ))
+            );
+        super::scroll_area(
+            area,
+            cx.entity_id(),
+            (&self.scroll).into(),
+            palette.surface,
+            &look,
+        )
     }
 }
 

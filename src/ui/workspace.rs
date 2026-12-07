@@ -2689,6 +2689,8 @@ impl Render for Workspace {
                                     .relative()
                                     .flex_1()
                                     .min_h_0()
+                                    // Hears only the wheel events no Block kept.
+                                    .on_scroll(super::transcript_scrolled)
                                     .child(
                                         list(
                                             self.list.clone(),

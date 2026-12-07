@@ -206,7 +206,12 @@ mod snapshot {
     /// The four numbers in the environment variable `name`, such as
     /// `x1,y1,x2,y2`, or `None` when it is unset or malformed.
     fn four_numbers(name: &str) -> Option<[f32; 4]> {
-        let spec = std::env::var(name).ok()?;
+        four_in(name, &std::env::var(name).ok()?)
+    }
+
+    /// The four comma-separated numbers in `spec`, or `None`, saying so,
+    /// when it holds some other count. `name` is the variable it came from.
+    fn four_in(name: &str, spec: &str) -> Option<[f32; 4]> {
         let numbers: Vec<f32> = spec
             .split(',')
             .filter_map(|number| number.trim().parse().ok())
@@ -219,27 +224,33 @@ mod snapshot {
     }
 
     /// Scrolls the wheel at a point, as `JAKE_SNAPSHOT_SCROLL` gives it:
-    /// `x,y,dx,dy` in window coordinates and pixels. The distance goes in
+    /// `x,y,dx,dy` in window coordinates and pixels, or several such
+    /// scrolls as `x,y,dx,dy;x,y,dx,dy`, one gesture. The distance goes in
     /// steps of at most `STEP` pixels with a frame between, as a hand
     /// scrolls, since a list measures rows only as they come near.
     async fn scroll(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
         const STEP: f32 = 200.;
-        let Some([x, y, dx, dy]) = four_numbers("JAKE_SNAPSHOT_SCROLL") else {
+        let Ok(spec) = std::env::var("JAKE_SNAPSHOT_SCROLL") else {
             return;
         };
-        let steps = (dx.abs().max(dy.abs()) / STEP).ceil().max(1.);
-        let event = PlatformInput::Scroll(ScrollEvent {
-            position: point(px(x), px(y)),
-            delta: ScrollDelta::Pixels(point(px(dx / steps), px(dy / steps))),
-            ..ScrollEvent::default()
-        });
-        let _ = cx.update_window(handle.into(), |_, window, cx| {
-            // `steps` is a whole number of at least one.
-            for _ in 0..steps as usize {
-                window.render_frame(cx);
-                window.dispatch_event(event.clone(), cx);
-            }
-        });
+        for one in spec.split(';') {
+            let Some([x, y, dx, dy]) = four_in("JAKE_SNAPSHOT_SCROLL", one) else {
+                return;
+            };
+            let steps = (dx.abs().max(dy.abs()) / STEP).ceil().max(1.);
+            let event = PlatformInput::Scroll(ScrollEvent {
+                position: point(px(x), px(y)),
+                delta: ScrollDelta::Pixels(point(px(dx / steps), px(dy / steps))),
+                ..ScrollEvent::default()
+            });
+            let _ = cx.update_window(handle.into(), |_, window, cx| {
+                // `steps` is a whole number of at least one.
+                for _ in 0..steps as usize {
+                    window.render_frame(cx);
+                    window.dispatch_event(event.clone(), cx);
+                }
+            });
+        }
     }
 
     /// Drags the mouse from one point to another, as `JAKE_SNAPSHOT_DRAG`
@@ -408,6 +419,17 @@ mod snapshot {
                     cx.background_executor().timer(settle).await;
                     break;
                 }
+            }
+            // Some Blocks build what they show on their first frame:
+            // formatted Markdown over a few kilobytes parses in the
+            // background. An unfocused window draws no frame until one is
+            // asked for, so draw one now and another once that work lands,
+            // as an open window would, before any scroll or click.
+            for _ in 0..2 {
+                let _ = cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx));
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
             }
             // With `JAKE_SNAPSHOT_PROMPT`, that text is put in the prompt
             // before the clicks and keys.

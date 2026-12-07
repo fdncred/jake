@@ -35,10 +35,12 @@ their own. A Stage is safe when every command in it, closures included, only
 reads and computes. Built-in commands count by category, such as filters,
 strings and math, or by name, such as `ls`, `open` and `sys`.
 
-A Stage that writes, prints, waits, uses the network, or runs a plugin, a
-custom command, an alias or an external program isn't safe, and neither is
-any Stage after it. Their chips say **run** instead of a count, and they run,
-with whatever they do, only when you click them. `print` in a Probe sends
+A custom command is safe when everything in its body is, including the
+custom commands it calls. An alias is checked as the command it stands for.
+A Stage that writes, prints, waits, uses the network, or runs a plugin or an
+external program isn't safe, and neither is any Stage after it. Their chips
+say **run** instead of a count, and they run, with whatever they do, only
+when you click them. `print` in a Probe sends
 nothing to the Transcript, even when you run that Stage on purpose.
 
 A Probe keeps at most 10,000 items of a list and 1 MiB of a byte stream.
@@ -50,12 +52,10 @@ Above the Prompt Editor, a strip previews the same counts for the pipeline
 you are typing, once you pause. Only Safe Stages run here, and a preview
 stops after two seconds.
 
-The first Stage the preview won't run says why, such as **custom** for a
-custom command or **external** for a program, and its tooltip names the
-command. The Stages after it say **not previewed**, since they would run on
-its output. A custom command that only wraps a built-in, such as an `ls`
-defined in `config.nu`, still counts as custom. Write `%ls` to call the
-built-in itself, and the preview runs it.
+The first Stage the preview won't run says why, such as **external** for a
+program, and its tooltip names the command. For a custom command it also
+names what in the body stops the preview, such as `save`. The Stages after
+it say **not previewed**, since they would run on its output.
 
 The preview's chips don't open anything. To see what a Stage passed on, run
 the pipeline and click its chip under **Stages** on the Entry.

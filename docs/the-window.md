@@ -63,9 +63,15 @@ buttons. **Text** and **Drawn** switch a table's view, **Chart** draws it as
 a chart, and **Source** and **Preview** switch a Markdown Block.
 
 A Block taller than about two thirds of the Transcript scrolls inside that
-height. **Expand**, in its footer, grows it to the full height of the
-Transcript, and **Collapse** shrinks it back. cmd-shift-x does the same for
-the last Block. The `block_max_height` setting changes the fraction.
+height, and its top or bottom edge fades while more rows lie past it.
+**Expand**, in its footer, grows it to the full height of the Transcript,
+and **Collapse** shrinks it back. cmd-shift-x does the same for the last
+Block. The `block_max_height` setting changes the fraction.
+
+Scrolling over such a Block moves only its rows. When they can't go any
+further that way, the scroll moves the Transcript. A scroll stays with
+whatever it started on until you pause, so a Block that slides under the
+pointer doesn't catch a scroll of the Transcript.
 
 ## The Prompt Editor
 

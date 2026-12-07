@@ -297,6 +297,7 @@ impl TextView {
     /// Formatted Markdown, at most `cap` tall unless drawn for a picture.
     fn render_markdown(&mut self, cap: Pixels, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let document = self.markdown_document(cx);
+        let block = cx.entity_id();
         div()
             .id(("markdown", self.id.0))
             .w_full()
@@ -311,11 +312,13 @@ impl TextView {
             .text_color(look.palette.ink)
             .child(RichText::new(&document).selectable(true))
             .when(!self.picture, |this| {
-                this.child(super::edge_fades(
+                super::scroll_area(
+                    this,
+                    block,
                     super::Scroller::Handle(self.markdown_scroll.clone()),
                     look.palette.canvas,
                     look,
-                ))
+                )
             })
             .into_any_element()
     }
@@ -465,12 +468,14 @@ impl Render for TextView {
                 .track_scroll(&self.scroll)
                 .h(height)
                 .min_w(width.max(Pixels::ZERO)),
-            )
-            .child(super::edge_fades(
-                (&self.scroll).into(),
-                wash.unwrap_or(palette.canvas),
-                &look,
-            ));
+            );
+        let body = super::scroll_area(
+            body,
+            cx.entity_id(),
+            (&self.scroll).into(),
+            wash.unwrap_or(palette.canvas),
+            &look,
+        );
         div().flex().flex_col().gap_1().child(body).children(footer)
     }
 }

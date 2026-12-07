@@ -84,7 +84,7 @@ other variables, in the order the snapshot uses them:
 | `JAKE_SNAPSHOT_OPEN=file.jakenb` | Opens a notebook before the first line runs |
 | `JAKE_SNAPSHOT_AFTER=ms` | Takes the picture that long after the last line starts, while it still runs |
 | `JAKE_SNAPSHOT_PROMPT=text` | Puts text in the Prompt Editor |
-| `JAKE_SNAPSHOT_SCROLL=x,y,dx,dy` | Scrolls the wheel at a point |
+| `JAKE_SNAPSHOT_SCROLL=x,y,dx,dy` | Scrolls the wheel at a point; `x,y,dx,dy;x,y,dx,dy` scrolls more than once in one gesture |
 | `JAKE_SNAPSHOT_DRAG=x1,y1,x2,y2` | Drags the mouse |
 | `JAKE_SNAPSHOT_CLICKS='x,y;x,y'` | Clicks; `x,y,right` uses the right button and `x,y,hover` only moves there |
 | `JAKE_SNAPSHOT_KEYS='h i enter'` | Types keys |
@@ -93,9 +93,10 @@ other variables, in the order the snapshot uses them:
 
 Points are in the window's logical pixels; the PNG is at the display's
 scale, so twice as large on a Retina screen. An unfocused window doesn't
-redraw on its own, so the snapshot draws twice just before the capture.
-Something that draws later, such as a long Markdown document still parsing,
-needs a `hover` click first to force an earlier frame.
+redraw on its own. Once the lines have run, the snapshot draws a frame,
+waits 200 ms for work that frame started, such as parsing a long Markdown
+document, and draws again before any scroll or click. It draws twice more
+just before the capture.
 
 The title bar and status bar show the working directory, and the
 Scope Panel lists the environment, `JAKE_SNAPSHOT_*` included. For images

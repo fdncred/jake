@@ -4,8 +4,9 @@
 //!
 //! Running a Stage again repeats whatever it does, so only Stages made of
 //! commands that read and compute run without asking; see
-//! [`command_is_safe`].
+//! [`command_is_safe`]. A custom command counts as what its body runs.
 
+use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::ops::Range;
 use std::sync::Arc;
@@ -16,7 +17,8 @@ use nu_parser::{FlatShape, flatten_block, parse};
 use nu_protocol::debugger::WithoutDebug;
 use nu_protocol::engine::{Command, CommandType, EngineState, Stack, StateWorkingSet};
 use nu_protocol::{
-    ByteStreamType, Category, PipelineData, PipelineMetadata, ShellError, Signals, Type, Value,
+    BlockId, ByteStreamType, Category, DeclId, PipelineData, PipelineMetadata, ShellError, Signals,
+    Span, Type, Value,
 };
 use thiserror::Error;
 
@@ -144,7 +146,9 @@ fn computes(category: &Category) -> bool {
 
 /// Whether running `command` again can only read and compute, so a Probe may
 /// run it without asking. Custom commands, aliases, plugins and externals
-/// never may: what they do is not known here.
+/// never may: what they do is not known from the command alone. [`split`]
+/// judges a custom command by its body instead, and the parser has already
+/// put the command an alias stands for in its place.
 pub fn command_is_safe(command: &dyn Command) -> bool {
     match command.command_type() {
         CommandType::Custom | CommandType::External | CommandType::Alias | CommandType::Plugin => {
@@ -172,7 +176,8 @@ pub enum StageError {
 /// What stops a pipeline's preview, as the person typing it is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoldKind {
-    /// A command defined with `def`, which may do anything.
+    /// A command defined with `def` whose body, or the body of a custom
+    /// command it calls, runs something a Probe may not repeat.
     Custom,
     /// An alias, whose expansion is not checked.
     Alias,
@@ -227,6 +232,24 @@ pub struct Hold {
     pub text: String,
     /// What it is.
     pub kind: HoldKind,
+    /// For a custom command, what in it, or in a custom command it calls,
+    /// holds it, such as `save`.
+    pub inside: Option<String>,
+}
+
+impl Hold {
+    /// The held source and what it is, such as "`tidy` is a custom command
+    /// that uses `save`".
+    pub fn reason(&self) -> String {
+        match &self.inside {
+            Some(inside) => format!(
+                "`{}` {} that uses `{inside}`",
+                self.text,
+                self.kind.description()
+            ),
+            None => format!("`{}` {}", self.text, self.kind.description()),
+        }
+    }
 }
 
 /// One Stage: a command between pipes.
@@ -296,16 +319,25 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
     let local = |span: nu_protocol::Span| {
         span.start.saturating_sub(base)..span.end.saturating_sub(base).min(source.len())
     };
+    let mut bodies = HashMap::new();
     let hold = flatten_block(&working_set, &block)
         .into_iter()
-        .filter_map(|(span, shape)| hold_kind(&working_set, &shape).map(|kind| (span, kind)))
-        .min_by_key(|(span, _)| span.start)
-        .map(|(span, kind)| {
+        .filter_map(|(span, shape)| {
+            hold_at(&working_set, &shape, &mut bodies).map(|(kind, inside)| (span, kind, inside))
+        })
+        .min_by_key(|(span, ..)| span.start)
+        .map(|(span, kind, inside)| {
             let range = local(span);
             Hold {
                 at: range.start,
                 text: label(source.get(range).unwrap_or_default()),
                 kind,
+                // The body may sit in another file, such as `config.nu`.
+                inside: inside.map(|inside| {
+                    label(&String::from_utf8_lossy(
+                        working_set.get_span_contents(inside),
+                    ))
+                }),
             }
         });
     let stages: Vec<Stage> = elements
@@ -328,7 +360,64 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
 }
 
 /// What a piece of parsed source is when it runs something a Probe may not
-/// repeat without asking, or `None` when a Probe may run it.
+/// repeat without asking, and for a custom command where in its body that
+/// comes from; `None` when a Probe may run it.
+///
+/// # Arguments
+///
+/// * `working_set` - The parse the shape came from.
+/// * `shape` - One piece of the flattened source.
+/// * `bodies` - What each custom command body looked through so far holds,
+///   so a command called twice is read once.
+fn hold_at(
+    working_set: &StateWorkingSet,
+    shape: &FlatShape,
+    bodies: &mut HashMap<BlockId, Option<Span>>,
+) -> Option<(HoldKind, Option<Span>)> {
+    if let FlatShape::InternalCall(decl) = shape
+        && let Some(body) = custom_body(working_set, *decl)
+    {
+        let inside = *bodies
+            .entry(body)
+            .or_insert_with(|| hold_inside(working_set, body));
+        return inside.map(|inside| (HoldKind::Custom, Some(inside)));
+    }
+    hold_kind(working_set, shape).map(|kind| (kind, None))
+}
+
+/// The body of `decl` when it is a custom command. Only commands defined
+/// with `def` have one.
+fn custom_body(working_set: &StateWorkingSet, decl: DeclId) -> Option<BlockId> {
+    working_set.get_decl(decl).block_id()
+}
+
+/// The first thing in a custom command's body, or in the body of a custom
+/// command it calls in turn, that a Probe may not run again without asking;
+/// `None` when they all only read and compute.
+fn hold_inside(working_set: &StateWorkingSet, body: BlockId) -> Option<Span> {
+    // Each body is read once, so a command that calls itself, directly or
+    // through another, ends the walk.
+    let mut seen = HashSet::from([body]);
+    let mut pending = vec![body];
+    while let Some(body) = pending.pop() {
+        for (span, shape) in flatten_block(working_set, working_set.get_block(body)) {
+            if let FlatShape::InternalCall(decl) = shape
+                && let Some(callee) = custom_body(working_set, decl)
+            {
+                if seen.insert(callee) {
+                    pending.push(callee);
+                }
+            } else if hold_kind(working_set, &shape).is_some() {
+                return Some(span);
+            }
+        }
+    }
+    None
+}
+
+/// What a piece of parsed source is when it runs something a Probe may not
+/// repeat without asking, or `None` when a Probe may run it. Custom commands
+/// are held here; [`hold_at`] looks through them first.
 fn hold_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKind> {
     match shape {
         FlatShape::InternalCall(decl) => {
@@ -344,7 +433,6 @@ fn hold_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKin
                 CommandType::Builtin | CommandType::Keyword => HoldKind::Effects,
             })
         }
-        FlatShape::Custom(_) => Some(HoldKind::Custom),
         FlatShape::External(_) | FlatShape::ExternalArg | FlatShape::ExternalResolved => {
             Some(HoldKind::External)
         }
@@ -579,6 +667,25 @@ mod tests {
         crate::engine::test_snapshot()
     }
 
+    /// The test Session with `defs` parsed into it, as a config file would
+    /// be.
+    fn with_defs(defs: &str) -> Snapshot {
+        let mut snapshot = snapshot();
+        let mut working_set = StateWorkingSet::new(&snapshot.engine_state);
+        parse(&mut working_set, Some("defs.nu"), defs.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "{:?}",
+            working_set.parse_errors
+        );
+        let delta = working_set.render();
+        // `make_mut` gives this test its own copy of the shared engine.
+        Arc::make_mut(&mut snapshot.engine_state)
+            .merge_delta(delta)
+            .expect("defs merge");
+        snapshot
+    }
+
     fn texts(pipeline: &Pipeline) -> Vec<&str> {
         (0..pipeline.stages.len())
             .map(|index| pipeline.stage_text(index))
@@ -653,13 +760,11 @@ mod tests {
                 .map(|hold| (hold.kind, hold.text))
         };
 
-        let custom = hold("def tidy [] { $in }; [1] | tidy | length");
         let external = hold("^echo hi | lines | length");
         let effects = hold("[1 2] | to json | save -f x.json | ignore");
         let in_a_closure = hold("[1 2] | each {|x| $x | save -f x.txt } | length");
         let none = hold("[3 1 2] | sort | first 2");
 
-        assert_eq!(custom, Some((HoldKind::Custom, "tidy".to_string())));
         assert!(
             external
                 .is_some_and(|(kind, text)| kind == HoldKind::External && text.contains("echo"))
@@ -780,19 +885,79 @@ mod tests {
     }
 
     #[test]
-    fn custom_commands_and_externals_need_asking() {
-        let snapshot = snapshot();
+    fn custom_commands_that_write_and_externals_need_asking() {
+        let snapshot = with_defs("def tidy [] { save -f x.txt }");
 
-        let custom = split(
-            &snapshot.engine_state,
-            "def tidy [] { $in }; [1] | tidy | length",
-        )
-        .expect("three stages");
+        let custom = split(&snapshot.engine_state, "[1] | tidy | length").expect("three stages");
         let external =
             split(&snapshot.engine_state, "^echo hi | lines | length").expect("three stages");
 
+        assert!(custom.stages[0].safe);
         assert!(!custom.stages[1].safe);
         assert!(!external.stages[0].safe);
+    }
+
+    #[test]
+    fn custom_commands_and_aliases_that_read_and_compute_preview() {
+        let snapshot = with_defs(
+            "def ls [...pattern: glob] { %ls ...$pattern | sort-by type name -i }
+             def double [] { each {|x| $x * 2 } }
+             def countdown [n: int] { if $n > 0 { countdown ($n - 1) } else { [] } }
+             alias l = ls",
+        );
+        let hold = |source: &str| split(&snapshot.engine_state, source).expect("stages").hold;
+
+        assert_eq!(hold("ls | where size < 20kb | length"), None);
+        assert_eq!(hold("l | where size < 20kb | length"), None);
+        assert_eq!(hold("[1 2] | double | math sum"), None);
+        assert_eq!(hold("countdown 3 | length"), None);
+        assert_eq!(
+            hold("def triple [] { each {|x| $x * 3 } }; [1] | triple | math sum"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_custom_command_is_held_by_what_it_runs_and_says_what() {
+        let snapshot = with_defs(
+            "def tidy [] { save -f x.txt }
+             def outer [] { if true { tidy } }
+             def ping-pong [] { pong }
+             def pong [] { ping-pong; ^echo hi }",
+        );
+        let hold = |source: &str| {
+            split(&snapshot.engine_state, source)
+                .and_then(|pipeline| pipeline.hold)
+                .expect("held")
+        };
+
+        let tidy = hold("[1] | tidy | length");
+        let outer = hold("[1] | outer | length");
+        let ping_pong = hold("[1] | ping-pong | length");
+
+        assert_eq!(tidy.kind, HoldKind::Custom);
+        assert_eq!(tidy.inside.as_deref(), Some("save"));
+        assert_eq!(tidy.reason(), "`tidy` is a custom command that uses `save`");
+        assert_eq!(
+            (outer.text.as_str(), outer.inside.as_deref()),
+            ("outer", Some("save"))
+        );
+        assert!(
+            ping_pong
+                .inside
+                .is_some_and(|inside| inside.contains("echo"))
+        );
+    }
+
+    #[test]
+    fn a_probe_runs_a_custom_command_it_looked_through() {
+        let snapshot = with_defs("def double [] { each {|x| $x * 2 } }");
+        let pipeline =
+            split(&snapshot.engine_state, "[1 2 3] | double | math sum").expect("three stages");
+
+        let outputs = run_all(&snapshot, pipeline);
+
+        assert_eq!(outputs.last(), Some(&Ok("12".to_string())));
     }
 
     #[test]

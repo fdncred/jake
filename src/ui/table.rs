@@ -1493,7 +1493,7 @@ impl Render for TableView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.dragging = false),
             )
-            .child(
+            .child(super::scroll_area(
                 div()
                     .min_w(width)
                     .flex()
@@ -1501,9 +1501,12 @@ impl Render for TableView {
                     .when(self.table.header, |this| {
                         this.child(self.render_header(&look, cx))
                     })
-                    .child(rows)
-                    .child(super::edge_fades(scroller, palette.surface, &look)),
-            );
+                    .child(rows),
+                cx.entity_id(),
+                scroller,
+                palette.surface,
+                &look,
+            ));
         let frame = if self.refinable {
             let this = cx.entity().downgrade();
             frame

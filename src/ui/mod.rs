@@ -14,12 +14,17 @@ mod terminal;
 mod text;
 mod workspace;
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{Icon, Sizable as _};
 use gpui::{
-    App, Bounds, Font, FontFeatures, FontStyle, FontWeight, Global, Hsla, IntoElement, ListState,
-    Pixels, ScrollHandle, SharedString, Styled as _, UniformListScrollHandle, canvas, fill,
-    linear_color_stop, linear_gradient, point, px, size,
+    App, Bounds, EntityId, Font, FontFeatures, FontStyle, FontWeight, Global, Hsla,
+    InteractiveElement, IntoElement, ListOffset, ListState, ParentElement, Pixels, Point,
+    ScrollEvent, ScrollHandle, SharedString, Styled as _, UniformListScrollHandle, Window, canvas,
+    fill, linear_color_stop, linear_gradient, point, px, size,
 };
 use nu_protocol::TableMode;
 
@@ -69,7 +74,9 @@ fn view_button(block: BlockId, showing_text: bool) -> Button {
 const FADE_LINES: f32 = 1.5;
 
 /// The scrolling content of a capped block, read each time its edge fades
-/// paint, so they follow the scroll.
+/// paint, so they follow the scroll. Both kinds are handles to shared state,
+/// so a clone scrolls the same rows.
+#[derive(Clone)]
 pub(super) enum Scroller {
     /// A `uniform_list` or a scrolling `div`.
     Handle(ScrollHandle),
@@ -83,7 +90,67 @@ impl From<&UniformListScrollHandle> for Scroller {
     }
 }
 
+/// Where a Block's rows were scrolled to, to put them back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Top {
+    /// A [`ScrollHandle`]'s vertical offset.
+    Offset(Pixels),
+    /// A `list`'s first row, and how far into it.
+    Row(ListOffset),
+}
+
+/// A Block's rows as last painted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Painted {
+    /// The visible area.
+    viewport: Bounds<Pixels>,
+    /// How much content lies above it.
+    above: Pixels,
+    /// How much content lies below it.
+    below: Pixels,
+    /// Where the rows were scrolled to.
+    top: Top,
+}
+
+impl Painted {
+    /// Whether the rows can move for a wheel event's vertical delta, which
+    /// is positive toward the top.
+    fn can_scroll(&self, delta_y: Pixels) -> bool {
+        match delta_y > Pixels::ZERO {
+            true => self.above > Pixels::ZERO,
+            false => self.below > Pixels::ZERO,
+        }
+    }
+}
+
 impl Scroller {
+    /// The rows as laid out now.
+    fn painted(&self) -> Painted {
+        let (viewport, above, below) = self.extent();
+        let top = match self {
+            Self::Handle(handle) => Top::Offset(handle.offset().y),
+            Self::List(list) => Top::Row(list.logical_scroll_top()),
+        };
+        Painted {
+            viewport,
+            above,
+            below,
+            top,
+        }
+    }
+
+    /// Puts the rows back where `top`, from [`Self::painted`], says they were.
+    fn scroll_back(&self, top: Top) {
+        match (self, top) {
+            (Self::Handle(handle), Top::Offset(y)) => {
+                handle.set_offset(point(handle.offset().x, y));
+            }
+            (Self::List(list), Top::Row(row)) => list.scroll_to(row),
+            // Each Scroller records its own kind of top.
+            (Self::Handle(_), Top::Row(_)) | (Self::List(_), Top::Offset(_)) => {}
+        }
+    }
+
     /// The visible area as last laid out, and how much content lies above
     /// and below it.
     fn extent(&self) -> (Bounds<Pixels>, Pixels, Pixels) {
@@ -110,26 +177,168 @@ fn fade_strength(hidden: Pixels, depth: Pixels) -> f32 {
     (hidden / depth).min(1.)
 }
 
-/// Fades the top or bottom edge of a block's scrolling content into its
-/// background wherever more content lies past that edge, so a block cut off
-/// at its cap shows that it scrolls.
+/// How long after a wheel event the gesture it belongs to still counts as
+/// under way. A trackpad sends events many times a second, momentum included,
+/// and so does a wheel turned steadily.
+const GESTURE_GAP: Duration = Duration::from_millis(300);
+
+/// What a wheel gesture scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WheelOwner {
+    /// The Transcript, the whole window's Entries.
+    Transcript,
+    /// One Block's rows.
+    Block(EntityId),
+}
+
+/// What the wheel gesture under way scrolls, and when its last event came.
+///
+/// A gesture stays with what it started on. Content moves under a pointer
+/// that stays put, so otherwise a Block sliding under the pointer would take
+/// over a fling of the Transcript, and a fling of a Block's rows would carry
+/// on into the Transcript at the last row.
+#[derive(Debug, Default)]
+struct WheelLatch(Option<(WheelOwner, Instant)>);
+
+impl Global for WheelLatch {}
+
+impl WheelLatch {
+    /// What the event at `now` scrolls: the gesture under way's owner, or
+    /// `new` when none is under way.
+    fn claim(&mut self, now: Instant, new: WheelOwner) -> WheelOwner {
+        let owner = match self.0 {
+            Some((owner, last)) if now.duration_since(last) < GESTURE_GAP => owner,
+            _ => new,
+        };
+        self.0 = Some((owner, now));
+        owner
+    }
+}
+
+/// A wheel event's vertical delta, positive toward the top, when it leads:
+/// only such an event scrolls the Transcript or decides a gesture. An empty
+/// one, such as a trackpad sends as fingers land or lift, or a sideways one
+/// gives `None`.
+fn leading_vertical(event: &ScrollEvent, window: &Window) -> Option<Pixels> {
+    vertical_lead(event.delta.pixel_delta(window.line_height()))
+}
+
+/// The vertical part of `delta` when it is larger than the sideways part.
+fn vertical_lead(delta: Point<Pixels>) -> Option<Pixels> {
+    (delta.y.abs() > delta.x.abs()).then_some(delta.y)
+}
+
+/// Records that the Transcript scrolled on a wheel event no Block kept, so
+/// the rest of the gesture scrolls the Transcript too.
 ///
 /// # Arguments
 ///
-/// * `scroller` - The scrolling content.
-/// * `background` - The color behind the content, which the fades blend into.
+/// * `event` - The wheel event.
+/// * `window` - The window, for its line height.
+/// * `cx` - The app, which holds the gesture under way.
+// `&mut Window` because GPUI hands every wheel listener one.
+pub(super) fn transcript_scrolled(event: &ScrollEvent, window: &mut Window, cx: &mut App) {
+    if leading_vertical(event, window).is_some() {
+        cx.default_global::<WheelLatch>().0 = Some((WheelOwner::Transcript, Instant::now()));
+    }
+}
+
+/// Makes `area` a Block's scrolling part: its edges fade where more rows
+/// lie past them, and a wheel gesture over it scrolls only the Block while
+/// its rows can move that way. A gesture the Transcript started stays with
+/// the Transcript.
+///
+/// # Arguments
+///
+/// * `area` - The element that holds the scrolling rows and covers them.
+/// * `block` - The Block's view, to tell its gestures from others'.
+/// * `scroller` - The scrolling rows.
+/// * `background` - The color behind the rows, which the fades blend into.
 /// * `look` - Sets how tall the fades are.
 ///
 /// # Returns
 ///
-/// An element that takes no room. Add it after the scrolling content so the
-/// fades paint over it.
-pub(super) fn edge_fades(scroller: Scroller, background: Hsla, look: &Look) -> impl IntoElement {
+/// `area`, with the wheel handled and the fades painted over the rows.
+pub(super) fn scroll_area<E: InteractiveElement + ParentElement>(
+    area: E,
+    block: EntityId,
+    scroller: Scroller,
+    background: Hsla,
+    look: &Look,
+) -> E {
+    // `Rc<Cell<_>>` is a shared slot both closures hold: the fades record
+    // each paint in it and the wheel listener reads it back.
+    let painted = Rc::new(Cell::new(None));
+    let wheel = {
+        let scroller = scroller.clone();
+        let painted = painted.clone();
+        move |event: &ScrollEvent, window: &mut Window, cx: &mut App| {
+            keep_wheel(event, block, &scroller, painted.get(), window, cx);
+        }
+    };
+    // `area` registers its listener before its children do, so it hears the
+    // event after the rows scrolled and before the Transcript does.
+    area.on_scroll(wheel)
+        .child(edge_fades(scroller, painted, background, look))
+}
+
+/// Decides what a wheel event over a Block's rows scrolls, once the rows
+/// have scrolled for it: the rows alone, or else the Transcript, with the
+/// rows put back.
+fn keep_wheel(
+    event: &ScrollEvent,
+    block: EntityId,
+    scroller: &Scroller,
+    painted: Option<Painted>,
+    window: &Window,
+    cx: &mut App,
+) {
+    let Some(painted) = painted else {
+        return;
+    };
+    // A sideways scroll is the rows' own, and the Transcript has none.
+    let Some(delta_y) = leading_vertical(event, window) else {
+        return;
+    };
+    if !painted.viewport.contains(&event.position) {
+        return;
+    }
+    let rows = WheelOwner::Block(block);
+    let new = match painted.can_scroll(delta_y) {
+        true => rows,
+        false => WheelOwner::Transcript,
+    };
+    let owner = cx.default_global::<WheelLatch>().claim(Instant::now(), new);
+    if owner != rows {
+        scroller.scroll_back(painted.top);
+    }
+    if owner != WheelOwner::Transcript {
+        cx.stop_propagation();
+    }
+}
+
+/// Fades the top or bottom edge of a block's scrolling content into its
+/// background wherever more content lies past that edge, so a block cut off
+/// at its cap shows that it scrolls. Each paint also records the rows in
+/// `painted`, for [`keep_wheel`].
+fn edge_fades(
+    scroller: Scroller,
+    painted: Rc<Cell<Option<Painted>>>,
+    background: Hsla,
+    look: &Look,
+) -> impl IntoElement {
     let depth = look.line_height() * FADE_LINES;
     canvas(
         |_, _, _| {},
         move |_, (), window, _| {
-            let (viewport, above, below) = scroller.extent();
+            let now = scroller.painted();
+            painted.set(Some(now));
+            let Painted {
+                viewport,
+                above,
+                below,
+                ..
+            } = now;
             let depth = depth.min(viewport.size.height / 3.);
             // A gradient's angle points from its first stop to its last: 0
             // runs up to the top edge, 180 down to the bottom one.
@@ -378,6 +587,51 @@ mod tests {
         assert_eq!(fade_strength(px(15.), depth), 0.5);
         assert_eq!(fade_strength(px(300.), depth), 1.);
         assert_eq!(fade_strength(px(10.), Pixels::ZERO), 0.);
+    }
+
+    #[test]
+    fn a_wheel_gesture_stays_with_what_it_started_on_until_it_pauses() {
+        let mut latch = WheelLatch::default();
+        let start = Instant::now();
+        let block = WheelOwner::Block(EntityId::from(1_u64));
+
+        let first = latch.claim(start, WheelOwner::Transcript);
+        let during = latch.claim(start + Duration::from_millis(100), block);
+        let still = latch.claim(start + Duration::from_millis(350), block);
+        let after_a_pause = latch.claim(start + Duration::from_millis(700), block);
+
+        assert_eq!(first, WheelOwner::Transcript);
+        assert_eq!(during, WheelOwner::Transcript);
+        assert_eq!(still, WheelOwner::Transcript, "each event keeps it going");
+        assert_eq!(after_a_pause, block);
+    }
+
+    #[test]
+    fn an_empty_or_sideways_wheel_event_decides_nothing() {
+        assert_eq!(vertical_lead(point(px(0.), px(0.))), None);
+        assert_eq!(vertical_lead(point(px(3.), px(1.))), None);
+        assert_eq!(vertical_lead(point(px(2.), px(2.))), None);
+        assert_eq!(vertical_lead(point(px(1.), px(-10.))), Some(px(-10.)));
+    }
+
+    #[test]
+    fn rows_can_scroll_only_toward_content_past_an_edge() {
+        let at_top = Painted {
+            viewport: Bounds::default(),
+            above: Pixels::ZERO,
+            below: px(200.),
+            top: Top::Offset(Pixels::ZERO),
+        };
+        let at_bottom = Painted {
+            above: px(200.),
+            below: Pixels::ZERO,
+            ..at_top
+        };
+
+        assert!(at_top.can_scroll(px(-10.)), "down, toward the rows below");
+        assert!(!at_top.can_scroll(px(10.)));
+        assert!(at_bottom.can_scroll(px(10.)));
+        assert!(!at_bottom.can_scroll(px(-10.)));
     }
 
     #[test]
