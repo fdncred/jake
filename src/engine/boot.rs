@@ -1,5 +1,7 @@
-//! Starting a session the way `nu` starts its REPL: default env and config,
-//! then the user's `env.nu`, `config.nu`, autoload files and plugins.
+//! Starting a session the way `nu` starts its REPL: the standard library,
+//! then plugins, default env and config, and the user's `env.nu`, `config.nu`
+//! and autoload files. `nu -n` skips everything after the standard library,
+//! and `--no-std-lib` skips the standard library.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -11,17 +13,24 @@ use nu_config::{CliOverrides, ConfigFileKind, SystemEnv, resolve_paths};
 use nu_engine::convert_env_values;
 use nu_parser::parse;
 use nu_protocol::engine::{EngineState, Stack, StateWorkingSet};
-use nu_protocol::{PipelineData, Signals, Span, Type, UseAnsiColoring, Value, report_shell_error};
+use nu_protocol::{
+    Config, IntoValue, PipelineData, Record, Signals, Span, Type, UseAnsiColoring, Value,
+    report_shell_error,
+};
 
 use super::Bridge;
 use super::commands;
 
 /// What a session loads when it starts.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootOptions {
-    /// Load `env.nu`, `config.nu`, autoload files and registered plugins, as
-    /// `nu` does. Off in tests, which must not depend on a user's setup.
+    /// Load registered plugins, the default prompts, `default_env.nu`,
+    /// `env.nu`, `default_config.nu`, `config.nu` and autoload files, as `nu`
+    /// does without `-n`. Off in tests, which must not depend on a user's
+    /// setup.
     pub load_user_config: bool,
+    /// Load the standard library, as `nu` does without `--no-std-lib`.
+    pub load_std_lib: bool,
     /// Read and append to the history file `nu` uses. Off in tests and
     /// snapshot runs, which must not write to a user's history.
     pub use_history: bool,
@@ -31,7 +40,24 @@ impl Default for BootOptions {
     fn default() -> Self {
         Self {
             load_user_config: true,
+            load_std_lib: true,
             use_history: true,
+        }
+    }
+}
+
+impl BootOptions {
+    /// The flags `nu` takes to start a session the same way.
+    ///
+    /// # Returns
+    ///
+    /// `-n`, `--no-std-lib` or both, or `None` when every startup file loads.
+    pub fn nu_flags(&self) -> Option<&'static str> {
+        match (self.load_user_config, self.load_std_lib) {
+            (true, true) => None,
+            (false, true) => Some("-n"),
+            (true, false) => Some("--no-std-lib"),
+            (false, false) => Some("-n --no-std-lib"),
         }
     }
 }
@@ -43,7 +69,7 @@ pub(crate) fn nu_version() -> String {
 }
 
 /// Builds the engine: every command `nu` has, jake's replacements for the
-/// terminal-bound ones, and the user's configuration.
+/// terminal-bound ones, and the startup files `options` asks for.
 ///
 /// # Errors
 ///
@@ -66,6 +92,17 @@ pub(crate) fn boot(
     engine_state.is_interactive = true;
     engine_state.history_enabled = options.use_history;
 
+    // `nu` seeds these before anything else runs, `-n` or not, so startup
+    // files and Entries can assign into `$env.config.*` and
+    // `$env.ENV_CONVERSIONS.*`.
+    engine_state.add_env_var(
+        "config".into(),
+        Config::default().into_value(Span::unknown()),
+    );
+    engine_state.add_env_var(
+        "ENV_CONVERSIONS".into(),
+        Value::record(Record::new(), Span::unknown()),
+    );
     let cwd = std::env::current_dir().context("read the working directory")?;
     let cwd = start_directory(&cwd);
     gather_parent_env_vars(&mut engine_state, &cwd);
@@ -91,26 +128,25 @@ pub(crate) fn boot(
         engine_state.config_dirs = dirs;
     }
     engine_state.generate_nu_constant();
-    nu_std::load_standard_library(&mut engine_state)
-        .map_err(|err| anyhow::anyhow!("load the standard library: {err}"))?;
+    if options.load_std_lib {
+        nu_std::load_standard_library(&mut engine_state)
+            .map_err(|err| anyhow::anyhow!("load the standard library: {err}"))?;
+    }
 
     if let Err(err) = convert_env_values(&mut engine_state, stack) {
         report_shell_error(Some(stack), &engine_state, &err);
     }
+    seed_lib_dirs(&mut engine_state)?;
 
+    // `nu -n` skips all of this, the default files and prompts included.
     if options.load_user_config {
         nu_cli::read_plugin_file(&mut engine_state, None);
         // `$env.config.prompt`'s default closures, which the config files may
-        // then change. `nu` skips them without a config, as jake does.
+        // then change.
         nu_cli::eval_default_prompts(&mut engine_state, stack);
-    }
-    eval_default(&mut engine_state, stack, ConfigFileKind::Env);
-    if options.load_user_config {
-        seed_lib_dirs(&mut engine_state)?;
+        eval_default(&mut engine_state, stack, ConfigFileKind::Env);
         eval_user_file(&mut engine_state, stack, ConfigFileKind::Env);
-    }
-    eval_default(&mut engine_state, stack, ConfigFileKind::Config);
-    if options.load_user_config {
+        eval_default(&mut engine_state, stack, ConfigFileKind::Config);
         eval_user_file(&mut engine_state, stack, ConfigFileKind::Config);
         eval_autoload_files(&mut engine_state, stack);
     }
@@ -271,5 +307,24 @@ fn force_color(engine_state: &mut EngineState) {
         let mut config = config.as_ref().clone();
         config.use_ansi_coloring = UseAnsiColoring::True;
         engine_state.set_config(config);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nu_flags_name_what_a_session_skips() {
+        let options = |load_user_config, load_std_lib| BootOptions {
+            load_user_config,
+            load_std_lib,
+            use_history: false,
+        };
+
+        assert_eq!(options(true, true).nu_flags(), None);
+        assert_eq!(options(false, true).nu_flags(), Some("-n"));
+        assert_eq!(options(true, false).nu_flags(), Some("--no-std-lib"));
+        assert_eq!(options(false, false).nu_flags(), Some("-n --no-std-lib"));
     }
 }

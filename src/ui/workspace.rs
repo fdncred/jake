@@ -233,7 +233,8 @@ impl Workspace {
     /// # Arguments
     ///
     /// * `settings` - The user's settings.
-    /// * `boot` - What each session loads; Restart reuses it.
+    /// * `boot` - What the first session loads; a restart keeps its history
+    ///   setting and picks the startup files anew.
     /// * `window` - The window.
     /// * `cx` - The view's context.
     ///
@@ -246,7 +247,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> std::io::Result<Self> {
-        let (engine, events) = engine::spawn(boot.clone())?;
+        let (engine, events) = engine::spawn(boot)?;
         let editor = cx.new(|cx| PromptEditor::new(window, cx));
         let list = ListState::new(0, ListAlignment::Top, px(1200.));
         list.set_follow_mode(FollowMode::Tail);
@@ -1443,14 +1444,23 @@ impl Workspace {
         cx.notify();
     }
 
-    fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Replaces the Session with a fresh one that starts as `nu`, `nu -n` or
+    /// `nu -n --no-std-lib` would.
+    ///
+    /// # Arguments
+    ///
+    /// * `boot` - What the new Session loads.
+    /// * `window` - The window, for the notification.
+    /// * `cx` - The view's context.
+    fn restart(&mut self, boot: BootOptions, window: &mut Window, cx: &mut Context<Self>) {
         self.comparing = None;
         self.drop_reruns();
         self.engine.interrupt();
         self.engine.shutdown();
-        match engine::spawn(self.boot.clone()) {
+        match engine::spawn(boot) {
             Ok((engine, events)) => {
                 self.engine = engine;
+                self.boot = boot;
                 self._events = self.pump(events, window, cx);
                 self.phase = Phase::Booting;
                 for entry in &mut self.entries {
@@ -1463,7 +1473,11 @@ impl Workspace {
                     }
                 }
                 self.ticker = None;
-                window.push_notification(Notification::info("Restarting nushell"), cx);
+                let message = match boot.nu_flags() {
+                    Some(flags) => format!("Restarting nushell as nu {flags}"),
+                    None => "Restarting nushell".into(),
+                };
+                window.push_notification(Notification::info(message), cx);
             }
             Err(err) => {
                 log::error!("could not restart nushell: {err}");
@@ -2401,7 +2415,10 @@ impl Workspace {
                 self.settings.table_style.label(),
                 self.settings.copy_format.label()
             ))
-            .child(format!("nu {}", self.nu_version))
+            .child(match self.boot.nu_flags() {
+                Some(flags) => format!("nu {} {flags}", self.nu_version),
+                None => format!("nu {}", self.nu_version),
+            })
     }
 }
 
@@ -2542,11 +2559,38 @@ impl Render for Workspace {
                     }
                 }),
             )
+            // `..this.boot` copies the fields not named, such as whether a
+            // snapshot run may write history.
             .on_action(
                 cx.listener(|this, _: &actions::RestartSession, window, cx| {
-                    this.restart(window, cx)
+                    let boot = BootOptions {
+                        load_user_config: true,
+                        load_std_lib: true,
+                        ..this.boot
+                    };
+                    this.restart(boot, window, cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &actions::RestartWithoutConfig, window, cx| {
+                    let boot = BootOptions {
+                        load_user_config: false,
+                        load_std_lib: true,
+                        ..this.boot
+                    };
+                    this.restart(boot, window, cx)
+                }),
+            )
+            .on_action(cx.listener(
+                |this, _: &actions::RestartWithoutConfigOrStdLib, window, cx| {
+                    let boot = BootOptions {
+                        load_user_config: false,
+                        load_std_lib: false,
+                        ..this.boot
+                    };
+                    this.restart(boot, window, cx)
+                },
+            ))
             .on_action(
                 cx.listener(|this, _: &actions::ClearTranscript, _, cx| this.clear_transcript(cx)),
             )

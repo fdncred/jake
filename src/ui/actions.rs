@@ -35,6 +35,8 @@ gpui::actions!(
         CopyAsMarkdown,
         Interrupt,
         RestartSession,
+        RestartWithoutConfig,
+        RestartWithoutConfigOrStdLib,
         ClearTranscript,
         ThemeSystem,
         ThemeLight,
@@ -225,6 +227,11 @@ fn menus(settings: &Settings) -> Vec<Menu> {
         Menu::new("Session").items([
             MenuItem::action("Interrupt", Interrupt),
             MenuItem::action("Restart Nushell", RestartSession),
+            MenuItem::action("Restart Nushell as nu -n", RestartWithoutConfig),
+            MenuItem::action(
+                "Restart Nushell as nu -n --no-std-lib",
+                RestartWithoutConfigOrStdLib,
+            ),
             MenuItem::action("Run Every Entry Again", RerunAll),
             MenuItem::separator(),
             MenuItem::action("Clear Transcript", ClearTranscript),

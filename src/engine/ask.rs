@@ -449,6 +449,7 @@ mod tests {
         let session = Session::boot(
             BootOptions {
                 load_user_config: false,
+                load_std_lib: true,
                 use_history: false,
             },
             interrupt.clone(),

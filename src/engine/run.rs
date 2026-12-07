@@ -728,13 +728,21 @@ mod tests {
 
     use super::*;
 
-    /// A session without the user's config, and the events it sent.
+    /// A session without the user's config, as `nu -n` starts, and the
+    /// events it sent.
     fn session() -> (Session, async_channel::Receiver<EngineEvent>) {
+        session_with(true)
+    }
+
+    /// A session as `nu -n` starts, or as `nu -n --no-std-lib` does when
+    /// `load_std_lib` is false, and the events it sent.
+    fn session_with(load_std_lib: bool) -> (Session, async_channel::Receiver<EngineEvent>) {
         let (sender, receiver) = async_channel::unbounded();
         let bridge = Arc::new(Bridge::new(sender));
         let session = Session::boot(
             BootOptions {
                 load_user_config: false,
+                load_std_lib,
                 use_history: false,
             },
             Arc::new(AtomicBool::new(false)),
@@ -757,6 +765,35 @@ mod tests {
                 _ => None,
             })
             .expect("a Finished event")
+    }
+
+    #[test]
+    fn no_std_lib_leaves_the_standard_library_out() {
+        let (mut with_std, with_std_events) = session_with(true);
+        let (mut without_std, without_std_events) = session_with(false);
+
+        with_std.run_entry(EntryId(1), "use std/assert");
+        without_std.run_entry(EntryId(1), "use std/assert");
+
+        assert_eq!(finished(&events(&with_std_events)).status, Status::Done);
+        assert_eq!(
+            finished(&events(&without_std_events)).status,
+            Status::Failed
+        );
+    }
+
+    #[test]
+    fn without_startup_files_config_conversions_and_lib_dirs_are_still_seeded() {
+        let (mut session, receiver) = session_with(false);
+
+        session.run_entry(
+            EntryId(1),
+            r#"$env.config.table.mode = "light"
+            $env.ENV_CONVERSIONS.JAKE_TEST = { from_string: {|s| $s} to_string: {|v| $v} }
+            if ($NU_LIB_DIRS | is-empty) { error make { msg: "no NU_LIB_DIRS" } }"#,
+        );
+
+        assert_eq!(finished(&events(&receiver)).status, Status::Done);
     }
 
     #[test]

@@ -490,6 +490,7 @@ pub(crate) fn test_snapshot_with_events() -> (Snapshot, async_channel::Receiver<
     let session = run::Session::boot(
         BootOptions {
             load_user_config: false,
+            load_std_lib: true,
             use_history: false,
         },
         Arc::new(AtomicBool::new(false)),
@@ -514,6 +515,7 @@ pub(crate) fn test_snapshots_after(sources: &[&str]) -> (Snapshot, Snapshot) {
     let mut session = run::Session::boot(
         BootOptions {
             load_user_config: false,
+            load_std_lib: true,
             use_history: false,
         },
         Arc::new(AtomicBool::new(false)),

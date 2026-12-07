@@ -94,12 +94,22 @@ over the editor while the caret is in a command's arguments. See
 
 From left to right the status bar shows whether jake is ready or running,
 the working directory, the size of the cell selection, the last exit code and
-duration, the table style and copy format, and the Nushell version.
+duration, the table style and copy format, and the Nushell version. After a
+restart as `nu -n` or `nu -n --no-std-lib`, those flags follow the version.
 
 ## Restarting
 
 **Session > Restart Nushell** (cmd-shift-r) replaces the Session with a fresh
-one, loading your config again. The Transcript stays, and an Entry that was
-still running is marked interrupted. A command that never
+one, loading your config again. Two more items start the new Session as `nu`
+would with flags:
+
+- **Restart Nushell as nu -n** skips registered plugins, the default prompts,
+  `default_env.nu`, `env.nu`, `default_config.nu`, `config.nu` and autoload
+  files. The standard library still loads.
+- **Restart Nushell as nu -n --no-std-lib** skips the standard library too, so
+  `use std/...` fails.
+
+Restart Nushell always loads everything again. The Transcript stays, and an
+Entry that was still running is marked interrupted. A command that never
 checks for interrupts can't be stopped. Restart leaves it running in the
 background, since jake can't end the thread it runs on.
