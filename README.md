@@ -50,6 +50,33 @@ The [documentation](docs/README.md) covers each of these, and
 [how jake runs Nushell](docs/how-jake-runs-nushell.md) inside itself.
 [GLOSSARY.md](GLOSSARY.md) defines the words jake uses.
 
+## Install
+
+Each [release](https://github.com/fdncred/jake/releases) has binaries for
+macOS, Linux and Windows, on x86_64 and ARM64. The installer scripts put
+`jake` in `~/.cargo/bin`. On macOS and Linux:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/fdncred/jake/releases/latest/download/jake-installer.sh | sh
+```
+
+On Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/fdncred/jake/releases/latest/download/jake-installer.ps1 | iex"
+```
+
+[cargo-binstall](https://github.com/cargo-bins/cargo-binstall) downloads the
+same binaries. jake isn't on crates.io, and a different crate there has the
+name, so give binstall this repository:
+
+```sh
+cargo binstall --git https://github.com/fdncred/jake jake
+```
+
+binstall looks for the release that matches the version in `Cargo.toml` on
+`main`. If there is none, it builds from source, as below.
+
 ## Building
 
 ```sh

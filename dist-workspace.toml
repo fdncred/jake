@@ -1,0 +1,41 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist'
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.33.1"
+# CI backends to support
+ci = "github"
+# The installers to generate for each app
+installers = ["shell", "powershell"]
+# Target platforms to build apps for (Rust target-triple syntax)
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+# Path that installers should place binaries in
+install-path = "CARGO_HOME"
+# Whether to install an updater program
+install-updater = false
+# libghostty-vt builds from source with Zig on Linux and Windows MSVC.
+github-build-setup = "../build-setup.yml"
+
+[dist.github-custom-runners]
+# Both macOS builds run on macos-latest, an Apple silicon machine. dist's
+# defaults are pinned images that GitHub retires: macos-14 for Apple silicon
+# (already refused) and macos-15-intel, the last Intel image, for Intel.
+aarch64-apple-darwin = "macos-latest"
+x86_64-apple-darwin = "macos-latest"
+aarch64-pc-windows-msvc = "windows-11-vs2026-arm"
+
+# The development packages GPUI links against on Linux, as
+# docs/development.md lists them.
+[dist.dependencies.apt]
+clang = "*"
+pkg-config = "*"
+libxcb1-dev = "*"
+libxkbcommon-dev = "*"
+libxkbcommon-x11-dev = "*"
+libwayland-dev = "*"
+libvulkan-dev = "*"
+libfontconfig-dev = "*"
+libfreetype-dev = "*"
+libx11-xcb-dev = "*"

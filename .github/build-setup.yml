@@ -1,0 +1,7 @@
+# ghostty-vt-sys links a prebuilt libghostty-vt on macOS and builds it from
+# source with Zig 0.17 on Linux and Windows MSVC.
+- name: Install Zig
+  if: ${{ runner.os != 'macOS' }}
+  uses: mlugg/setup-zig@v2
+  with:
+    version: "0.17.1"

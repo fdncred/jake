@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.100"
 description = "A graphical Nushell REPL: a data workbench with no terminal underneath"
 license = "MIT"
+repository = "https://github.com/fdncred/jake"
 readme = "README.md"
 
 [workspace]
@@ -131,6 +132,28 @@ opt-level = 2
 
 [profile.release]
 lto = "thin"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+strip = "symbols"
+
+# `cargo binstall` downloads the archives dist uploads to each GitHub release.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "txz"
+# cargo-quickinstall finds binaries by crate name, and its `jake` would be the
+# unrelated crates.io crate.
+disabled-strategies = ["quick-install"]
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "zip"
 
 # Nushell's own lint choices: `ShellError` is large, and every nushell API
 # returns it, so its size is not jake's to shrink.
