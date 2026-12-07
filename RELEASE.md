@@ -89,9 +89,18 @@ version.
 
 ## If a build fails
 
-dist publishes nothing unless every build succeeds, so the tag can be
-used again. Delete it here and on GitHub, fix the problem, commit, push
-`main`, and go back to step 2.
+A job that GitHub cancels because no runner picked it up ("The job was not
+acquired by Runner") failed for capacity, not for anything in jake. The
+macOS ARM runners run short at times. Rerun the failed jobs, and the jobs
+that were skipped after them, on the same tag:
+
+```nu
+gh run rerun <run-id> --repo fdncred/jake --failed
+```
+
+dist publishes nothing unless every build succeeds, so after a real
+failure the tag can be used again. Delete it here and on GitHub, fix the
+problem, commit, push `main`, and go back to step 2.
 
 ```nu
 git tag -d $"v($v)"
