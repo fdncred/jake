@@ -143,6 +143,11 @@ impl StageStrip {
         &self.pipeline
     }
 
+    /// The Stage whose output was last asked to be shown, if any.
+    pub fn shown(&self) -> Option<usize> {
+        self.shown
+    }
+
     /// The last safe Stage that has not run.
     fn last_safe_waiting(&self) -> Option<usize> {
         self.pipeline

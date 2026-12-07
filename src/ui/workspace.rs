@@ -131,7 +131,8 @@ struct Entry {
     result: Option<BlockId>,
     /// The open Stage strip.
     stages: Option<Entity<StageStrip>>,
-    /// The Block that shows one Stage's output, above the others.
+    /// The Block that shows one Stage's output in place of the result,
+    /// which stays among the Blocks, out of sight.
     stage_output: Option<StageOutput>,
     /// Whether it can run again on its own: it has a result and asks for
     /// no input.
@@ -173,6 +174,54 @@ impl Entry {
             outdated: None,
         }
     }
+
+    /// The Blocks in sight: all of them but the result while a Stage's
+    /// output stands in its place.
+    fn shown_blocks<'a>(&'a self, cx: &'a App) -> impl DoubleEndedIterator<Item = &'a BlockView> {
+        let hidden = self.stage_output.as_ref().and(self.result);
+        self.blocks
+            .iter()
+            .filter(move |view| hidden.is_none() || view_id(view, cx) != hidden)
+    }
+}
+
+/// Where a Stage's output goes among an Entry's Blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StageSlot {
+    /// In place of the Stage output shown before, at this index.
+    Replace(usize),
+    /// At this index: right after the result it hides, or first when the
+    /// Entry has no result.
+    Insert(usize),
+}
+
+/// Finds where a Stage's output goes.
+///
+/// # Arguments
+///
+/// * `ids` - The id of each of the Entry's Blocks, in order.
+/// * `shown` - The Block of the Stage output shown now, if any.
+/// * `result` - The Block of the Entry's result, if any.
+///
+/// # Returns
+///
+/// The shown Stage output's place when it is among the Blocks, else the
+/// place right after the result, else the first.
+fn stage_slot(
+    ids: impl Iterator<Item = Option<BlockId>>,
+    shown: Option<BlockId>,
+    result: Option<BlockId>,
+) -> StageSlot {
+    let mut after_result = None;
+    for (at, id) in ids.enumerate() {
+        if id.is_some() && id == shown {
+            return StageSlot::Replace(at);
+        }
+        if id.is_some() && id == result {
+            after_result = Some(at + 1);
+        }
+    }
+    StageSlot::Insert(after_result.unwrap_or(0))
 }
 
 /// What the engine is doing.
@@ -880,9 +929,7 @@ impl Workspace {
             return;
         };
         if self.entries[index].stages.take().is_some() {
-            self.show_stage_output(entry, None, cx);
-            self.list.remeasure_items(index..index + 1);
-            cx.notify();
+            self.hide_stage_output(index, cx);
             return;
         }
         let result = self.result_value(index, cx);
@@ -903,8 +950,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows what one Stage passed on as a Block above the Entry's others,
-    /// in place of the one shown before, or hides it.
+    /// Shows what one Stage passed on in place of the Entry's result, or
+    /// shows the result again. A Stage output already shown stays until the
+    /// next one is drawn, then gives up its place to it.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - The Entry whose Stage strip asked.
+    /// * `shown` - The Stage, counting from 0, and what it passed on; or
+    ///   nothing, to show the result again.
+    /// * `cx` - The view's context.
     fn show_stage_output(
         &mut self,
         entry: EntryId,
@@ -914,34 +969,26 @@ impl Workspace {
         let Some(index) = self.position(entry) else {
             return;
         };
-        if let Some(old) = self.entries[index].stage_output.take() {
-            let kept = &mut self.entries[index];
-            kept.blocks
-                .retain(|view| view_id(view, cx) != Some(old.block));
-            kept.alternates
-                .retain(|view| view_id(view, cx) != Some(old.block));
-        }
-        let (Some((stage, value)), Some(snapshot), Some(pipeline)) = (
-            shown,
-            self.entries[index].snapshot.clone(),
-            self.entries[index].pipeline.clone(),
-        ) else {
-            self.list.remeasure_items(index..index + 1);
-            cx.notify();
+        let asked = &self.entries[index];
+        let (Some((stage, value)), Some(snapshot), Some(pipeline)) =
+            (shown, asked.snapshot.clone(), asked.pipeline.clone())
+        else {
+            self.hide_stage_output(index, cx);
             return;
         };
+        // The last Stage passed on the result itself, already in its place.
+        if asked.result.is_some() && stage + 1 == pipeline.stages.len() {
+            self.hide_stage_output(index, cx);
+            return;
+        }
         let id = self.local_block_id();
-        let caption = format!(
+        let caption: SharedString = format!(
             "Stage {} of {}: {}",
             stage + 1,
             pipeline.stages.len(),
             pipeline.stages[stage].label
-        );
-        self.entries[index].stage_output = Some(StageOutput {
-            block: id,
-            stage,
-            caption: caption.into(),
-        });
+        )
+        .into();
         let for_body = value.clone();
         let body = cx.background_spawn(async move {
             crate::format::Formatter::new(&snapshot.engine_state, &snapshot.stack, None)
@@ -953,13 +1000,14 @@ impl Workspace {
                 let Some(index) = this.position(entry) else {
                     return;
                 };
-                // Another Stage was picked while this one was drawn.
-                if this.entries[index]
-                    .stage_output
+                // Another Stage was picked, or none, while this one was
+                // drawn. The strip knows which, even after it was closed
+                // and opened again, since a new strip shows none.
+                let wanted = this.entries[index]
+                    .stages
                     .as_ref()
-                    .map(|shown| shown.block)
-                    != Some(id)
-                {
+                    .is_some_and(|strip| strip.read(cx).shown() == Some(stage));
+                if !wanted {
                     return;
                 }
                 let view = match body {
@@ -983,12 +1031,68 @@ impl Workspace {
                         note_text_view(id, "nothing".into(), value, cx)
                     }
                 };
-                this.entries[index].blocks.insert(0, view);
-                this.list.remeasure_items(index..index + 1);
-                cx.notify();
+                let output = StageOutput {
+                    block: id,
+                    stage,
+                    caption,
+                };
+                this.place_stage_output(index, output, view, cx);
             });
         })
         .detach();
+    }
+
+    /// Puts a Stage's output where the one shown before was, or else right
+    /// after the result, which goes out of sight while it is there.
+    fn place_stage_output(
+        &mut self,
+        index: usize,
+        output: StageOutput,
+        view: BlockView,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = &mut self.entries[index];
+        let old = entry.stage_output.replace(output).map(|old| old.block);
+        let result = entry.result;
+        let ids = entry.blocks.iter().map(|view| view_id(view, cx));
+        let gone = match stage_slot(ids, old, result) {
+            StageSlot::Replace(at) => {
+                entry
+                    .alternates
+                    .retain(|alternate| view_id(alternate, cx) != old);
+                Some(std::mem::replace(&mut entry.blocks[at], view))
+            }
+            StageSlot::Insert(at) => {
+                entry.blocks.insert(at, view);
+                None
+            }
+        };
+        let id = entry.id;
+        if let Some(BlockView::Table(table)) = &gone {
+            self.forget_selection(table, cx);
+        }
+        if let Some(table) = result.and_then(|result| self.table(id, result, cx)) {
+            self.forget_selection(&table, cx);
+        }
+        self.list.remeasure_items(index..index + 1);
+        cx.notify();
+    }
+
+    /// Takes away the Stage output shown in place of an Entry's result, so
+    /// the result shows again.
+    fn hide_stage_output(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(old) = self.entries[index].stage_output.take() {
+            let id = self.entries[index].id;
+            if let Some(table) = self.table(id, old.block, cx) {
+                self.forget_selection(&table, cx);
+            }
+            let entry = &mut self.entries[index];
+            let gone = Some(old.block);
+            entry.blocks.retain(|view| view_id(view, cx) != gone);
+            entry.alternates.retain(|view| view_id(view, cx) != gone);
+        }
+        self.list.remeasure_items(index..index + 1);
+        cx.notify();
     }
 
     /// Reads the pipeline being typed once typing pauses.
@@ -1241,7 +1345,7 @@ impl Workspace {
     /// Switches the last table Block between Drawn and Text.
     fn toggle_last_table_view(&mut self, cx: &mut Context<Self>) {
         let last = self.entries.iter().rev().find_map(|entry| {
-            entry.blocks.iter().rev().find_map(|view| match view {
+            entry.shown_blocks(cx).rev().find_map(|view| match view {
                 BlockView::Table(table) if table.read(cx).value().is_some() => {
                     Some((entry.id, table.read(cx).id(), false))
                 }
@@ -1686,8 +1790,7 @@ impl Workspace {
         }
         self.entries.iter().rev().find_map(|entry| {
             entry
-                .blocks
-                .iter()
+                .shown_blocks(cx)
                 .rev()
                 .find_map(|block| block.value(cx).map(|value| Value::clone(&value)))
         })
@@ -1829,7 +1932,7 @@ impl Workspace {
 
     fn toggle_last_block(&mut self, cx: &mut Context<Self>) {
         let last = self.entries.iter().rev().find_map(|entry| {
-            entry.blocks.iter().rev().find_map(|block| match block {
+            entry.shown_blocks(cx).rev().find_map(|block| match block {
                 BlockView::Table(view) => Some((entry.id, Ok(view.clone()))),
                 BlockView::Text(view) => Some((entry.id, Err(view.clone()))),
                 BlockView::Terminal(_)
@@ -1954,8 +2057,7 @@ impl Workspace {
         let live_bar = self.live_bar(entry.id, cx);
         let stage_output = entry.stage_output.as_ref();
         let blocks: Vec<AnyElement> = entry
-            .blocks
-            .iter()
+            .shown_blocks(cx)
             .map(|block| {
                 let element = match block {
                     BlockView::Table(view) => view.clone().into_any_element(),
@@ -2808,5 +2910,39 @@ mod tests {
     #[test]
     fn indicator_falls_back_to_an_angle() {
         assert_eq!(plain_text(&[indicator(&Prompt::default())]), "> ");
+    }
+
+    #[test]
+    fn a_stage_output_goes_right_after_the_result_it_hides() {
+        // Printed text, then the result, then a nested table.
+        let ids = [Some(BlockId(1)), Some(BlockId(2)), Some(BlockId(3))];
+
+        let slot = stage_slot(ids.into_iter(), None, Some(BlockId(2)));
+
+        assert_eq!(slot, StageSlot::Insert(2));
+    }
+
+    #[test]
+    fn a_stage_output_takes_the_place_of_the_one_shown_before() {
+        let ids = [Some(BlockId(1)), Some(BlockId(2)), Some(BlockId(9))];
+
+        let slot = stage_slot(ids.into_iter(), Some(BlockId(9)), Some(BlockId(1)));
+
+        assert_eq!(slot, StageSlot::Replace(2));
+    }
+
+    #[test]
+    fn a_stage_output_goes_first_when_there_is_no_result() {
+        // A Note has no id, and neither does an absent result.
+        let ids = [None, Some(BlockId(1))];
+
+        assert_eq!(
+            stage_slot(ids.into_iter(), None, None),
+            StageSlot::Insert(0)
+        );
+        assert_eq!(
+            stage_slot(ids.into_iter(), Some(BlockId(9)), Some(BlockId(5))),
+            StageSlot::Insert(0)
+        );
     }
 }

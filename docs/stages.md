@@ -9,12 +9,14 @@ With **Settings > Open Stages After Running** on, each such Entry opens its
 strip when it finishes. It's off by default because opening the strip runs
 the Safe Stages again, which doubles the work of a slow pipeline.
 
-Click a chip to see that Stage's output as a Block above the Entry's result.
-Click it again to hide it. The output refines like any result. Right-click
-it, and the code jake writes builds on that Stage. See
+Click a chip to see that Stage's output in place of the Entry's result.
+Clicking another chip swaps in that Stage's output, in the same place.
+Clicking the shown chip again, clicking the last chip, or closing the strip
+brings the result back. The output refines like any result. Right-click it,
+and the code jake writes builds on that Stage. See
 [Refining a result](tables.md#refining-a-result).
 
-<img src="images/stages.png" width="644" alt="The Stage Strip with the second Stage's five rows shown above the result">
+<img src="images/stages.png" width="644" alt="The Stage Strip with the second Stage's six rows shown in place of the result">
 
 ## How jake knows what each Stage passed on
 

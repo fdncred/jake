@@ -56,8 +56,7 @@ impl Workspace {
             .rev()
             .find_map(|entry| {
                 entry
-                    .blocks
-                    .iter()
+                    .shown_blocks(cx)
                     .rev()
                     .find(|block| !matches!(block, BlockView::Note(_)))
                     .map(|block| (entry, block))
