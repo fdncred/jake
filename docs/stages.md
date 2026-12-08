@@ -45,11 +45,12 @@ say **run** instead of a count, and they run, with whatever they do, only
 when you click them.
 
 With **Settings > Features > Preview Past Writes** on, the default, a Stage
-that only writes, such as `save` or `rm`, runs anyway, as an
-[Effect Probe](effects.md) runs it: it records what it would change and
-writes nothing. Its chip says what that is, such as **would write data.csv
-(replaces it)**, and the Stages after it run too. A Stage with an external
-program, `exec`, a plugin or a redirection still waits for a click. `print` in a Probe sends
+whose only unsafe commands are ones like `save`, `rm` and `http post` runs
+anyway, as an [Effect Probe](effects.md) runs it: it records what it would
+change and changes nothing. Its chip says what that is, such as **would
+write data.csv (replaces it)**, and the Stages after it run too. Any other
+unsafe Stage, such as one with an external program, `sleep` or `http get`,
+still waits for a click, and once clicked runs for real. `print` in a Probe sends
 nothing to the Transcript, even when you run that Stage on purpose.
 
 A Probe keeps at most 10,000 items of a list and 1 MiB of a byte stream.

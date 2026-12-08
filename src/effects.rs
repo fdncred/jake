@@ -24,7 +24,7 @@ use nu_engine::{eval_block_with_early_return, eval_ir_call, glob_from};
 use nu_protocol::debugger::WithoutDebug;
 use nu_protocol::engine::StateWorkingSet;
 use nu_protocol::shell_error::generic::GenericError;
-use nu_protocol::{ByteStreamType, Config, NuGlob, OutDest, Signals, ir};
+use nu_protocol::{ByteStreamType, Config, DeprecationEntry, NuGlob, OutDest, Signals, ir};
 
 use crate::diff::{self, Comparison, Side};
 use crate::engine::{self, Snapshot};
@@ -219,6 +219,21 @@ static PROBES: Mutex<Probes> = Mutex::new(Vec::new());
 #[derive(Debug)]
 pub struct ProbeMark(usize);
 
+impl ProbeMark {
+    /// Gives the marked Probe a recorder, or with `None` takes it away, so
+    /// what runs from now on changes things for real.
+    pub fn set_recorder(&self, recorder: Option<Arc<Recorder>>) {
+        if let Some(entry) = PROBES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter_mut()
+            .find(|(key, _)| *key == self.0)
+        {
+            entry.1 = recorder;
+        }
+    }
+}
+
 impl Drop for ProbeMark {
     fn drop(&mut self) {
         PROBES
@@ -340,6 +355,14 @@ impl Command for Recorded {
 
     fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
         self.inner.pipe_redirection()
+    }
+
+    fn attributes(&self) -> Vec<(String, Value)> {
+        self.inner.attributes()
+    }
+
+    fn deprecation_info(&self) -> Vec<DeprecationEntry> {
+        self.inner.deprecation_info()
     }
 
     fn run(
@@ -1031,6 +1054,33 @@ mod tests {
         deleted.sort();
         assert_eq!(deleted.len(), 2, "{deleted:?}");
         assert!(deleted[0].ends_with("one.tmp") && deleted[1].ends_with("two.tmp"));
+    }
+
+    #[test]
+    fn wrapped_commands_describe_themselves_as_nushell_does() {
+        let original = nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        let wrapped = test_snapshot().engine_state;
+
+        for name in RECORDED {
+            let find = |engine_state: &EngineState| {
+                let id = engine_state
+                    .find_decl(name.as_bytes(), &[])
+                    .unwrap_or_else(|| panic!("{name} is a command"));
+                engine_state.get_decl(id).clone_box()
+            };
+            let (before, after) = (find(&original), find(&wrapped));
+
+            assert_eq!(before.signature(), after.signature(), "{name}");
+            assert_eq!(before.description(), after.description(), "{name}");
+            assert_eq!(before.search_terms(), after.search_terms(), "{name}");
+            assert_eq!(before.examples().len(), after.examples().len(), "{name}");
+            assert_eq!(before.command_type(), after.command_type(), "{name}");
+            assert_eq!(
+                format!("{:?}", before.pipe_redirection()),
+                format!("{:?}", after.pipe_redirection()),
+                "{name}"
+            );
+        }
     }
 
     #[test]

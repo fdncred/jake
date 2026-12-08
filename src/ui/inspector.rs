@@ -166,7 +166,7 @@ impl StageStrip {
     /// or what it changes is recorded instead.
     fn runs_unasked(&self, stage: &Stage) -> bool {
         if self.record {
-            stage.simulated
+            stage.recordable
         } else {
             stage.safe
         }
@@ -225,7 +225,14 @@ impl StageStrip {
         }
         self.statuses[next] = StageStatus::Running;
         cx.notify();
-        self.probe.take()
+        let mut probe = self.probe.take()?;
+        // A Stage that waits for a click runs for real once clicked, as it
+        // would with nothing recorded, and so does every one after it.
+        if self.record && !self.runs_unasked(&self.pipeline.stages[next]) {
+            self.record = false;
+            probe.stop_recording();
+        }
+        Some(probe)
     }
 
     /// Keeps what a Stage passed on. Returns whether to run the next.
@@ -422,7 +429,7 @@ impl StageStrip {
                 .into_any_element()
         };
         let hold = if self.record {
-            &self.pipeline.block
+            &self.pipeline.record_hold
         } else {
             &self.pipeline.hold
         };

@@ -41,6 +41,10 @@ error, since the run would stop there too.
 `cd`, `load-env`, `hide-env` and `sleep` run, on the copy. `http get`,
 `http head` and `http options` run too, since they only read.
 
+Since nothing is written, a command that depends on an earlier change
+sees the world without it. `mkdir out; cd out` fails in the probe, and so
+does `save x.json; open x.json`, though both work for real.
+
 ## What stops it
 
 An external program could do anything, so the probe stops at the first one
@@ -54,8 +58,13 @@ whose body has one of those.
 ## With Stages
 
 With **Settings > Features > Preview Past Writes** on, as it is unless you
-turn it off, the [Stage Strip](stages.md) runs past a Stage that writes in
-the same way. The Stage's chip says what it would do, such as **would write
-data.csv (replaces it)**, and the Stages after it run on what it passed on.
-An external program still waits for a click. With the setting off, every
-Stage from the first one that writes waits for a click, as before.
+turn it off, the [Stage Strip](stages.md) runs past a Stage that uses only
+the commands listed above, recording what it would change. The Stage's chip
+says what that is, such as **would write data.csv (replaces it)**, and the
+Stages after it run on what it passed on.
+
+Anything else that isn't safe still waits for a click: an external
+program, `sleep`, `http get`, `exec`. Clicking it runs it for real, as it
+always has, and from then on that strip records nothing, so a `save` after
+it writes. With the setting off, every Stage from the first one that writes
+waits for a click.

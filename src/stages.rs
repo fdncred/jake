@@ -299,9 +299,10 @@ pub struct Stage {
     pub label: String,
     /// Whether it and everything before it can run again without asking.
     pub safe: bool,
-    /// Whether it and everything before it can run in an Effect Probe,
-    /// with what they change outside jake only recorded.
-    pub simulated: bool,
+    /// Whether it and everything before it only read and compute, or
+    /// change things an Effect Probe records instead, such as files, so a
+    /// recording Probe runs it without asking.
+    pub recordable: bool,
 }
 
 /// A source split into the Stages of its last pipeline, which makes the
@@ -316,9 +317,9 @@ pub struct Pipeline {
     pub stages: Vec<Stage>,
     /// What stops the Stages from that point on running without asking.
     pub hold: Option<Hold>,
-    /// What stops the Stages from that point on running even in an Effect
-    /// Probe.
-    pub block: Option<Hold>,
+    /// What stops the Stages from that point on running without asking
+    /// even in a recording Probe, such as an external program or `sleep`.
+    pub record_hold: Option<Hold>,
 }
 
 impl Pipeline {
@@ -362,7 +363,7 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
     }
     let local = |span: Span| local_range(span, base, source.len());
     let hold = first_hold(&working_set, &block, base, source, hold_kind);
-    let block_at = first_hold(&working_set, &block, base, source, block_kind);
+    let record_hold = first_hold(&working_set, &block, base, source, record_kind);
     let stages: Vec<Stage> = elements
         .iter()
         .map(|element| {
@@ -370,7 +371,7 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
             Stage {
                 label: label(source.get(range.clone()).unwrap_or_default()),
                 safe: hold.as_ref().is_none_or(|hold| hold.at >= range.end),
-                simulated: block_at.as_ref().is_none_or(|hold| hold.at >= range.end),
+                recordable: record_hold.as_ref().is_none_or(|hold| hold.at >= range.end),
                 range,
             }
         })
@@ -380,7 +381,7 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
         prelude: 0..stages[0].range.start,
         stages,
         hold,
-        block: block_at,
+        record_hold,
     })
 }
 
@@ -573,6 +574,20 @@ fn change_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldK
     }
 }
 
+/// What a piece of parsed source is when a recording Probe must still ask
+/// before running it: what [`hold_kind`] holds, less the commands an Effect
+/// Probe records. `sleep`, `http get` and external programs still ask.
+fn record_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKind> {
+    match shape {
+        FlatShape::InternalCall(decl)
+            if crate::effects::is_recorded(working_set.get_decl(*decl).name()) =>
+        {
+            None
+        }
+        _ => hold_kind(working_set, shape),
+    }
+}
+
 /// What a piece of parsed source is when not even an Effect Probe may run
 /// it, or `None` when one may. Custom commands are held here; [`hold_at`]
 /// looks through them first.
@@ -721,6 +736,13 @@ impl Probe {
     /// The index of the Stage [`Self::step`] runs next.
     pub fn next(&self) -> usize {
         self.next
+    }
+
+    /// Stops recording what Stages change, so the next ones it runs, and
+    /// what they write, delete or send, happen for real.
+    pub fn stop_recording(&mut self) {
+        self.recorder = None;
+        self._mark.set_recorder(None);
     }
 
     /// Runs the next Stage, first running the statements before the
@@ -929,30 +951,40 @@ mod tests {
     }
 
     #[test]
-    fn stages_that_only_write_run_in_an_effect_probe() {
+    fn stages_that_only_write_run_in_a_recording_probe() {
         let snapshot = snapshot();
+        let recordable = |source: &str| -> Vec<bool> {
+            split(&snapshot.engine_state, source)
+                .expect("stages")
+                .stages
+                .iter()
+                .map(|stage| stage.recordable)
+                .collect()
+        };
 
         let writes = split(
             &snapshot.engine_state,
             "[1 2] | to json | save -f x.json | ignore",
         )
         .expect("four stages");
-        let launches =
-            split(&snapshot.engine_state, "ls | each { exec ls } | length").expect("three stages");
 
-        let simulated = |pipeline: &Pipeline| -> Vec<bool> {
-            pipeline
-                .stages
-                .iter()
-                .map(|stage| stage.simulated)
-                .collect()
-        };
-        assert_eq!(simulated(&writes), [true, true, true, true]);
-        assert_eq!(writes.block, None);
-        assert_eq!(simulated(&launches), [true, false, false]);
         assert_eq!(
-            launches.block.map(|hold| (hold.kind, hold.text)),
-            Some((HoldKind::Effects, "exec".to_string()))
+            recordable("[1 2] | to json | save -f x.json | ignore"),
+            [true; 4]
+        );
+        assert_eq!(writes.record_hold, None);
+        assert_eq!(
+            recordable("ls | each { exec ls } | length"),
+            [true, false, false]
+        );
+        assert_eq!(recordable("ls | ^cat | length"), [true, false, false]);
+        assert_eq!(
+            recordable("[1] | each { sleep 1sec } | length"),
+            [true, false, false]
+        );
+        assert_eq!(
+            recordable("http get https://example.com | get a"),
+            [false, false]
         );
     }
 
@@ -989,6 +1021,33 @@ mod tests {
             crate::effects::EffectKind::Write
         );
         assert_eq!(outputs[3].value.as_str().ok(), Some("nothing"));
+    }
+
+    #[test]
+    fn a_probe_that_stops_recording_runs_for_real() {
+        let snapshot = snapshot();
+        let path = std::env::temp_dir().join(format!("jake-stage-real-{}.txt", std::process::id()));
+        let source = format!(
+            "'a' | save -f {} | describe",
+            crate::refine::nu_quote(&path)
+        );
+        let pipeline = split(&snapshot.engine_state, &source).expect("three stages");
+        let mut probe = Probe::new(
+            &snapshot,
+            Arc::new(pipeline),
+            Arc::new(AtomicBool::new(false)),
+            true,
+        );
+
+        let first = probe.step();
+        probe.stop_recording();
+        let second = probe.step();
+        let written = std::fs::read_to_string(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(matches!(first, Some((0, Ok(_)))));
+        assert!(matches!(&second, Some((1, Ok(output))) if output.effects.is_empty()));
+        assert_eq!(written.ok().as_deref(), Some("a"));
     }
 
     #[test]
