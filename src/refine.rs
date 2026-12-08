@@ -10,6 +10,25 @@ use nuon::{ToNuonConfig, ToStyle};
 
 use crate::stages::Pipeline;
 
+/// A path as a nushell raw string literal, safe whatever it contains.
+///
+/// # Arguments
+///
+/// * `path` - The path to quote; one that isn't UTF-8 is read lossily.
+///
+/// # Returns
+///
+/// A literal such as `r#'/tmp/a b.csv'#`, with as many `#` as it takes
+/// that the path's own quotes can't end it.
+pub fn nu_quote(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    let mut hashes = String::from("#");
+    while text.contains(&format!("'{hashes}")) {
+        hashes.push('#');
+    }
+    format!("r{hashes}'{text}'{hashes}")
+}
+
 /// How a `where` compares a column with a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Comparison {
@@ -398,6 +417,18 @@ mod tests {
         assert_eq!(code, "where $it > 2");
         assert_eq!(kept, "[3]");
         assert_eq!(refinement.label(), "Keep rows above 2");
+    }
+
+    #[test]
+    fn paths_quote_as_raw_strings() {
+        assert_eq!(
+            nu_quote(std::path::Path::new("/tmp/a b.csv")),
+            "r#'/tmp/a b.csv'#"
+        );
+        assert_eq!(
+            nu_quote(std::path::Path::new("/tmp/x'#y")),
+            "r##'/tmp/x'#y'##"
+        );
     }
 
     #[test]

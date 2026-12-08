@@ -4,7 +4,8 @@ use gpui::component::input::Copy;
 use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SharedString};
 
 use crate::settings::{
-    CopyFormat, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice, ThemeChoice, table_width_label,
+    CopyFormat, Feature, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice, ThemeChoice,
+    table_width_label,
 };
 
 gpui::actions!(
@@ -74,6 +75,11 @@ gpui::actions!(
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = jake, no_json)]
 pub struct SetMonoFont(pub SharedString);
+
+/// Turns a [`Feature`] on or off.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = jake, no_json)]
+pub struct ToggleFeature(pub Feature);
 
 /// The key context of the workspace, where most bindings live.
 pub const CONTEXT: &str = "Jake";
@@ -355,6 +361,13 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
                 Box::new(ToggleOpenStages),
                 settings.open_stages,
             ),
+            MenuItem::submenu(Menu::new("Features").items(Feature::ALL.map(|feature| {
+                check(
+                    feature.label(),
+                    Box::new(ToggleFeature(feature)),
+                    feature.enabled(settings),
+                )
+            }))),
             MenuItem::separator(),
             MenuItem::action("Open Settings File", OpenSettingsFile),
         ]),

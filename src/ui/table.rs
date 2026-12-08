@@ -124,6 +124,9 @@ pub struct TableView {
     to_end: bool,
     /// Drawn for a picture: every row shown, with no footer.
     picture: bool,
+    /// The tallest it grows before scrolling, when set by whoever shows it
+    /// rather than by the Transcript's height.
+    cap: Option<Pixels>,
 }
 
 impl EventEmitter<TableEvent> for TableView {}
@@ -171,6 +174,7 @@ impl TableView {
             explorer: None,
             to_end: false,
             picture: false,
+            cap: None,
             table,
         }
     }
@@ -379,6 +383,12 @@ impl TableView {
     /// Marks cells, as a Comparison does.
     pub fn set_marks(&mut self, marks: Marks) {
         self.marks = marks;
+    }
+
+    /// Caps its height at `rows` rows, header included, for a table shown
+    /// outside the Transcript, whose height means nothing to it.
+    pub fn cap_rows(&mut self, rows: usize, look: &Look) {
+        self.cap = Some(row_height(look) * rows as f32);
     }
 
     /// A data column's profile, worked out again only when rows have
@@ -1430,7 +1440,7 @@ impl Render for TableView {
         } else if self.expanded {
             look.viewport_height - px(72.)
         } else {
-            look.block_max_height
+            self.cap.unwrap_or(look.block_max_height)
         };
         let overflows = body + header > cap;
         let height = (body).min(cap - header).max(row_height.min(body));

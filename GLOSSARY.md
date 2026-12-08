@@ -197,6 +197,18 @@ asking. A Stage that writes, prints, waits, reaches the network or runs a
 custom command or external program, and every Stage after it, runs only when
 clicked.
 
+**Effect Probe**:
+A Probe in which the commands that change things outside jake, such as
+`save`, `rm` and `http post`, record what they would change instead of
+changing it. It stops at an external program, and does not start when the
+source has something it cannot record, such as `exec` or a redirection.
+_Avoid_: Dry run, simulation, what-if
+
+**Effect**:
+One change an Effect Probe recorded, such as writing `data.csv` or deleting
+three paths.
+_Avoid_: Side effect, action
+
 ## Copying
 
 **Text Layer**:

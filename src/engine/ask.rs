@@ -57,7 +57,7 @@ fn ask(
     question: Question,
     span: Span,
 ) -> Result<Answer, ShellError> {
-    if super::muted_here() {
+    if super::muted_here() || crate::effects::in_probe(engine_state) {
         return Err(error(
             "nobody can answer here",
             "a pipeline jake runs again on its own cannot ask for input",

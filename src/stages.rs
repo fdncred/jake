@@ -22,6 +22,7 @@ use nu_protocol::{
 };
 use thiserror::Error;
 
+use crate::effects::{self, Effect, ProbeMark, Recorder};
 use crate::engine::{self, Snapshot};
 
 /// The most items a Probe keeps from a Stage's list.
@@ -123,6 +124,43 @@ const DENIED: &[&str] = &[
     "export use",
     "export-env",
 ];
+
+/// How far a Probe can go with a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// It only reads and computes, so any Probe runs it.
+    Safe,
+    /// It changes things outside jake, but an Effect Probe records what it
+    /// would do instead, or it changes only the Probe's own copy.
+    Simulated,
+    /// Not even an Effect Probe can run it: what it would do can be neither
+    /// recorded nor kept inside the Probe.
+    Blocked,
+}
+
+/// How far a Probe can go with `command`. Custom commands are judged by
+/// their bodies elsewhere, so here they count as blocked, as aliases and
+/// plugins do; an external program is recorded by jake's `run-external`.
+pub fn command_reach(command: &dyn Command) -> Reach {
+    if command_is_safe(command) {
+        return Reach::Safe;
+    }
+    match command.command_type() {
+        CommandType::External => Reach::Simulated,
+        CommandType::Custom | CommandType::Alias | CommandType::Plugin => Reach::Blocked,
+        CommandType::Builtin | CommandType::Keyword => {
+            let name = command.name();
+            if crate::effects::is_recorded(name)
+                || crate::effects::HARMLESS_IN_PROBE.contains(&name)
+                || name == "run-external"
+            {
+                Reach::Simulated
+            } else {
+                Reach::Blocked
+            }
+        }
+    }
+}
 
 /// The categories whose built-in commands only compute.
 fn computes(category: &Category) -> bool {
@@ -261,6 +299,9 @@ pub struct Stage {
     pub label: String,
     /// Whether it and everything before it can run again without asking.
     pub safe: bool,
+    /// Whether it and everything before it can run in an Effect Probe,
+    /// with what they change outside jake only recorded.
+    pub simulated: bool,
 }
 
 /// A source split into the Stages of its last pipeline, which makes the
@@ -275,6 +316,9 @@ pub struct Pipeline {
     pub stages: Vec<Stage>,
     /// What stops the Stages from that point on running without asking.
     pub hold: Option<Hold>,
+    /// What stops the Stages from that point on running even in an Effect
+    /// Probe.
+    pub block: Option<Hold>,
 }
 
 impl Pipeline {
@@ -316,18 +360,100 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
     if elements.len() < 2 {
         return None;
     }
-    let local = |span: nu_protocol::Span| {
-        span.start.saturating_sub(base)..span.end.saturating_sub(base).min(source.len())
-    };
+    let local = |span: Span| local_range(span, base, source.len());
+    let hold = first_hold(&working_set, &block, base, source, hold_kind);
+    let block_at = first_hold(&working_set, &block, base, source, block_kind);
+    let stages: Vec<Stage> = elements
+        .iter()
+        .map(|element| {
+            let range = local(element.expr.span);
+            Stage {
+                label: label(source.get(range.clone()).unwrap_or_default()),
+                safe: hold.as_ref().is_none_or(|hold| hold.at >= range.end),
+                simulated: block_at.as_ref().is_none_or(|hold| hold.at >= range.end),
+                range,
+            }
+        })
+        .collect();
+    Some(Pipeline {
+        source: source.to_string(),
+        prelude: 0..stages[0].range.start,
+        stages,
+        hold,
+        block: block_at,
+    })
+}
+
+/// The first part of `source`, anywhere in it, that not even an Effect
+/// Probe may run, such as `exec`, a plugin or a redirection.
+///
+/// # Arguments
+///
+/// * `engine_state` - The Session the source runs in, for its commands.
+/// * `source` - The whole source, statements and pipelines.
+///
+/// # Returns
+///
+/// `None` when an Effect Probe can run all of it, or when it does not parse,
+/// which running it would report.
+pub fn blocker(engine_state: &EngineState, source: &str) -> Option<Hold> {
+    whole_source_hold(engine_state, source, block_kind)
+}
+
+/// The first command in `source`, anywhere in it, whose changes outside
+/// jake an Effect Probe records, such as `save`, `rm` or an external
+/// program.
+///
+/// # Arguments
+///
+/// * `engine_state` - The Session the source runs in, for its commands.
+/// * `source` - The whole source, statements and pipelines.
+///
+/// # Returns
+///
+/// `None` when it changes nothing a probe can show, or when it does not
+/// parse.
+pub fn changer(engine_state: &EngineState, source: &str) -> Option<Hold> {
+    whole_source_hold(engine_state, source, change_kind)
+}
+
+fn whole_source_hold(engine_state: &EngineState, source: &str, kind_of: KindOf) -> Option<Hold> {
+    let mut working_set = StateWorkingSet::new(engine_state);
+    let base = working_set.next_span_start();
+    let block = parse(&mut working_set, Some("effects"), source.as_bytes(), false);
+    if !working_set.parse_errors.is_empty() {
+        return None;
+    }
+    first_hold(&working_set, &block, base, source, kind_of)
+}
+
+/// A span of a parse as a byte range of `source`, which starts at `base`.
+fn local_range(span: Span, base: usize, len: usize) -> Range<usize> {
+    span.start.saturating_sub(base)..span.end.saturating_sub(base).min(len)
+}
+
+/// What `kind_of` says each piece of a parse is, decides where it is first
+/// held, looking through the bodies of the custom commands it calls.
+type KindOf = fn(&StateWorkingSet, &FlatShape) -> Option<HoldKind>;
+
+/// The first part of a parsed source that `kind_of` holds.
+fn first_hold(
+    working_set: &StateWorkingSet,
+    block: &nu_protocol::ast::Block,
+    base: usize,
+    source: &str,
+    kind_of: KindOf,
+) -> Option<Hold> {
     let mut bodies = HashMap::new();
-    let hold = flatten_block(&working_set, &block)
+    flatten_block(working_set, block)
         .into_iter()
         .filter_map(|(span, shape)| {
-            hold_at(&working_set, &shape, &mut bodies).map(|(kind, inside)| (span, kind, inside))
+            hold_at(working_set, &shape, &mut bodies, kind_of)
+                .map(|(kind, inside)| (span, kind, inside))
         })
         .min_by_key(|(span, ..)| span.start)
         .map(|(span, kind, inside)| {
-            let range = local(span);
+            let range = local_range(span, base, source.len());
             Hold {
                 at: range.start,
                 text: label(source.get(range).unwrap_or_default()),
@@ -339,24 +465,7 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
                     ))
                 }),
             }
-        });
-    let stages: Vec<Stage> = elements
-        .iter()
-        .map(|element| {
-            let range = local(element.expr.span);
-            Stage {
-                label: label(source.get(range.clone()).unwrap_or_default()),
-                safe: hold.as_ref().is_none_or(|hold| hold.at >= range.end),
-                range,
-            }
         })
-        .collect();
-    Some(Pipeline {
-        source: source.to_string(),
-        prelude: 0..stages[0].range.start,
-        stages,
-        hold,
-    })
 }
 
 /// What a piece of parsed source is when it runs something a Probe may not
@@ -373,16 +482,17 @@ fn hold_at(
     working_set: &StateWorkingSet,
     shape: &FlatShape,
     bodies: &mut HashMap<BlockId, Option<Span>>,
+    kind_of: KindOf,
 ) -> Option<(HoldKind, Option<Span>)> {
     if let FlatShape::InternalCall(decl) = shape
         && let Some(body) = custom_body(working_set, *decl)
     {
         let inside = *bodies
             .entry(body)
-            .or_insert_with(|| hold_inside(working_set, body));
+            .or_insert_with(|| hold_inside(working_set, body, kind_of));
         return inside.map(|inside| (HoldKind::Custom, Some(inside)));
     }
-    hold_kind(working_set, shape).map(|kind| (kind, None))
+    kind_of(working_set, shape).map(|kind| (kind, None))
 }
 
 /// The body of `decl` when it is a custom command. Only commands defined
@@ -392,9 +502,9 @@ fn custom_body(working_set: &StateWorkingSet, decl: DeclId) -> Option<BlockId> {
 }
 
 /// The first thing in a custom command's body, or in the body of a custom
-/// command it calls in turn, that a Probe may not run again without asking;
-/// `None` when they all only read and compute.
-fn hold_inside(working_set: &StateWorkingSet, body: BlockId) -> Option<Span> {
+/// command it calls in turn, that `kind_of` holds; `None` when it holds
+/// nothing there.
+fn hold_inside(working_set: &StateWorkingSet, body: BlockId, kind_of: KindOf) -> Option<Span> {
     // Each body is read once, so a command that calls itself, directly or
     // through another, ends the walk.
     let mut seen = HashSet::from([body]);
@@ -407,7 +517,7 @@ fn hold_inside(working_set: &StateWorkingSet, body: BlockId) -> Option<Span> {
                 if seen.insert(callee) {
                     pending.push(callee);
                 }
-            } else if hold_kind(working_set, &shape).is_some() {
+            } else if kind_of(working_set, &shape).is_some() {
                 return Some(span);
             }
         }
@@ -444,6 +554,51 @@ fn hold_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKin
     }
 }
 
+/// What a piece of parsed source is when an Effect Probe records what it
+/// changes, or `None` when it changes nothing a probe records.
+fn change_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKind> {
+    match shape {
+        FlatShape::InternalCall(decl) => {
+            let command = working_set.get_decl(*decl);
+            let name = command.name();
+            if crate::effects::is_recorded(name) || name == "run-external" {
+                Some(HoldKind::Effects)
+            } else {
+                matches!(command.command_type(), CommandType::External)
+                    .then_some(HoldKind::External)
+            }
+        }
+        FlatShape::External(_) | FlatShape::ExternalResolved => Some(HoldKind::External),
+        _ => None,
+    }
+}
+
+/// What a piece of parsed source is when not even an Effect Probe may run
+/// it, or `None` when one may. Custom commands are held here; [`hold_at`]
+/// looks through them first.
+fn block_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKind> {
+    match shape {
+        FlatShape::InternalCall(decl) => {
+            let command = working_set.get_decl(*decl);
+            match command_reach(command) {
+                Reach::Safe | Reach::Simulated => None,
+                Reach::Blocked => Some(match command.command_type() {
+                    CommandType::Custom => HoldKind::Custom,
+                    CommandType::Alias => HoldKind::Alias,
+                    CommandType::Plugin => HoldKind::Plugin,
+                    CommandType::External => HoldKind::External,
+                    CommandType::Builtin | CommandType::Keyword => HoldKind::Effects,
+                }),
+            }
+        }
+        FlatShape::Redirection => Some(HoldKind::Redirection),
+        FlatShape::Variable(var) => {
+            (working_set.get_variable(*var).ty == Type::Closure).then_some(HoldKind::Closure)
+        }
+        _ => None,
+    }
+}
+
 /// A Stage's text on one line, cut short at [`LABEL_CHARS`].
 fn label(text: &str) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -463,6 +618,9 @@ pub struct Output {
     /// The metadata it came with, such as the columns of `ls` that hold
     /// paths, which `LS_COLORS` colors.
     pub metadata: Option<Arc<PipelineMetadata>>,
+    /// What the Stage would have changed outside jake, which an Effect Probe
+    /// recorded instead.
+    pub effects: Arc<Vec<Effect>>,
 }
 
 impl Output {
@@ -522,6 +680,10 @@ pub struct Probe {
     last: Option<Output>,
     /// The next Stage to run.
     next: usize,
+    /// Where the Stages' effects go when they are recorded rather than run.
+    recorder: Option<Arc<Recorder>>,
+    /// Keeps the copy marked as a Probe's while it lives.
+    _mark: ProbeMark,
 }
 
 impl Probe {
@@ -532,9 +694,18 @@ impl Probe {
     /// * `snapshot` - The Session as it was before the pipeline ran.
     /// * `pipeline` - The Stages to run.
     /// * `cancel` - Set to stop whatever the Probe is running.
-    pub fn new(snapshot: &Snapshot, pipeline: Arc<Pipeline>, cancel: Arc<AtomicBool>) -> Self {
+    /// * `record` - Whether commands that change things outside jake record
+    ///   what they would do, as in an Effect Probe, rather than run.
+    pub fn new(
+        snapshot: &Snapshot,
+        pipeline: Arc<Pipeline>,
+        cancel: Arc<AtomicBool>,
+        record: bool,
+    ) -> Self {
         let mut engine_state = snapshot.engine_state.as_ref().clone();
         engine_state.set_signals(Signals::new(cancel));
+        let recorder = record.then(|| Arc::new(Recorder::default()));
+        let mark = effects::mark(&mut engine_state, recorder.clone());
         Self {
             engine_state,
             // Captured, so nothing counts as reaching the screen.
@@ -542,6 +713,8 @@ impl Probe {
             pipeline,
             last: None,
             next: 0,
+            recorder,
+            _mark: mark,
         }
     }
 
@@ -571,6 +744,11 @@ impl Probe {
         let result = engine::muted(|| {
             if index == 0 && !pipeline.prelude_text().trim().is_empty() {
                 self.eval(pipeline.prelude_text(), PipelineData::empty())?;
+                // What the prelude would change belongs to no Stage; the
+                // Effects panel lists it with the rest of the source.
+                if let Some(recorder) = &self.recorder {
+                    recorder.take();
+                }
             }
             let input = match self.last.take() {
                 Some(last) => PipelineData::value(
@@ -579,7 +757,10 @@ impl Probe {
                 ),
                 None => PipelineData::empty(),
             };
-            let output = self.eval(pipeline.stage_text(index), input)?;
+            let mut output = self.eval(pipeline.stage_text(index), input)?;
+            if let Some(recorder) = &self.recorder {
+                output.effects = Arc::new(recorder.take());
+            }
             self.last = Some(output.clone());
             Ok(output)
         });
@@ -610,11 +791,12 @@ impl Probe {
 
 /// Collects what a Stage passed on, keeping at most [`ROW_LIMIT`] items of a
 /// list and [`BYTE_LIMIT`] bytes of a stream.
-fn collect(data: PipelineData) -> Result<Output, ShellError> {
+pub(crate) fn collect(data: PipelineData) -> Result<Output, ShellError> {
     let whole = |value: Value, metadata: Option<PipelineMetadata>| Output {
         value: Arc::new(value),
         truncated: false,
         metadata: metadata.map(Arc::new),
+        effects: Arc::default(),
     };
     match data {
         PipelineData::Empty => Ok(whole(Value::nothing(nu_protocol::Span::unknown()), None)),
@@ -638,6 +820,7 @@ fn collect(data: PipelineData) -> Result<Output, ShellError> {
                 value: Arc::new(Value::list(values, span)),
                 truncated,
                 metadata: metadata.map(Arc::new),
+                effects: Arc::default(),
             })
         }
         PipelineData::ByteStream(stream, metadata) => {
@@ -700,6 +883,7 @@ mod tests {
             snapshot,
             Arc::new(pipeline),
             Arc::new(AtomicBool::new(false)),
+            false,
         );
         std::iter::from_fn(|| probe.step())
             .map(|(_, result)| {
@@ -742,6 +926,90 @@ mod tests {
 
         let safe: Vec<bool> = pipeline.stages.iter().map(|stage| stage.safe).collect();
         assert_eq!(safe, [true, true, false, false]);
+    }
+
+    #[test]
+    fn stages_that_only_write_run_in_an_effect_probe() {
+        let snapshot = snapshot();
+
+        let writes = split(
+            &snapshot.engine_state,
+            "[1 2] | to json | save -f x.json | ignore",
+        )
+        .expect("four stages");
+        let launches =
+            split(&snapshot.engine_state, "ls | each { exec ls } | length").expect("three stages");
+
+        let simulated = |pipeline: &Pipeline| -> Vec<bool> {
+            pipeline
+                .stages
+                .iter()
+                .map(|stage| stage.simulated)
+                .collect()
+        };
+        assert_eq!(simulated(&writes), [true, true, true, true]);
+        assert_eq!(writes.block, None);
+        assert_eq!(simulated(&launches), [true, false, false]);
+        assert_eq!(
+            launches.block.map(|hold| (hold.kind, hold.text)),
+            Some((HoldKind::Effects, "exec".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_recording_probe_runs_past_a_save_without_writing() {
+        let snapshot = snapshot();
+        let path =
+            std::env::temp_dir().join(format!("jake-stage-save-{}.json", std::process::id()));
+        let quoted = crate::refine::nu_quote(&path);
+        let source =
+            format!("[0] | save -f {quoted}\n[1 2] | to json | save -f {quoted} | describe");
+        let pipeline = split(&snapshot.engine_state, &source).expect("four stages");
+        let mut probe = Probe::new(
+            &snapshot,
+            Arc::new(pipeline),
+            Arc::new(AtomicBool::new(false)),
+            true,
+        );
+
+        let outputs: Vec<Output> = std::iter::from_fn(|| probe.step())
+            .map(|(_, output)| output.expect("each stage runs"))
+            .collect();
+
+        assert!(!path.exists());
+        assert_eq!(outputs.len(), 4);
+        assert!(
+            outputs[0].effects.is_empty(),
+            "the prelude's write is no Stage's"
+        );
+        assert!(outputs[1].effects.is_empty());
+        assert_eq!(outputs[2].effects.len(), 1);
+        assert_eq!(
+            outputs[2].effects[0].kind,
+            crate::effects::EffectKind::Write
+        );
+        assert_eq!(outputs[3].value.as_str().ok(), Some("nothing"));
+    }
+
+    #[test]
+    fn the_changer_and_blocker_look_at_the_whole_source() {
+        let snapshot = snapshot();
+        let engine_state = &snapshot.engine_state;
+
+        assert_eq!(
+            changer(engine_state, "let n = 1; ls | each { rm x }").map(|hold| hold.text),
+            Some("rm".into())
+        );
+        assert_eq!(blocker(engine_state, "rm x"), None);
+        assert_eq!(changer(engine_state, "cd /; ls | length"), None);
+        assert_eq!(
+            changer(engine_state, "^git status").map(|hold| hold.kind),
+            Some(HoldKind::External)
+        );
+        assert_eq!(
+            blocker(engine_state, "let x = 1; exec ls").map(|hold| hold.text),
+            Some("exec".into())
+        );
     }
 
     #[test]
@@ -997,6 +1265,7 @@ mod tests {
             &snapshot,
             Arc::new(pipeline),
             Arc::new(AtomicBool::new(false)),
+            false,
         );
 
         probe.step().expect("a first stage").1.expect("a table");
@@ -1048,6 +1317,7 @@ mod tests {
             &snapshot,
             Arc::new(pipeline),
             Arc::new(AtomicBool::new(false)),
+            false,
         );
 
         let (_, range) = probe.step().expect("a first stage");

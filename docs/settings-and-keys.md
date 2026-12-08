@@ -16,6 +16,12 @@ The **Settings** menu sets:
 - whether the Prompt Editor shows Signature Help and parse errors;
 - whether an Entry opens its [Stages](stages.md) when it finishes.
 
+**Settings > Features** turns off the parts of jake that act without being
+asked:
+
+- **Preview Past Writes**: Stages that write, delete or send run anyway,
+  recording what they would change, as an [Effect Probe](effects.md) does.
+
 It also opens jake's own settings file. **Session > Edit config.nu** and
 **Edit env.nu** open your Nushell config, the same files `nu` loads.
 
@@ -38,7 +44,9 @@ The settings file is `settings.json` in jake's configuration directory:
   "mono_font": "",
   "block_max_height": 0.65,
   "data_bars": false,
-  "signature_help": true
+  "signature_help": true,
+  "open_stages": false,
+  "preview_effects": true
 }
 ```
 

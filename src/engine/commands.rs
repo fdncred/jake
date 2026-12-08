@@ -24,7 +24,8 @@ use crate::model::{Block, Body, Line, TableRequest};
 pub(crate) const UNLIMITED_WIDTH: i64 = 1_000_000;
 
 /// Replaces `print`, `clear`, `term size`, `table`, `run-external`,
-/// `input` and `input list` with jake's, and adds `chart` and `explore`.
+/// `input` and `input list` with jake's, adds `chart` and `explore`, and
+/// wraps the commands an Effect Probe records.
 ///
 /// # Errors
 ///
@@ -73,7 +74,8 @@ pub(crate) fn add_jake_commands(engine_state: &mut EngineState, bridge: Arc<Brid
     let delta = working_set.render();
     engine_state
         .merge_delta(delta)
-        .context("add jake's commands")
+        .context("add jake's commands")?;
+    crate::effects::wrap_commands(engine_state).context("wrap the commands Effect Probes record")
 }
 
 /// A copy of nushell's command `name`, to wrap.
@@ -129,6 +131,9 @@ impl Command for Print {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let args: Vec<Value> = call.rest(engine_state, stack, 0)?;
+        if crate::effects::in_probe(engine_state) {
+            return Ok(PipelineData::empty());
+        }
         let metadata = input.metadata_ref().cloned();
         let values = if args.is_empty() {
             if input.is_nothing() {
@@ -192,12 +197,14 @@ impl Command for Clear {
 
     fn run(
         &self,
-        _engine_state: &EngineState,
+        engine_state: &EngineState,
         _stack: &mut Stack,
         _call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        self.bridge.send(EngineEvent::Clear);
+        if !crate::effects::in_probe(engine_state) {
+            self.bridge.send(EngineEvent::Clear);
+        }
         Ok(PipelineData::empty())
     }
 }

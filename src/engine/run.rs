@@ -717,6 +717,14 @@ impl Command for External {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        if let Some(recorder) = crate::effects::recorder(engine_state) {
+            return Err(crate::effects::stop_at_external(
+                &recorder,
+                engine_state,
+                stack,
+                call,
+            ));
+        }
         if terminal::to_screen(engine_state, stack) {
             terminal::run(&self.bridge, engine_state, stack, call, input)
         } else {

@@ -38,6 +38,7 @@ gpui::assets::icon_assets!(
         Square,
         Sun,
         Workflow,
+        Zap,
     ]
 );
 

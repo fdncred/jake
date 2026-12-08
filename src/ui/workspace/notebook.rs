@@ -403,6 +403,10 @@ impl Workspace {
             .as_ref()
             .and_then(|snapshot| crate::stages::split(&snapshot.engine_state, &source))
             .map(Arc::new);
+        shown.has_effects = snapshot.as_ref().is_some_and(|snapshot| {
+            crate::stages::changer(&snapshot.engine_state, &source).is_some()
+        });
+        shown.effects = None;
         shown.snapshot = snapshot;
         shown.prompt = self.prompt.clone();
         shown.state = EntryState::Running(Instant::now());

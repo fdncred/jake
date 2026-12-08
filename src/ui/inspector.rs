@@ -72,6 +72,9 @@ pub struct StageStrip {
     show_when_done: Option<usize>,
     /// Set once a Stage fails: later ones have no input to run on.
     halted: bool,
+    /// Whether Stages that change things outside jake run anyway, with
+    /// those changes only recorded, as in an Effect Probe.
+    record: bool,
     running: Option<Task<()>>,
     _deadline: Option<Task<()>>,
 }
@@ -96,12 +99,15 @@ impl StageStrip {
     /// * `result` - The Entry's own result, which stands for the last
     ///   Stage so it does not run again.
     /// * `mode` - Where the strip is shown.
+    /// * `record` - Whether Stages that change things outside jake run
+    ///   unasked, recording what they would change instead.
     /// * `cx` - The strip's context.
     pub fn new(
         snapshot: &Snapshot,
         pipeline: Arc<Pipeline>,
         result: Option<Arc<Value>>,
         mode: StripMode,
+        record: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -111,6 +117,7 @@ impl StageStrip {
                 value,
                 truncated: false,
                 metadata: None,
+                effects: Arc::default(),
             });
         }
         let deadline = (mode == StripMode::Live).then(|| {
@@ -121,7 +128,12 @@ impl StageStrip {
             })
         });
         let mut strip = Self {
-            probe: Some(Probe::new(snapshot, pipeline.clone(), cancel.clone())),
+            probe: Some(Probe::new(
+                snapshot,
+                pipeline.clone(),
+                cancel.clone(),
+                record,
+            )),
             pipeline,
             statuses,
             cancel,
@@ -130,6 +142,7 @@ impl StageStrip {
             shown: None,
             show_when_done: None,
             halted: false,
+            record,
             running: None,
             _deadline: deadline,
         };
@@ -149,13 +162,25 @@ impl StageStrip {
         self.shown
     }
 
-    /// The last safe Stage that has not run.
+    /// Whether a Stage runs without a click: it only reads and computes,
+    /// or what it changes is recorded instead.
+    fn runs_unasked(&self, stage: &Stage) -> bool {
+        if self.record {
+            stage.simulated
+        } else {
+            stage.safe
+        }
+    }
+
+    /// The last Stage that runs unasked and has not run.
     fn last_safe_waiting(&self) -> Option<usize> {
         self.pipeline
             .stages
             .iter()
             .zip(&self.statuses)
-            .rposition(|(stage, status)| stage.safe && matches!(status, StageStatus::Waiting))
+            .rposition(|(stage, status)| {
+                self.runs_unasked(stage) && matches!(status, StageStatus::Waiting)
+            })
     }
 
     /// Runs the Stages up to `target`, one at a time on another thread.
@@ -268,6 +293,28 @@ impl StageStrip {
         let shown = self.shown == Some(index);
         let live = self.mode == StripMode::Live;
         let (status, tip): (AnyElement, Option<SharedString>) = match &self.statuses[index] {
+            StageStatus::Done(output) if !output.effects.is_empty() => (
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_0p5()
+                    .text_color(palette.accent)
+                    .child(Icon::new(IconName::Zap).xsmall())
+                    .child(effects_label(&output.effects))
+                    .into_any_element(),
+                Some(
+                    format!(
+                        "Recorded, not done: {}",
+                        output
+                            .effects
+                            .iter()
+                            .map(crate::effects::Effect::summary)
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    )
+                    .into(),
+                ),
+            ),
             StageStatus::Done(output) => (
                 div()
                     .text_color(palette.muted)
@@ -301,7 +348,7 @@ impl StageStrip {
                     .into_any_element(),
                 Some("An earlier Stage failed".into()),
             ),
-            StageStatus::Waiting if stage.safe => (
+            StageStatus::Waiting if self.runs_unasked(stage) => (
                 div()
                     .text_color(palette.faint)
                     .child("...")
@@ -374,7 +421,12 @@ impl StageStrip {
                 .child("not previewed")
                 .into_any_element()
         };
-        match &self.pipeline.hold {
+        let hold = if self.record {
+            &self.pipeline.block
+        } else {
+            &self.pipeline.hold
+        };
+        match hold {
             Some(hold) if stage.range.contains(&hold.at) => (
                 div()
                     .flex()
@@ -398,6 +450,17 @@ impl StageStrip {
             ),
             None => (not_previewed(), None),
         }
+    }
+}
+
+/// A chip's few words for what a Stage would change, such as `would write
+/// data.csv` or `would delete 14 paths`.
+fn effects_label(effects: &[crate::effects::Effect]) -> String {
+    match effects {
+        [] => String::new(),
+        [only] if only.targets.len() <= 1 => format!("would {}", only.summary()),
+        [only] => format!("would {} {} paths", only.kind.verb(), only.targets.len()),
+        [first, ..] => format!("would {} and {} more", first.kind.verb(), effects.len() - 1),
     }
 }
 

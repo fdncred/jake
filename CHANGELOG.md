@@ -2,6 +2,17 @@
 
 Notable changes to jake, newest first. Version numbers follow [Semantic Versioning](https://semver.org/). Binaries for each release are on its [GitHub release](https://github.com/fdncred/jake/releases).
 
+## [Unreleased]
+
+### Added
+
+- Effects. A pipeline that writes, deletes, moves or sends gets an **Effects** button, above the Prompt Editor as you type it and on its Entry once run. It runs the pipeline on a copy of the Session with `save`, `rm`, `mv`, `cp`, `mkdir`, `touch`, `http post` and the other commands that change things only recording what they would do, and lists that. A `save` over a CSV or JSON file shows the rows that would change; over a text file, the lines. It stops at an external program, and won't start on `exec`, a plugin or a redirection. See [Effects](docs/effects.md).
+- Settings > Features, for the parts of jake that act without being asked. The first is **Preview Past Writes**, on by default: the Stage Strip runs past a Stage that writes, and its chip says what it would write.
+
+### Fixed
+
+- `print` and `clear` in a Probe stayed out of the Transcript only on the thread that ran the Probe. In a `par-each` they printed to it.
+
 ## [0.2.1] - 2026-12-08
 
 ### Added

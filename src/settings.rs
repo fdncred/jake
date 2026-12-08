@@ -171,6 +171,44 @@ pub struct Settings {
     /// it finishes. Opening it runs the Safe Stages again, so it is off unless
     /// asked for.
     pub open_stages: bool,
+    /// Whether Probes run past commands that change things outside jake,
+    /// such as `save`, with those commands only recording what they would do.
+    pub preview_effects: bool,
+}
+
+/// A part of jake that acts without being asked, which the Settings menu
+/// can turn off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Feature {
+    /// Probes run past `save`, `rm` and other commands that change things,
+    /// which record what they would do instead.
+    PreviewEffects,
+}
+
+impl Feature {
+    /// Every feature, in the order the menus list them.
+    pub const ALL: [Self; 1] = [Self::PreviewEffects];
+
+    /// Its name in the menus.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PreviewEffects => "Preview Past Writes",
+        }
+    }
+
+    /// Whether `settings` turn it on.
+    pub fn enabled(self, settings: &Settings) -> bool {
+        match self {
+            Self::PreviewEffects => settings.preview_effects,
+        }
+    }
+
+    /// Turns it on or off in `settings`.
+    pub fn set(self, settings: &mut Settings, on: bool) {
+        match self {
+            Self::PreviewEffects => settings.preview_effects = on,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -187,6 +225,7 @@ impl Default for Settings {
             data_bars: false,
             signature_help: true,
             open_stages: false,
+            preview_effects: true,
         }
     }
 }
@@ -321,6 +360,19 @@ mod tests {
         let settings = Settings::from_json(r#"{"open_stages": true}"#).expect("valid json");
 
         assert!(settings.open_stages);
+    }
+
+    #[test]
+    fn features_read_and_toggle() {
+        let mut settings =
+            Settings::from_json(r#"{"preview_effects": false}"#).expect("valid json");
+
+        let before = Feature::PreviewEffects.enabled(&settings);
+        Feature::PreviewEffects.set(&mut settings, true);
+
+        assert!(!before);
+        assert!(Feature::PreviewEffects.enabled(&settings));
+        assert!(Settings::default().preview_effects, "on unless set");
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod ask;
 mod chart;
 mod command_search;
 mod editor;
+mod effects;
 mod inspector;
 pub mod palette;
 mod picture;
@@ -33,8 +34,49 @@ pub use palette::Palette;
 pub use terminal::TERMINAL_CONTEXT;
 pub use workspace::Workspace;
 
-use crate::model::BlockId;
+use crate::model::{BlockId, Line};
 use crate::settings::{Settings, TableStyle};
+
+/// Hands out ids for the Blocks jake makes itself, such as a nested value or
+/// a comparison. They count down from the top, away from the engine's ids,
+/// and every view that makes Blocks shares one counter.
+#[derive(Clone, Debug)]
+pub(crate) struct LocalIds(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl Default for LocalIds {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+            u64::MAX,
+        )))
+    }
+}
+
+impl LocalIds {
+    /// A fresh id.
+    pub(crate) fn next(&self) -> BlockId {
+        BlockId(self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// Lines of styled text, one selectable line each, whose element ids start
+/// with `id`.
+pub(crate) fn lines_element(
+    id: impl Into<SharedString>,
+    lines: &[Line],
+    look: &Look,
+) -> gpui::AnyElement {
+    let id: SharedString = id.into();
+    gpui::div()
+        .flex()
+        .flex_col()
+        .children(lines.iter().enumerate().map(|(index, line)| {
+            let (text, highlights) = text::styled_line(line, look);
+            gpui::div().whitespace_nowrap().child(
+                gpui::base::SelectableText::new((id.clone(), index), text).highlights(highlights),
+            )
+        }))
+        .into_any_element()
+}
 
 /// The button under a capped block that grows it to the viewport, or
 /// shrinks it back.

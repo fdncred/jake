@@ -42,7 +42,14 @@ custom commands it calls. An alias is checked as the command it stands for.
 A Stage that writes, prints, waits, uses the network, or runs a plugin or an
 external program isn't safe, and neither is any Stage after it. Their chips
 say **run** instead of a count, and they run, with whatever they do, only
-when you click them. `print` in a Probe sends
+when you click them.
+
+With **Settings > Features > Preview Past Writes** on, the default, a Stage
+that only writes, such as `save` or `rm`, runs anyway, as an
+[Effect Probe](effects.md) runs it: it records what it would change and
+writes nothing. Its chip says what that is, such as **would write data.csv
+(replaces it)**, and the Stages after it run too. A Stage with an external
+program, `exec`, a plugin or a redirection still waits for a click. `print` in a Probe sends
 nothing to the Transcript, even when you run that Stage on purpose.
 
 A Probe keeps at most 10,000 items of a list and 1 MiB of a byte stream.
