@@ -13,7 +13,7 @@ use crate::model::PathStep;
 use crate::pivot::{self, Pivot};
 use crate::stages::Pipeline;
 
-/// A path as a nushell raw string literal, safe whatever it contains.
+/// A path as a nushell string literal, safe whatever it contains.
 ///
 /// # Arguments
 ///
@@ -21,10 +21,18 @@ use crate::stages::Pipeline;
 ///
 /// # Returns
 ///
-/// A literal such as `r#'/tmp/a b.csv'#`, with as many `#` as it takes
-/// that the path's own quotes can't end it.
+/// A literal as [`nu_string`] writes it, such as `'/tmp/a b.csv'`.
 pub fn nu_quote(path: &std::path::Path) -> String {
-    let text = path.to_string_lossy();
+    nu_string(&path.to_string_lossy())
+}
+
+/// Text as a nushell string literal: single-quoted, which takes every
+/// character but `'` as itself, or else a raw string such as `r#'it's'#`,
+/// with as many `#` as it takes that the text's own quotes can't end it.
+pub fn nu_string(text: &str) -> String {
+    if !text.contains('\'') {
+        return format!("'{text}'");
+    }
     let mut hashes = String::from("#");
     while text.contains(&format!("'{hashes}")) {
         hashes.push('#');
@@ -787,14 +795,23 @@ mod tests {
     }
 
     #[test]
-    fn paths_quote_as_raw_strings() {
+    fn paths_quote_as_single_quoted_or_raw_strings() {
         assert_eq!(
             nu_quote(std::path::Path::new("/tmp/a b.csv")),
-            "r#'/tmp/a b.csv'#"
+            "'/tmp/a b.csv'"
         );
         assert_eq!(
             nu_quote(std::path::Path::new("/tmp/x'#y")),
             "r##'/tmp/x'#y'##"
+        );
+    }
+
+    #[test]
+    fn text_with_quotes_becomes_a_raw_string() {
+        assert_eq!(nu_string("it's"), "r#'it's'#");
+        assert_eq!(
+            nu_string(r#"select "a" from "b""#),
+            r#"'select "a" from "b"'"#
         );
     }
 

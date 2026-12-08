@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use percent_encoding::percent_decode_str;
 use thiserror::Error;
 
+use crate::refine::nu_quote;
+
 /// How jake is run from a shell.
 pub const USAGE: &str = "\
 Usage:
@@ -74,7 +76,11 @@ pub fn entries(
         ["compare", _, _] => {
             let (old, new) = (cwd.join(&args[1]), cwd.join(&args[2]));
             Ok(vec![Launched::new(
-                format!("open {} | compare (open {})", quoted(&old), quoted(&new)),
+                format!(
+                    "open {} | compare (open {})",
+                    nu_quote(&old),
+                    nu_quote(&new)
+                ),
                 false,
             )])
         }
@@ -85,8 +91,8 @@ pub fn entries(
             // From the file's own folder, so a Live Entry watching the
             // working directory sees it change.
             Ok(vec![
-                Launched::new(format!("cd {}", quoted(&folder)), false),
-                Launched::new(format!("open {}", quoted(&name)), true),
+                Launched::new(format!("cd {}", nu_quote(&folder)), false),
+                Launched::new(format!("open {}", nu_quote(&name)), true),
             ])
         }
         _ => Err(LaunchError::Unknown(words.join(" "))),
@@ -103,21 +109,6 @@ pub fn from_url(url: &str) -> Vec<Launched> {
     // openable; macOS names are UTF-8.
     let path = percent_decode_str(path).decode_utf8_lossy();
     entries([OsString::from(path.as_ref())], Path::new("/")).unwrap_or_default()
-}
-
-/// A path as a nushell string literal: single-quoted, which takes every
-/// character but `'` as itself, or else a raw string with enough `#`s.
-pub fn quoted(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    if !text.contains('\'') {
-        return format!("'{text}'");
-    }
-    let hashes = "#".repeat(
-        (1..)
-            .find(|count| !text.contains(&format!("'{}", "#".repeat(*count))))
-            .unwrap_or(1),
-    );
-    format!("r{hashes}'{text}'{hashes}")
 }
 
 #[cfg(test)]
@@ -192,12 +183,5 @@ mod tests {
 
         assert_eq!(sources, ["cd '/Users/me/My Data'", "open 'a.csv'"]);
         assert!(from_url("https://example.com/a.csv").is_empty());
-    }
-
-    #[test]
-    fn quotes_survive_in_paths() {
-        assert_eq!(quoted(Path::new("/a b/c")), "'/a b/c'");
-        assert_eq!(quoted(Path::new("/it's")), "r#'/it's'#");
-        assert_eq!(quoted(Path::new("/x'#y")), "r##'/x'#y'##");
     }
 }
