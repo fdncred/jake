@@ -32,8 +32,10 @@ use crate::refine::{self, Refinement};
 use crate::settings::TableStyle;
 
 mod cell;
+mod checklist;
 
 use cell::{CellEvent, CellInspector, Opened};
+use checklist::{ChecklistEvent, ChecklistView};
 
 /// The rows measured for column widths before the table is first drawn.
 /// Rows further down are measured as they scroll into view, and their
@@ -132,6 +134,8 @@ pub struct TableView {
     /// The open Cell Inspector, and the cell it shows as (data row,
     /// display column).
     inspector: Option<((usize, usize), Entity<CellInspector>)>,
+    /// The open Value Checklist, and its display column.
+    checklist: Option<(usize, Entity<ChecklistView>)>,
     /// The tallest it grows before scrolling, when set by whoever shows it
     /// rather than by the Transcript's height.
     cap: Option<Pixels>,
@@ -184,6 +188,7 @@ impl TableView {
             picture: false,
             cap: None,
             inspector: None,
+            checklist: None,
             table,
         }
     }
@@ -472,6 +477,48 @@ impl TableView {
         cx.notify();
     }
 
+    /// Whether a column can open a Value Checklist: a column of a result's
+    /// list, not the index.
+    fn checkable(&self, column: usize) -> bool {
+        self.refinable
+            && self.table.kind == TableKind::List
+            && column >= usize::from(self.table.index)
+            && matches!(self.value.as_deref(), Some(Value::List { .. }))
+    }
+
+    /// Opens the Value Checklist of a display column, or closes it when it
+    /// is open there already.
+    fn toggle_checklist(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .checklist
+            .take()
+            .is_some_and(|(open, _)| open == column)
+            || !self.checkable(column)
+        {
+            cx.notify();
+            return;
+        }
+        let Some(value) = self.value.clone() else {
+            return;
+        };
+        let name = column
+            .checked_sub(usize::from(self.table.index))
+            .and_then(|column| self.table.columns.get(column))
+            .map(|column| column.name.to_string())
+            .filter(|name| !name.is_empty());
+        let view = cx.new(|cx| ChecklistView::new(value, name, window, cx));
+        cx.subscribe(&view, |this, _, event: &ChecklistEvent, cx| match event {
+            ChecklistEvent::Close => {
+                this.checklist = None;
+                cx.notify();
+            }
+            ChecklistEvent::Refine(refinement) => cx.emit(TableEvent::Refine(refinement.clone())),
+        })
+        .detach();
+        self.checklist = Some((column, view));
+        cx.notify();
+    }
+
     /// A cell's value as text to copy: a string as itself, anything else as
     /// NUON, or the cell as drawn when the table keeps no value.
     fn cell_text(&self, row: usize, column: usize) -> String {
@@ -566,6 +613,16 @@ impl TableView {
                 } else {
                     menu
                 }
+            }
+            Some(MenuTarget::Header(column)) if view.checkable(column) => {
+                let this = this.clone();
+                menu.item(
+                    PopupMenuItem::new("Value Checklist").on_click(move |_, window, cx| {
+                        let _ =
+                            this.update(cx, |this, cx| this.toggle_checklist(column, window, cx));
+                    }),
+                )
+                .separator()
             }
             Some(MenuTarget::Header(_)) | None => menu,
         };
@@ -1082,6 +1139,8 @@ impl TableView {
         let index = usize::from(self.table.index);
         let rule = look.table_lines;
         let lines = look.table_style == TableStyle::Lines;
+        let funnels = look.column_funnels;
+        let checklist = self.checklist.as_ref().map(|(column, _)| *column);
         let headers: Vec<SharedString> = self
             .table
             .header_texts()
@@ -1115,6 +1174,34 @@ impl TableView {
                         this.border_l(px(rule.weight)).border_color(palette.border)
                     })
                     .cursor_pointer()
+                    .when(funnels && self.checkable(column), |this| {
+                        let open = checklist == Some(column);
+                        let group: SharedString = format!("header-{column}").into();
+                        this.relative().group(group.clone()).child(
+                            div()
+                                .id(("funnel", column))
+                                .absolute()
+                                .right_0()
+                                .top_0()
+                                .bottom_0()
+                                .px_1()
+                                .flex()
+                                .items_center()
+                                .bg(palette.band)
+                                .text_color(if open { palette.accent } else { palette.muted })
+                                .when(!open, |this| {
+                                    this.invisible().group_hover(group, |this| this.visible())
+                                })
+                                .child(Icon::new(gpui::assets::IconName::Funnel).xsmall())
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_checklist(column, window, cx);
+                                    }),
+                                ),
+                        )
+                    })
                     .child({
                         let label = div().whitespace_nowrap().child(text.clone());
                         match column.checked_sub(index).filter(|_| profiled) {
@@ -1687,6 +1774,11 @@ impl Render for TableView {
                 self.inspector
                     .as_ref()
                     .map(|(_, inspector)| inspector.clone()),
+            )
+            .children(
+                self.checklist
+                    .as_ref()
+                    .map(|(_, checklist)| checklist.clone()),
             )
     }
 }

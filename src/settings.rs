@@ -174,6 +174,9 @@ pub struct Settings {
     /// Whether Probes run past commands that change things outside jake,
     /// such as `save`, with those commands only recording what they would do.
     pub preview_effects: bool,
+    /// Whether a result's headers show a funnel, which opens the column's
+    /// Value Checklist.
+    pub column_funnels: bool,
 }
 
 /// A part of jake that acts without being asked, which the Settings menu
@@ -183,16 +186,20 @@ pub enum Feature {
     /// Probes run past `save`, `rm` and other commands that change things,
     /// which record what they would do instead.
     PreviewEffects,
+    /// A result's headers show a funnel on hover, which opens the column's
+    /// Value Checklist.
+    ColumnFunnels,
 }
 
 impl Feature {
     /// Every feature, in the order the menus list them.
-    pub const ALL: [Self; 1] = [Self::PreviewEffects];
+    pub const ALL: [Self; 2] = [Self::PreviewEffects, Self::ColumnFunnels];
 
     /// Its name in the menus.
     pub fn label(self) -> &'static str {
         match self {
             Self::PreviewEffects => "Preview Past Writes",
+            Self::ColumnFunnels => "Column Funnels",
         }
     }
 
@@ -200,6 +207,7 @@ impl Feature {
     pub fn enabled(self, settings: &Settings) -> bool {
         match self {
             Self::PreviewEffects => settings.preview_effects,
+            Self::ColumnFunnels => settings.column_funnels,
         }
     }
 
@@ -207,6 +215,7 @@ impl Feature {
     pub fn set(self, settings: &mut Settings, on: bool) {
         match self {
             Self::PreviewEffects => settings.preview_effects = on,
+            Self::ColumnFunnels => settings.column_funnels = on,
         }
     }
 }
@@ -226,6 +235,7 @@ impl Default for Settings {
             signature_help: true,
             open_stages: false,
             preview_effects: true,
+            column_funnels: true,
         }
     }
 }

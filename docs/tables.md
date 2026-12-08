@@ -57,6 +57,39 @@ opens as its own titled Block. In an
 [Explorer](questions-and-explorer.md#the-explorer) it opens in the table's
 place instead.
 
+## Value Checklists
+
+Hover a header of an Entry's result and click its funnel, or right-click the
+header and pick **Value Checklist**, to list the column's distinct values
+with how many rows hold each, most common first. Numbers, sizes, durations
+and dates are listed lowest first, with a range above them.
+
+<img src="images/value-checklist.png" width="1150" alt="The Value Checklist of the type column with dir unchecked">
+
+Uncheck the values whose rows you don't want and click **Apply**. jake
+writes the shorter of two `where`s, so unchecking one value of many stays
+short:
+
+```nu
+ls | where type in [file symlink]
+ls | where type not-in [dir]
+```
+
+For a range, edit **From** and **to**, leave either empty for no limit, and
+click **Keep range** or press Enter:
+
+```nu
+ls | where size >= 1kb and size <= 10kb
+```
+
+The search field narrows the list, and **All** and **None** check or
+uncheck what it finds. At most 200 values are listed at once; search for the
+rest. When some rows lack the column, the code reads it as `type?`, so those
+rows don't stop the `where`.
+
+Turn the funnels off with **Settings > Features > Column Funnels**; the
+header menu still opens the checklist.
+
 ## Inspecting a cell
 
 Double-click a cell, or right-click it and pick **Inspect Cell**, to open it

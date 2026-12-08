@@ -7,6 +7,7 @@
 pub mod ansi;
 pub mod ask;
 pub mod chart;
+pub mod checklist;
 #[cfg(windows)]
 pub mod console;
 pub mod copy;

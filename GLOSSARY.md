@@ -172,6 +172,12 @@ A command a right-click on a result's header or cell writes, such as
 Prompt Editor. It is never run until the user presses Enter.
 _Avoid_: Filter, quick action
 
+**Value Checklist**:
+A column's distinct values with their counts, to check and uncheck, opened
+from a result's header. Apply writes a Refinement: `where column in [...]`,
+`not-in` when that is shorter, or a range.
+_Avoid_: AutoFilter, filter dropdown
+
 **Cell Inspector**:
 One cell of a drawn table opened under it: its cell path, type and whole
 value, with ways to copy it, and on a result, Refinements that `get` or

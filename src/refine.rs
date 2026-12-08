@@ -91,6 +91,29 @@ pub enum Refinement {
         /// The new value, as nushell code.
         literal: String,
     },
+    /// `where column in [..]`, or `not-in` when that names fewer values:
+    /// keeps the rows whose value is checked in a Value Checklist.
+    Among {
+        /// The column, or `None` for the values themselves.
+        column: Option<String>,
+        /// Whether some rows lack the column, so it is read as `column?`.
+        optional: bool,
+        /// The values, as nushell code.
+        literals: Vec<String>,
+        /// `in` when true, `not-in` when false.
+        keep: bool,
+    },
+    /// `where column >= low and column <= high`, either end left open.
+    Between {
+        /// The column, or `None` for the values themselves.
+        column: Option<String>,
+        /// Whether some rows lack the column, so it is read as `column?`.
+        optional: bool,
+        /// The lowest value kept, as nushell code.
+        low: Option<String>,
+        /// The highest value kept, as nushell code.
+        high: Option<String>,
+    },
     /// `where column <op> value`, or `where $it <op> value` for a list of
     /// plain values.
     Where {
@@ -123,6 +146,40 @@ impl Refinement {
             Self::GetCell { path } => format!("Get {}", cell_path(path)),
             Self::SetCell { path, literal } => {
                 format!("Set {} to {}", cell_path(path), shorten(literal))
+            }
+            Self::Among {
+                column,
+                literals,
+                keep,
+                ..
+            } => format!(
+                "{} {} {} {}",
+                if *keep {
+                    "Keep rows whose"
+                } else {
+                    "Drop rows whose"
+                },
+                column.as_deref().unwrap_or("value"),
+                if literals.len() == 1 {
+                    "is"
+                } else {
+                    "is one of"
+                },
+                match literals.as_slice() {
+                    [only] => shorten(only),
+                    many => format!("{} values", many.len()),
+                },
+            ),
+            Self::Between {
+                column, low, high, ..
+            } => {
+                let column = column.as_deref().unwrap_or("values");
+                match (low, high) {
+                    (Some(low), Some(high)) => format!("Keep {column} from {low} to {high}"),
+                    (Some(low), None) => format!("Keep {column} from {low} up"),
+                    (None, Some(high)) => format!("Keep {column} up to {high}"),
+                    (None, None) => format!("Keep every {column}"),
+                }
             }
             Self::Where {
                 comparison, shown, ..
@@ -162,24 +219,48 @@ impl Refinement {
             Self::Get { column } => format!("get {}", member(column)),
             Self::GetCell { path } => format!("get {}", cell_path(path)),
             Self::SetCell { path, literal } => format!("update {} {literal}", cell_path(path)),
+            Self::Among {
+                column,
+                optional,
+                literals,
+                keep,
+            } => format!(
+                "where {} {} [{}]",
+                subject(column.as_deref(), *optional),
+                if *keep { "in" } else { "not-in" },
+                literals.join(" ")
+            ),
+            Self::Between {
+                column,
+                optional,
+                low,
+                high,
+            } => {
+                let subject = subject(column.as_deref(), *optional);
+                let bounds: Vec<String> = [(low, ">="), (high, "<=")]
+                    .into_iter()
+                    .filter_map(|(bound, operator)| {
+                        bound
+                            .as_ref()
+                            .map(|bound| format!("{subject} {operator} {bound}"))
+                    })
+                    .collect();
+                match bounds.as_slice() {
+                    [] => "where true".to_string(),
+                    _ => format!("where {}", bounds.join(" and ")),
+                }
+            }
             Self::Where {
                 column,
                 comparison,
                 value,
                 ..
-            } => {
-                let subject = match column {
-                    Some(column) if is_bare(column) => column.clone(),
-                    Some(column) => format!("$it.{}", member(column)),
-                    None => "$it".to_string(),
-                };
-                let literal = nuon::to_nuon(
-                    engine_state,
-                    value,
-                    ToNuonConfig::default().style(ToStyle::Raw),
-                )?;
-                format!("where {subject} {} {literal}", comparison.operator())
-            }
+            } => format!(
+                "where {} {} {}",
+                subject(column.as_deref(), false),
+                comparison.operator(),
+                literal(value, engine_state)?
+            ),
         })
     }
 }
@@ -323,15 +404,91 @@ pub fn compose(editor: &str, base: &str, code: &str) -> String {
     format!("{start} | {code}")
 }
 
-/// Whether `name` can stand bare as a column in nushell: a word that is not
-/// a literal such as `true` or a number.
-fn is_bare(name: &str) -> bool {
+/// Whether `name` can stand bare as a column in nushell, or as a string in
+/// a list: a word that is not a literal such as `true` or a number.
+pub(crate) fn is_bare(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         && !matches!(name, "true" | "false" | "null")
+        // Nushell reads these as floats in any case.
+        && !name.eq_ignore_ascii_case("inf")
+        && !name.eq_ignore_ascii_case("nan")
+}
+
+/// What a `where` compares: a column, bare when it can be, `$it` for a
+/// list's plain values, and with `?` when some rows lack the column.
+fn subject(column: Option<&str>, optional: bool) -> String {
+    let mark = if optional { "?" } else { "" };
+    match column {
+        Some(column) if is_bare(column) => format!("{column}{mark}"),
+        Some(column) => format!("$it.{}{mark}", member(column)),
+        None => "$it".to_string(),
+    }
+}
+
+/// Sizes by the unit, largest first: decimal, then binary.
+const SIZE_UNITS: [(&str, i64); 12] = [
+    ("eb", 1_000_000_000_000_000_000),
+    ("pb", 1_000_000_000_000_000),
+    ("tb", 1_000_000_000_000),
+    ("gb", 1_000_000_000),
+    ("mb", 1_000_000),
+    ("kb", 1_000),
+    ("eib", 1 << 60),
+    ("pib", 1 << 50),
+    ("tib", 1 << 40),
+    ("gib", 1 << 30),
+    ("mib", 1 << 20),
+    ("kib", 1 << 10),
+];
+
+/// Durations by the unit, largest first, in nanoseconds.
+const DURATION_UNITS: [(&str, i64); 7] = [
+    ("wk", 604_800_000_000_000),
+    ("day", 86_400_000_000_000),
+    ("hr", 3_600_000_000_000),
+    ("min", 60_000_000_000),
+    ("sec", 1_000_000_000),
+    ("ms", 1_000_000),
+    ("us", 1_000),
+];
+
+/// `amount` in the first of `units` that holds it whole, or in `base`.
+fn scaled(amount: i64, units: &[(&str, i64)], base: &str) -> String {
+    units
+        .iter()
+        .find(|(_, size)| amount != 0 && amount % size == 0)
+        .map_or_else(
+            || format!("{amount}{base}"),
+            |(unit, size)| format!("{}{unit}", amount / size),
+        )
+}
+
+/// A value as nushell code: a size or duration in the largest unit that
+/// holds it whole, such as `1kb`, `1kib` or `90sec`, and anything else as
+/// NUON.
+///
+/// # Arguments
+///
+/// * `value` - The value.
+/// * `engine_state` - For NUON, which needs one only for closures.
+///
+/// # Errors
+///
+/// Returns an error when the value has no NUON form, as a closure has none.
+pub fn literal(value: &Value, engine_state: &EngineState) -> Result<String, ShellError> {
+    match value {
+        Value::Filesize { val, .. } => Ok(scaled(val.get(), &SIZE_UNITS, "b")),
+        Value::Duration { val, .. } => Ok(scaled(*val, &DURATION_UNITS, "ns")),
+        _ => nuon::to_nuon(
+            engine_state,
+            value,
+            ToNuonConfig::default().style(ToStyle::Raw),
+        ),
+    }
 }
 
 /// A cell path as nushell writes it, such as `3.name`. A field whose name
@@ -449,6 +606,88 @@ mod tests {
         assert_eq!(code, "where $it > 2");
         assert_eq!(kept, "[3]");
         assert_eq!(refinement.label(), "Keep rows above 2");
+    }
+
+    #[test]
+    fn words_that_read_as_literals_are_not_bare() {
+        assert!(is_bare("file-1"));
+        assert!(!is_bare("null"));
+        assert!(!is_bare("NaN"));
+        assert!(!is_bare("inf"));
+        assert!(!is_bare("2x"));
+    }
+
+    #[test]
+    fn sizes_and_durations_read_in_whole_units() {
+        let engine_state = &test_snapshot().engine_state;
+        let size = |bytes: i64| {
+            literal(&Value::test_filesize(bytes), engine_state).expect("a size has a literal")
+        };
+        let duration = |nanos: i64| {
+            literal(&Value::test_duration(nanos), engine_state).expect("a duration has one")
+        };
+
+        assert_eq!(size(1_000), "1kb");
+        assert_eq!(size(1_024), "1kib");
+        assert_eq!(size(1_500), "1500b");
+        assert_eq!(size(0), "0b");
+        assert_eq!(size(2_000_000_000), "2gb");
+        assert_eq!(duration(90_000_000_000), "90sec");
+        assert_eq!(duration(3_600_000_000_000), "1hr");
+        assert_eq!(duration(-1_500_000), "-1500us");
+        assert_eq!(
+            literal(&Value::test_string("a b"), engine_state).ok(),
+            Some("\"a b\"".into())
+        );
+    }
+
+    #[test]
+    fn checked_values_keep_or_drop_rows() {
+        let engine_state = &test_snapshot().engine_state;
+        let among = |column: Option<&str>, optional: bool, keep: bool| {
+            Refinement::Among {
+                column: column.map(str::to_string),
+                optional,
+                literals: vec!["file".into(), "symlink".into()],
+                keep,
+            }
+            .code(engine_state)
+            .ok()
+        };
+        let between = Refinement::Between {
+            column: Some("size".into()),
+            optional: false,
+            low: Some("1kb".into()),
+            high: Some("10kb".into()),
+        };
+        let floor = Refinement::Between {
+            column: Some("file size".into()),
+            optional: true,
+            low: Some("1kb".into()),
+            high: None,
+        };
+
+        assert_eq!(
+            among(Some("type"), false, true).as_deref(),
+            Some("where type in [file symlink]")
+        );
+        assert_eq!(
+            among(Some("type"), true, false).as_deref(),
+            Some("where type? not-in [file symlink]")
+        );
+        assert_eq!(
+            among(None, false, true).as_deref(),
+            Some("where $it in [file symlink]")
+        );
+        assert_eq!(
+            between.code(engine_state).ok().as_deref(),
+            Some("where size >= 1kb and size <= 10kb")
+        );
+        assert_eq!(
+            floor.code(engine_state).ok().as_deref(),
+            Some("where $it.\"file size\"? >= 1kb")
+        );
+        assert_eq!(between.label(), "Keep size from 1kb to 10kb");
     }
 
     #[test]
