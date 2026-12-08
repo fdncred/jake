@@ -21,11 +21,20 @@ pins. To ship a newer Nushell main, update first, as
 
 Change `version` in `Cargo.toml` to the new version. `cargo update
 --workspace` moves `Cargo.lock` to it without touching any dependency.
-Commit both files and push `main`:
+
+Add a section for the version to the top of `CHANGELOG.md`, headed
+`## [<version>] - <date>`, and a link for it at the bottom. dist publishes
+that section as the release notes on the GitHub release, and each archive
+carries the whole file. Keep each bullet on one line: GitHub breaks a
+release's notes at every newline. With the dist version that
+`cargo-dist-version` pins, `dist plan --tag $"v($v)" --output-format=json`
+shows the notes as `announcement_changelog`.
+
+Commit the three files and push `main`:
 
 ```nu
 cargo update --workspace
-git add Cargo.toml Cargo.lock
+git add Cargo.toml Cargo.lock CHANGELOG.md
 git commit -m $"Release ($v)"
 git push origin main
 ```

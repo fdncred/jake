@@ -1,0 +1,72 @@
+# Changelog
+
+Notable changes to jake, newest first. Version numbers follow [Semantic Versioning](https://semver.org/). Binaries for each release are on its [GitHub release](https://github.com/fdncred/jake/releases).
+
+## [0.2.1] - 2026-12-08
+
+### Added
+
+- jake has an icon, a mint prompt chevron over three data bars on a dark tile. It is the window icon on Windows, the Dock icon on macOS and the X11 window icon on Linux.
+- On Linux, jake adds itself to the app launcher when it starts. It writes `jake.desktop` to `~/.local/share/applications` and its icon to `~/.local/share/icons/hicolor`, under `$XDG_DATA_HOME` when that is set, and rewrites them when they are out of date or jake runs from somewhere else. Wayland shows jake's icon only through that entry. To uninstall, delete those files too.
+- Settings > Font lists Automatic, the known coding fonts that are installed, and any other monospace Nerd Font installed.
+
+### Fixed
+
+- Prompt glyphs could draw as boxes, most often on Windows. jake didn't know the short names Nerd Fonts uses there, such as `JetBrainsMono NFM`, and a plain JetBrains Mono came before a Nerd Font build of Fira Code or Cascadia. Automatic now tries the Nerd Font builds of JetBrains Mono, Fira Code and Cascadia before any plain font, and any installed Nerd Font draws the glyphs the chosen font lacks.
+- A hook that assigns `$env.config.prompt` turned the prompt's colors off. Nushell rebuilt the config from the `$env.config` record, where `use_ansi_coloring` was still `"auto"`, and with no terminal behind jake that meant off. jake now sets it to `true` in that record as well.
+- A click on an empty part of the window, such as the Transcript below the last Entry, now puts the caret in the Prompt Editor, so typing starts at once. Terminal Blocks and text fields keep their focus.
+- On Windows and Linux the title bar showed jake's name and then a second jake menu. The name now opens About and Quit, and the second menu is gone.
+
+## [0.2.0] - 2026-12-07
+
+The first release with prebuilt binaries.
+
+### Added
+
+- Binaries for macOS, Linux and Windows on x86_64 and ARM64, with shell and PowerShell installer scripts. `cargo binstall --git https://github.com/fdncred/jake jake` downloads the same binaries.
+- The Stage Strip. An Entry whose pipeline has several Stages gets a Stages button that shows what each Stage passed on, and clicking a Stage shows its output in place of the result. A strip above the prompt previews the pipeline as you type it. Previews run only the Stages that read and compute, judging a custom command by its body, and the first Stage a preview won't run says why. Settings > Open Stages After Running opens the strip when an Entry finishes.
+- Refining from table clicks. Right-click a header or cell of a result, or of a Stage's output, to add `sort-by`, `reject`, `select`, `get` or a `where` to the pipeline in the Prompt Editor. jake writes the command and leaves running it to you.
+- Charts. A pipeline ending in `chart` draws its rows as bars, a line, a histogram or a scatter, and every table has a Chart button. Menus on the chart change its kind and columns, and a stream's chart grows as rows arrive.
+- Column profiles. Hover a header to see the column's rows, distinct and empty cells, kinds of value, lowest and highest values, and a histogram. Settings > Data Bars, off by default, shades number, size and duration cells with a bar scaled to their column.
+- Live Entries rerun a pipeline every 1 to 30 seconds, or when a file in its directory changes, on a copy of the Session. Each result replaces the last, and jake marks the cells that changed.
+- Comparisons show what differs between two results. Tables match rows by the leftmost column whose values are unique, or else by position, and show only the rows added, removed or changed. Anything else is compared line by line.
+- `input` and `input list` ask their questions in the Transcript and take Nushell's flags, `--fuzzy`, `--multi` and hidden answers included. `explore` opens a table as an Explorer, where a click opens a nested value in place.
+- Notebooks. Rerun an Entry in place, or edit it and rerun it along with the Entries after it. File > Save Notebook As writes a `.jakenb` file, Open Notebook shows one without running anything, and the sources export as a Nushell script or as Markdown.
+- The Scope Panel (cmd-shift-e) lists the Session's variables, environment, modules and overlays, and marks what the last Entry changed. Clicking a row puts its name in the prompt.
+- Signature Help. With the caret in a command's arguments, a popup shows the command's signature, the parameter being typed and up to six examples. Parse errors away from the caret are underlined. Search Commands (cmd-shift-p) finds any command by name.
+- File > Save Result as PNG saves the last Block, or a table with selected cells, as a picture drawn the way the Transcript draws it.
+- Markdown Blocks. Text whose metadata says it is Markdown, as `to md` and `open --raw` on a `.md` file give, draws formatted. Source shows it as written.
+- Session > Restart Nushell as nu -n, and as nu -n --no-std-lib, start a Session without the startup files, plugins and, for the second, the standard library.
+- A page per feature in `docs/`, with screenshots.
+
+### Changed
+
+- Terminal Blocks run on Ghostty's libghostty-vt in place of alacritty_terminal.
+- Blocks that scroll fade at an edge with more content past it.
+- The File menu groups its Open, Save and Export commands.
+- Built on Nushell main at [`5f1e41ff`](https://github.com/nushell/nushell/commit/5f1e41ffb578bc1ad5da06195b169481b76177cb).
+
+### Fixed
+
+- The wheel over a Block that scrolls moved the Block and the Transcript together. It now scrolls the Block until the Block reaches its edge, and the next scroll after a pause moves the Transcript.
+- Startup didn't match `nu`'s. `$env.config` and an empty `$env.ENV_CONVERSIONS` now exist before any startup file runs, so an `env.nu` that assigns into `ENV_CONVERSIONS` works.
+
+## [0.1.0] - 2026-12-06
+
+jake's first commit. It was never tagged or released, and `Cargo.toml` kept this version until 0.2.0.
+
+### Added
+
+- A window that runs Nushell in-process and draws its output: tables as tables, text as text, and errors as Nushell reports them.
+- Your own `env.nu`, `config.nu`, plugins, hooks, prompts and history.
+- A Prompt Editor with Nushell highlighting, validation, completion and history.
+- Programs that need a terminal, such as `vim` and `htop`, run in a Terminal Block on a pseudo-terminal: openpty on macOS and Linux, ConPTY on Windows.
+- Tables open Drawn, as Cards or in Lines, or as Text, and each Block can switch. A final `table` passes its data on and its flags shape both views. `-e` draws nested tables inside their cells.
+- A Table Width setting in place of `...` column collapsing. Wide Blocks scroll sideways, and tall ones expand.
+- Multi-line cells, streamed rows and abbreviated rows.
+- Selected text and cells copy as text. Copy Result As gives table text, JSON, NUON, CSV, TSV or Markdown. File > Open Data File and Export Result As read and write data files.
+- A menu bar, toolbar, status bar and settings file, and light and dark themes.
+
+[0.2.1]: https://github.com/fdncred/jake/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/fdncred/jake/compare/41c8f69f6b52215a37698c1fc1b90c80a0b6ef4c...v0.2.0
+[0.1.0]: https://github.com/fdncred/jake/tree/41c8f69f6b52215a37698c1fc1b90c80a0b6ef4c
