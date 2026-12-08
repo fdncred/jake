@@ -60,6 +60,7 @@ mod effects_panel;
 mod join;
 mod live;
 mod notebook;
+mod rewind;
 mod save_png;
 mod scope_panel;
 mod sources_panel;
@@ -117,6 +118,9 @@ enum EntryKind {
     /// Two results compared. Nothing ran, so it is no history and nothing
     /// can run it again.
     Comparison,
+    /// The Session made as it was before an Entry ran. Its snapshot is the
+    /// Session as it was before the rewind, until the rewind is undone.
+    Rewind,
 }
 
 /// One submitted pipeline and its output.
@@ -430,6 +434,7 @@ impl Workspace {
     fn on_event(&mut self, event: EngineEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             EngineEvent::Ready(ready) => self.on_ready(*ready, window, cx),
+            EngineEvent::Restored(restored) => self.on_restored(*restored, window, cx),
             EngineEvent::Block {
                 entry,
                 block,
@@ -2246,6 +2251,10 @@ impl Workspace {
                 duration,
             } => {
                 let (color, label) = match status {
+                    // A rewind takes no time worth telling.
+                    Status::Done if entry.kind == EntryKind::Rewind => {
+                        (palette.faint, String::new())
+                    }
                     Status::Done if exit_code == 0 => (palette.faint, format_duration(duration)),
                     Status::Done | Status::Failed => (
                         palette.danger,
@@ -2268,6 +2277,7 @@ impl Workspace {
         // again, says so in place of how long it took.
         let chip = Self::outdated_label(entry, &look).unwrap_or(chip);
         let notebook_buttons = self.notebook_buttons(entry, cx);
+        let rewind_button = self.rewind_button(entry, cx);
         let has_source = !entry.source_text.is_empty();
         let stages_button = (entry.pipeline.is_some()
             && matches!(entry.state, EntryState::Done { .. }))
@@ -2373,6 +2383,7 @@ impl Workspace {
                                         .children(effects_button)
                                         .children(stages_button)
                                         .children(notebook_buttons)
+                                        .children(rewind_button)
                                         .child(chip),
                                 ),
                         )

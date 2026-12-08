@@ -24,7 +24,9 @@ use reedline::{
 
 use super::boot::{self, BootOptions};
 use super::commands::{add_table_text, opens_as_text, table_lines};
-use super::{Bridge, EngineEvent, Finished, Prompt, Ready, Snapshot, Status, prompt, terminal};
+use super::{
+    Bridge, EngineEvent, Finished, Prompt, Ready, Restored, Snapshot, Status, prompt, terminal,
+};
 use crate::ansi;
 use crate::format::{ColumnSet, Formatter};
 use crate::model::{Block, BlockId, Body, EntryId, TableRequest};
@@ -107,6 +109,28 @@ impl Session {
     /// * `source` - Its pipeline, possibly edited.
     pub(crate) fn rerun_entry(&mut self, entry: EntryId, source: &str) {
         self.evaluate(entry, source, false);
+    }
+
+    /// Makes a kept Session the Session again and draws the prompt for it.
+    /// What lives outside the Session, such as files, `stor`, background
+    /// jobs and plugin processes, stays as it is.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - The Session as it was, such as before an Entry ran.
+    pub(crate) fn restore(&mut self, snapshot: &Snapshot) {
+        self.engine_state = snapshot.engine_state.as_ref().clone();
+        self.stack = snapshot.stack.as_ref().clone();
+        self.result = None;
+        self.engine_state.reset_signals();
+        let prompt = self.prepare_prompt();
+        let restored = Restored {
+            prompt: prompt.clone(),
+            snapshot: self.snapshot(),
+            cwd: self.cwd(),
+        };
+        self.bridge.send(EngineEvent::Restored(Box::new(restored)));
+        self.send_newer_prompt(&prompt);
     }
 
     fn evaluate(&mut self, entry: EntryId, source: &str, history: bool) {
@@ -1023,6 +1047,40 @@ mod tests {
             event,
             EngineEvent::Block { block: Block { body: Body::Text(lines), .. }, .. }
                 if crate::model::plain_text(lines) == "6"
+        )));
+    }
+
+    #[test]
+    fn a_restored_session_forgets_what_ran_after_it() {
+        let (mut session, receiver) = session();
+        session.run_entry(EntryId(1), "let kept = 1; def greet [] { 'hi' }");
+        let before = session.snapshot();
+        session.run_entry(
+            EntryId(2),
+            "let kept = 2; $env.JAKE_REWIND = 'set'; def greet [] { 'changed' }",
+        );
+
+        session.restore(&before);
+        session.run_entry(
+            EntryId(3),
+            "[$kept, (greet), ($env.JAKE_REWIND? | default 'unset')]",
+        );
+
+        let events = events(&receiver);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::Restored(_)))
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            EngineEvent::Block { block: Block { value: Some(value), .. }, .. }
+                if value.as_ref()
+                    == &Value::test_list(vec![
+                        Value::test_int(1),
+                        Value::test_string("hi"),
+                        Value::test_string("unset"),
+                    ])
         )));
     }
 

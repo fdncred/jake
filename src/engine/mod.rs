@@ -42,6 +42,8 @@ pub(crate) enum Request {
         source: String,
         history: bool,
     },
+    /// Make a Session kept from before the Session again.
+    Restore(Snapshot),
     /// Stop the thread.
     Shutdown,
 }
@@ -126,11 +128,24 @@ pub struct Ready {
     pub nu_version: String,
 }
 
+/// The Session is one kept from before again.
+#[derive(Clone, Debug)]
+pub struct Restored {
+    /// The prompt, drawn again for it.
+    pub prompt: Prompt,
+    /// The session.
+    pub snapshot: Snapshot,
+    /// The working directory.
+    pub cwd: String,
+}
+
 /// What the engine tells the UI.
 #[derive(Debug)]
 pub enum EngineEvent {
     /// Startup finished; config, env and plugins are loaded.
     Ready(Box<Ready>),
+    /// A Session kept from before is the Session again.
+    Restored(Box<Restored>),
     /// A new output block for an Entry. With `merge`, text joins the Entry's
     /// last text block instead, as consecutive `print`s do in a terminal.
     Block {
@@ -377,6 +392,17 @@ impl EngineHandle {
         });
     }
 
+    /// Queues making a kept Session the Session again, with its variables,
+    /// `$env`, working directory, definitions and overlays. Files, `stor`,
+    /// background jobs and plugin processes stay as they are.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - The Session as it was, such as before an Entry ran.
+    pub fn restore(&self, snapshot: Snapshot) {
+        let _ = self.requests.send(Request::Restore(snapshot));
+    }
+
     /// Interrupts whatever is running, as Ctrl+C does in a terminal.
     pub fn interrupt(&self) {
         self.interrupt.store(true, Ordering::SeqCst);
@@ -479,6 +505,7 @@ pub fn spawn(
                         source,
                         history: false,
                     } => session.rerun_entry(entry, &source),
+                    Request::Restore(snapshot) => session.restore(&snapshot),
                     Request::Shutdown => break,
                 }
             }

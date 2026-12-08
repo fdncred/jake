@@ -6,7 +6,7 @@ later.
 
 ## Rerunning and editing
 
-Each finished Entry has two buttons beside its time. **Rerun**, the circular
+Each finished Entry has three buttons beside its time. **Rerun**, the circular
 arrow, runs it again in its place. **Edit**, the pencil, puts its source in
 the Prompt Editor. Press Enter there and jake runs the edited pipeline in the
 Entry's place, then reruns every Entry after it, top to bottom, so later
@@ -35,6 +35,26 @@ halfway up, and what it set is still in place for the next Entry you type.
 
 This is the opposite choice from [Live Entries](live-entries.md), which run
 on a copy and change nothing.
+
+## Rewinding the Session
+
+**Rewind**, the double arrow beside Rerun, makes the Session as it was before
+the Entry ran: its variables, `$env`, working directory, custom commands,
+modules and overlays. It undoes a `let` that shadowed a table you still
+needed, or a broken `$env.PATH`, without restarting and loading your config
+again.
+
+![Rewinding to before let users = 5, after which $users is the table again](images/rewind.png)
+
+A Rewind Entry at the end of the Transcript says what was rewound. Nothing in
+the Transcript is removed or run; the Entries after the one you rewound to
+keep their output, and the next pipeline you type runs on the Session as it
+was. **Undo** on the Rewind Entry puts the Session back as it was before the
+rewind.
+
+Only the Session rewinds. Files an Entry wrote, `stor` tables, background
+jobs and plugin processes stay as they are. Rewind and Undo wait while
+anything runs.
 
 ## Saving and opening
 

@@ -59,7 +59,8 @@ impl Workspace {
             .entries
             .iter()
             .rev()
-            .filter(|entry| entry.kind == EntryKind::Pipeline)
+            // A rewind changes the Session as an Entry does.
+            .filter(|entry| matches!(entry.kind, EntryKind::Pipeline | EntryKind::Rewind))
             .find(|entry| matches!(entry.state, EntryState::Done { .. }))
             .and_then(|entry| entry.snapshot.clone());
         let Some(open) = self.scope.as_mut() else {

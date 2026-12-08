@@ -52,6 +52,13 @@ rows added, removed and changed, matched by a key column when there is one,
 or lines added and removed. Nothing runs to make it, so it is not history.
 _Avoid_: Diff, delta
 
+**Rewind**:
+The Session made as it was before an Entry ran, from the copy of it each
+Entry keeps: variables, `$env`, working directory and definitions. Files,
+`stor`, background jobs and plugin processes don't rewind. A Rewind Entry
+records it, with Undo.
+_Avoid_: Checkpoint, restore point, time travel
+
 **Rerun**:
 An Entry run again in its place, with its source as it was or edited, on the
 Session as it is now. Unlike a Live Entry's runs, it changes the Session, as
