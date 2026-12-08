@@ -8,6 +8,7 @@ use nu_protocol::engine::EngineState;
 use nu_protocol::{ShellError, Value};
 use nuon::{ToNuonConfig, ToStyle};
 
+use crate::model::PathStep;
 use crate::stages::Pipeline;
 
 /// A path as a nushell raw string literal, safe whatever it contains.
@@ -78,6 +79,18 @@ pub enum Refinement {
         /// The column or field.
         column: String,
     },
+    /// `get 3.name`: one cell's value.
+    GetCell {
+        /// The cell path from the result to the cell.
+        path: Vec<PathStep>,
+    },
+    /// `update 3.name <literal>`: the result with one cell set.
+    SetCell {
+        /// The cell path from the result to the cell.
+        path: Vec<PathStep>,
+        /// The new value, as nushell code.
+        literal: String,
+    },
     /// `where column <op> value`, or `where $it <op> value` for a list of
     /// plain values.
     Where {
@@ -107,6 +120,10 @@ impl Refinement {
             Self::Hide { column } => format!("Hide {column}"),
             Self::Keep { column } => format!("Keep only {column}"),
             Self::Get { column } => format!("Get {column}"),
+            Self::GetCell { path } => format!("Get {}", cell_path(path)),
+            Self::SetCell { path, literal } => {
+                format!("Set {} to {}", cell_path(path), shorten(literal))
+            }
             Self::Where {
                 comparison, shown, ..
             } => {
@@ -143,6 +160,8 @@ impl Refinement {
             Self::Hide { column } => format!("reject {}", member(column)),
             Self::Keep { column } => format!("select {}", member(column)),
             Self::Get { column } => format!("get {}", member(column)),
+            Self::GetCell { path } => format!("get {}", cell_path(path)),
+            Self::SetCell { path, literal } => format!("update {} {literal}", cell_path(path)),
             Self::Where {
                 column,
                 comparison,
@@ -315,6 +334,19 @@ fn is_bare(name: &str) -> bool {
         && !matches!(name, "true" | "false" | "null")
 }
 
+/// A cell path as nushell writes it, such as `3.name`. A field whose name
+/// is a number is quoted, so it isn't taken for a row.
+pub fn cell_path(steps: &[PathStep]) -> String {
+    steps
+        .iter()
+        .map(|step| match step {
+            PathStep::Row(row) => row.to_string(),
+            PathStep::Field(name) => member(name),
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 /// A column name as one member of a cell path: bare when it can be, else a
 /// quoted string, which nushell takes as a single member even with dots.
 pub(crate) fn member(name: &str) -> String {
@@ -417,6 +449,30 @@ mod tests {
         assert_eq!(code, "where $it > 2");
         assert_eq!(kept, "[3]");
         assert_eq!(refinement.label(), "Keep rows above 2");
+    }
+
+    #[test]
+    fn cells_are_got_and_set_by_their_path() {
+        let snapshot = test_snapshot();
+        let path = vec![PathStep::Row(3), PathStep::Field("file name".into())];
+        let numbered = vec![PathStep::Field("3".into())];
+
+        let get = Refinement::GetCell { path: path.clone() };
+        let set = Refinement::SetCell {
+            path,
+            literal: "\"x\"".into(),
+        };
+
+        assert_eq!(
+            get.code(&snapshot.engine_state).ok(),
+            Some("get 3.\"file name\"".into())
+        );
+        assert_eq!(
+            set.code(&snapshot.engine_state).ok(),
+            Some("update 3.\"file name\" \"x\"".into())
+        );
+        assert_eq!(cell_path(&numbered), "\"3\"");
+        assert_eq!(set.label(), "Set 3.\"file name\" to \"x\"");
     }
 
     #[test]

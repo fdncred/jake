@@ -501,6 +501,16 @@ pub struct Table {
     pub metadata: Option<Arc<PipelineMetadata>>,
 }
 
+/// One step of a cell path, from the value a table draws to one of its
+/// cells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathStep {
+    /// A list item, by position.
+    Row(usize),
+    /// A record field, by name.
+    Field(String),
+}
+
 impl Table {
     /// The table with only its first `count` rows, which clones no more
     /// rows than it keeps.
@@ -535,6 +545,54 @@ impl Table {
         }
         texts.extend(self.columns.iter().map(|column| column.name.as_ref()));
         texts
+    }
+
+    /// The value under a cell, and the cell path that reaches it from the
+    /// value this table draws. The index column, and the only column of a
+    /// list of plain values, stand for the whole item.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - The value this table draws.
+    /// * `row` - A data row; an abbreviated table skips some when drawn.
+    /// * `column` - A display column, counting the index.
+    ///
+    /// # Returns
+    ///
+    /// `None` for an empty cell, such as a column a row lacks, or when the
+    /// value isn't the list or record the table was drawn from.
+    pub fn cell_value<'v>(
+        &self,
+        value: &'v Value,
+        row: usize,
+        column: usize,
+    ) -> Option<(Vec<PathStep>, &'v Value)> {
+        match (self.kind, value) {
+            (TableKind::List, Value::List { vals, .. }) => {
+                let item = vals.get(row)?;
+                let name = column
+                    .checked_sub(usize::from(self.index))
+                    .and_then(|column| self.columns.get(column))
+                    .map_or("", |column| column.name.as_ref());
+                if name.is_empty() {
+                    return Some((vec![PathStep::Row(row)], item));
+                }
+                match item {
+                    Value::Record { val, .. } => val.get(name).map(|cell| {
+                        (
+                            vec![PathStep::Row(row), PathStep::Field(name.to_string())],
+                            cell,
+                        )
+                    }),
+                    _ => None,
+                }
+            }
+            (TableKind::Record, Value::Record { val, .. }) => val
+                .iter()
+                .nth(row)
+                .map(|(key, cell)| (vec![PathStep::Field(key.clone())], cell)),
+            (TableKind::List | TableKind::Record, _) => None,
+        }
     }
 
     /// A cell's text by display column, counting the index as column 0
@@ -774,6 +832,76 @@ pub struct Block {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn drawn(kind: TableKind, index: bool, names: &[&str], rows: usize) -> Table {
+        Table {
+            kind,
+            columns: names
+                .iter()
+                .map(|name| Column {
+                    name: (*name).into(),
+                    align: Align::Left,
+                })
+                .collect(),
+            header: true,
+            index,
+            rows: (0..rows)
+                .map(|_| Row {
+                    index: None,
+                    cells: Vec::new(),
+                })
+                .collect(),
+            request: Arc::default(),
+            text: None,
+            metadata: None,
+        }
+    }
+
+    #[test]
+    fn a_cell_finds_its_value_and_path() {
+        let value = Value::test_list(vec![
+            Value::test_record(nu_protocol::record! { "name" => Value::test_string("a") }),
+            Value::test_record(nu_protocol::record! { "size" => Value::test_int(2) }),
+        ]);
+        let table = drawn(TableKind::List, true, &["name", "size"], 2);
+
+        let name = table.cell_value(&value, 0, 1);
+        let missing = table.cell_value(&value, 1, 1);
+        let size = table.cell_value(&value, 1, 2);
+        let index = table.cell_value(&value, 1, 0);
+
+        assert_eq!(
+            name,
+            Some((
+                vec![PathStep::Row(0), PathStep::Field("name".into())],
+                &Value::test_string("a")
+            ))
+        );
+        assert_eq!(missing, None, "row 1 has no name");
+        assert_eq!(size.map(|(path, _)| path.len()), Some(2));
+        assert_eq!(index.map(|(path, _)| path), Some(vec![PathStep::Row(1)]));
+    }
+
+    #[test]
+    fn plain_values_and_record_fields_are_whole_items() {
+        let list = Value::test_list(vec![Value::test_int(7), Value::test_int(8)]);
+        let record = Value::test_record(nu_protocol::record! {
+            "a" => Value::test_int(1),
+            "b c" => Value::test_int(2),
+        });
+        let plain = drawn(TableKind::List, false, &[""], 2);
+        let fields = drawn(TableKind::Record, false, &["", ""], 2);
+
+        assert_eq!(
+            plain.cell_value(&list, 1, 0),
+            Some((vec![PathStep::Row(1)], &Value::test_int(8)))
+        );
+        assert_eq!(
+            fields.cell_value(&record, 1, 1),
+            Some((vec![PathStep::Field("b c".into())], &Value::test_int(2)))
+        );
+        assert_eq!(fields.cell_value(&list, 0, 0), None, "not the value drawn");
+    }
 
     #[test]
     fn a_request_survives_pipeline_metadata() {

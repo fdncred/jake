@@ -13,10 +13,11 @@ use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::{Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Render, ScrollStrategy, SharedString, Size, StatefulInteractiveElement as _, Styled, TextRun,
-    UniformListScrollHandle, WeakEntity, Window, div, list, px, relative, size, uniform_list,
+    AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Render, ScrollStrategy, SharedString, Size,
+    StatefulInteractiveElement as _, Styled, TextRun, UniformListScrollHandle, WeakEntity, Window,
+    div, list, px, relative, size, uniform_list,
 };
 use nu_protocol::Value;
 use unicode_width::UnicodeWidthStr;
@@ -29,6 +30,10 @@ use crate::picture::{self, Cut};
 use crate::profile::{self, Profile};
 use crate::refine::{self, Refinement};
 use crate::settings::TableStyle;
+
+mod cell;
+
+use cell::{CellEvent, CellInspector, Opened};
 
 /// The rows measured for column widths before the table is first drawn.
 /// Rows further down are measured as they scroll into view, and their
@@ -124,6 +129,9 @@ pub struct TableView {
     to_end: bool,
     /// Drawn for a picture: every row shown, with no footer.
     picture: bool,
+    /// The open Cell Inspector, and the cell it shows as (data row,
+    /// display column).
+    inspector: Option<((usize, usize), Entity<CellInspector>)>,
     /// The tallest it grows before scrolling, when set by whoever shows it
     /// rather than by the Transcript's height.
     cap: Option<Pixels>,
@@ -175,6 +183,7 @@ impl TableView {
             to_end: false,
             picture: false,
             cap: None,
+            inspector: None,
             table,
         }
     }
@@ -414,6 +423,65 @@ impl TableView {
         cx.notify();
     }
 
+    /// Opens the Cell Inspector on a cell, or closes it when it shows that
+    /// cell already.
+    ///
+    /// # Arguments
+    ///
+    /// * `row` - A data row.
+    /// * `column` - A display column, counting the index.
+    /// * `window` - For the inspector's edit box.
+    /// * `cx` - The table's context.
+    fn inspect(&mut self, row: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .inspector
+            .take()
+            .is_some_and(|(cell, _)| cell == (row, column))
+        {
+            cx.notify();
+            return;
+        }
+        let found = self
+            .value
+            .as_deref()
+            .and_then(|value| self.table.cell_value(value, row, column));
+        let opened = Opened {
+            path: found.as_ref().map(|(path, _)| path.clone()),
+            value: found.as_ref().map(|(_, value)| *value),
+            drawn: self.table.display_text(row, column),
+            refinable: self.refinable,
+            nested: self
+                .table
+                .display_cell(row, column)
+                .is_some_and(|cell| cell.nested.is_some()),
+        };
+        let inspector = cx.new(|cx| CellInspector::new(opened, window, cx));
+        cx.subscribe(
+            &inspector,
+            move |this, _, event: &CellEvent, cx| match event {
+                CellEvent::Close => {
+                    this.inspector = None;
+                    cx.notify();
+                }
+                CellEvent::Refine(refinement) => cx.emit(TableEvent::Refine(refinement.clone())),
+                CellEvent::Open => this.open_nested(row, column, cx),
+            },
+        )
+        .detach();
+        self.inspector = Some(((row, column), inspector));
+        cx.notify();
+    }
+
+    /// A cell's value as text to copy: a string as itself, anything else as
+    /// NUON, or the cell as drawn when the table keeps no value.
+    fn cell_text(&self, row: usize, column: usize) -> String {
+        self.value
+            .as_deref()
+            .and_then(|value| self.table.cell_value(value, row, column))
+            .map(|(_, value)| cell::copy_text(value))
+            .unwrap_or_else(|| self.table.display_text(row, column).to_string())
+    }
+
     /// What the menu at the last right click offers, in groups.
     fn refinements(&self) -> Vec<Vec<Refinement>> {
         let Some(target) = self.menu_target else {
@@ -467,13 +535,44 @@ impl TableView {
         }
     }
 
-    /// Fills the right-click menu with what the click landed on offers.
+    /// Fills the right-click menu with what the click landed on offers: a
+    /// cell opens or copies, and on a pipeline's result, refines it.
     fn build_menu(this: &gpui::WeakEntity<Self>, menu: PopupMenu, cx: &gpui::App) -> PopupMenu {
         let Some(view) = this.upgrade() else {
             return menu;
         };
+        let view = view.read(cx);
+        let menu = match view.menu_target {
+            Some(MenuTarget::Cell(row, column)) => {
+                let (inspect, copy) = (this.clone(), this.clone());
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new("Inspect Cell").on_click(move |_, window, cx| {
+                            let _ = inspect
+                                .update(cx, |this, cx| this.inspect(row, column, window, cx));
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Copy Cell").on_click(move |_, window, cx| {
+                            if let Ok(text) =
+                                copy.read_with(cx, |this, _| this.cell_text(row, column))
+                            {
+                                cell::copy(text, "the cell", window, cx);
+                            }
+                        }),
+                    );
+                if view.refinable {
+                    menu.separator()
+                } else {
+                    menu
+                }
+            }
+            Some(MenuTarget::Header(_)) | None => menu,
+        };
+        if !view.refinable {
+            return menu;
+        }
         let groups: Vec<Vec<Refinement>> = view
-            .read(cx)
             .refinements()
             .into_iter()
             .filter(|group| !group.is_empty())
@@ -858,6 +957,7 @@ impl TableView {
         } else {
             row_height
         };
+        let inspected = self.inspector.as_ref().map(|(cell, _)| *cell);
         let cells = (0..self.table.column_count()).map(|column| {
             let selected = self
                 .selection
@@ -916,6 +1016,16 @@ impl TableView {
                     },
                 )
                 .when(selected, |this| this.bg(palette.accent_soft))
+                .when(inspected == Some((row, column)), |this| {
+                    // An overlay, so the outline moves no text.
+                    this.relative().child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .border_1()
+                            .border_color(palette.accent),
+                    )
+                })
                 .when(nested, |this| this.cursor_pointer())
                 .child(content)
                 .on_mouse_down(
@@ -928,6 +1038,10 @@ impl TableView {
                             || this.explorer.is_some();
                         if nested && opens {
                             this.open_nested(row, column, cx);
+                            return;
+                        }
+                        if event.click_count == 2 && this.explorer.is_none() {
+                            this.inspect(row, column, window, cx);
                             return;
                         }
                         this.start_selection((row, column), event.modifiers.shift, window, cx);
@@ -1517,13 +1631,9 @@ impl Render for TableView {
                 palette.surface,
                 &look,
             ));
-        let frame = if self.refinable {
+        let frame = {
             let this = cx.entity().downgrade();
-            frame
-                .context_menu(move |menu, _, cx| Self::build_menu(&this, menu, cx))
-                .into_any_element()
-        } else {
-            frame.into_any_element()
+            frame.context_menu(move |menu, _, cx| Self::build_menu(&this, menu, cx))
         };
 
         let heading = match &self.explorer {
@@ -1573,6 +1683,11 @@ impl Render for TableView {
             .children(heading)
             .child(div().flex().child(frame))
             .children(footer)
+            .children(
+                self.inspector
+                    .as_ref()
+                    .map(|(_, inspector)| inspector.clone()),
+            )
     }
 }
 

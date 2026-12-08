@@ -19,7 +19,9 @@ use jake::ui::{Look, MonoFonts, Workspace, actions};
 gpui::assets::icon_assets!(
     ExtraIcons,
     [
+        ArrowDownToLine,
         BookOpen,
+        Braces,
         ChartColumn,
         CodeXml,
         Copy,
@@ -34,6 +36,7 @@ gpui::assets::icon_assets!(
         PanelRight,
         Pencil,
         RotateCcw,
+        Route,
         Settings2,
         Square,
         Sun,
@@ -320,10 +323,11 @@ mod snapshot {
                 return;
             };
             let position = point(px(x), px(y));
-            let (button, press) = match parts.next() {
-                Some("right") => (MouseButton::Right, true),
-                Some("hover") => (MouseButton::Left, false),
-                Some(_) | None => (MouseButton::Left, true),
+            let (button, presses) = match parts.next() {
+                Some("right") => (MouseButton::Right, 1),
+                Some("hover") => (MouseButton::Left, 0),
+                Some("double") => (MouseButton::Left, 2),
+                Some(_) | None => (MouseButton::Left, 1),
             };
             let modifiers = Modifiers::default();
             let mut events = vec![PlatformInput::MouseMove(MouseMoveEvent {
@@ -331,19 +335,19 @@ mod snapshot {
                 pressed_button: None,
                 modifiers,
             })];
-            if press {
+            for click_count in 1..=presses {
                 events.push(PlatformInput::MouseDown(MouseDownEvent {
                     button,
                     position,
                     modifiers,
-                    click_count: 1,
+                    click_count,
                     first_mouse: false,
                 }));
                 events.push(PlatformInput::MouseUp(MouseUpEvent {
                     button,
                     position,
                     modifiers,
-                    click_count: 1,
+                    click_count,
                 }));
             }
             for event in events {

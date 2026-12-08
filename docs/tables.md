@@ -57,6 +57,31 @@ opens as its own titled Block. In an
 [Explorer](questions-and-explorer.md#the-explorer) it opens in the table's
 place instead.
 
+## Inspecting a cell
+
+Double-click a cell, or right-click it and pick **Inspect Cell**, to open it
+under the table. The Cell Inspector shows the cell path from the result,
+such as `0.note`, the value's type, and the whole value, which the cell may
+have cut short: a string as itself, anything else as NUON over several
+lines. Double-click the cell again, or click the close button, to close it.
+
+<img src="images/cell-inspector.png" width="1150" alt="The Cell Inspector under a table, open on the note of the first row">
+
+**Copy** copies the value, a string as its text and anything else as NUON.
+For a string, **NUON** copies it as a quoted literal. **Path** copies the cell
+path, and **Open** opens a list or record as its own Block.
+
+On an Entry's result, or a Stage's output, the inspector also writes
+Nushell for you, as a [refinement](#refining-a-result) does:
+
+- **Get** adds `get 0.note` to the pipeline.
+- Edit the box and press Enter, or click **Set**, to add `update 0.note`
+  with the new value. A string is edited as its own text and quoted for
+  you; anything else is edited as Nushell, such as `42` or `{ripe: false}`.
+
+The right-click menu's **Copy Cell** copies a cell without opening it. Both
+items are in the menu of every drawn table, not just results.
+
 ## Column profiles
 
 Hover a column's header for its profile. It counts the column's rows,
