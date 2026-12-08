@@ -40,6 +40,7 @@ gpui::assets::icon_assets!(
         Moon,
         PanelRight,
         Pencil,
+        Play,
         Rewind,
         RotateCcw,
         Route,
@@ -48,6 +49,7 @@ gpui::assets::icon_assets!(
         Square,
         Sun,
         Undo2,
+        Waypoints,
         Workflow,
         Zap,
     ]
@@ -406,6 +408,9 @@ mod snapshot {
                 return;
             };
             let position = point(px(x), px(y));
+            // A click may open a window, such as the Pipeline Designer,
+            // which the next click lands in.
+            let handle = newest(handle, cx);
             let kind = parts.next();
             let (button, presses) = match kind {
                 Some("right") => (MouseButton::Right, 1),
@@ -452,8 +457,15 @@ mod snapshot {
     /// Does what the snapshot's environment asks of the mouse and keys.
     async fn interact(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
         scroll(handle, cx).await;
-        drag(handle, cx).await;
-        clicks(handle, cx).await;
+        // Following the newest window, a click opens the window the drag
+        // is for, so the clicks go first.
+        if std::env::var("JAKE_SNAPSHOT_WINDOW").is_ok_and(|which| which == "last") {
+            clicks(handle, cx).await;
+            drag(newest(handle, cx), cx).await;
+        } else {
+            drag(handle, cx).await;
+            clicks(handle, cx).await;
+        }
         type_keys(handle, cx).await;
     }
 

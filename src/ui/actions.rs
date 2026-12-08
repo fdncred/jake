@@ -27,6 +27,7 @@ gpui::actions!(
         RerunAll,
         ToggleScope,
         ToggleSources,
+        OpenDesigner,
         SearchCommands,
         CopyOrInterrupt,
         CopyAsText,
@@ -124,6 +125,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("shift-t"), ToggleTableView, context),
         KeyBinding::new(secondary!("shift-e"), ToggleScope, context),
         KeyBinding::new(secondary!("shift-b"), ToggleSources, context),
+        KeyBinding::new(secondary!("shift-g"), OpenDesigner, context),
         KeyBinding::new(secondary!("shift-p"), SearchCommands, context),
     ]);
     // A program in a terminal block reads these keys itself; `NoAction`
@@ -263,6 +265,7 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
                 RestartWithoutConfigOrStdLib,
             ),
             MenuItem::action("Run Every Entry Again", RerunAll),
+            MenuItem::action("Open Pipeline Designer", OpenDesigner),
             MenuItem::separator(),
             MenuItem::action("Clear Transcript", ClearTranscript),
             MenuItem::separator(),

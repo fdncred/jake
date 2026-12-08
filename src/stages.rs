@@ -373,6 +373,27 @@ impl Pipeline {
 ///
 /// `None` when the source does not parse or its last pipeline has one Stage.
 pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
+    split_from(engine_state, source, 2)
+}
+
+/// Splits `source` as [`split`] does, a last pipeline of one Stage
+/// included, as the Pipeline Designer shows it.
+///
+/// # Arguments
+///
+/// * `engine_state` - The Session the source runs in, for its commands.
+/// * `source` - The pipeline text.
+///
+/// # Returns
+///
+/// `None` when the source does not parse or has no pipeline.
+pub fn stages_of(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
+    split_from(engine_state, source, 1)
+}
+
+/// Splits `source` into Stages when its last pipeline has at least
+/// `fewest` of them.
+fn split_from(engine_state: &EngineState, source: &str, fewest: usize) -> Option<Pipeline> {
     let mut working_set = StateWorkingSet::new(engine_state);
     // Spans count from the start of every file the Session has parsed;
     // this one starts here.
@@ -382,7 +403,7 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
         return None;
     }
     let elements = &block.pipelines.last()?.elements;
-    if elements.len() < 2 {
+    if elements.len() < fewest.max(1) {
         return None;
     }
     let local = |span: Span| local_range(span, base, source.len());
@@ -1066,6 +1087,21 @@ mod tests {
             .merge_delta(delta)
             .expect("defs merge");
         snapshot
+    }
+
+    #[test]
+    fn the_designer_takes_a_pipeline_of_one_stage_too() {
+        let snapshot = snapshot();
+
+        let one = stages_of(&snapshot.engine_state, "let x = 1; ls");
+        let two = stages_of(&snapshot.engine_state, "ls | length");
+
+        assert!(split(&snapshot.engine_state, "ls").is_none());
+        let one = one.expect("one Stage");
+        assert_eq!(texts(&one), ["ls"]);
+        assert_eq!(one.prelude_text(), "let x = 1; ");
+        assert_eq!(texts(&two.expect("two Stages")), ["ls", "length"]);
+        assert!(stages_of(&snapshot.engine_state, "ls | where (").is_none());
     }
 
     #[test]

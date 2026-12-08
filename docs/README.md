@@ -18,6 +18,8 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
 - [Programs in a terminal](terminals.md): `vim`, `htop`, `less` and progress
   bars inside the Transcript.
 - [Stages](stages.md): what each command of a pipeline passed on.
+- [The Pipeline Designer](designer.md): a pipeline as boxes on a canvas, to
+  build, reorder and run with the data moving between them.
 - [Effects](effects.md): what a pipeline would write, delete or send,
   without doing it.
 - [Live Entries](live-entries.md): a pipeline that reruns on a timer or when

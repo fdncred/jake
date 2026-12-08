@@ -26,6 +26,9 @@ Copying always gives you text.
   [terminal inside their Entry](docs/terminals.md).
 - The [Stage Strip](docs/stages.md) shows what each command of a pipeline
   passed on.
+- The [Pipeline Designer](docs/designer.md) draws a pipeline as boxes on a
+  canvas, to add, edit and reorder Stages, and runs it with the data moving
+  from box to box.
 - [Live Entries](docs/live-entries.md) rerun on a timer or when files change,
   and mark the cells that changed.
 - [Comparisons](docs/comparisons.md) show what differs between two results,

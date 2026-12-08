@@ -240,6 +240,12 @@ could change something outside jake, define commands or set `$env` waits
 first on a card, where the person runs, edits or declines it.
 _Avoid_: tool call, bot entry
 
+**Pipeline Designer**:
+A window that draws a pipeline's Stages as boxes joined from left to right,
+to add, edit, reorder and run them, with what each passed on along the line
+to the next.
+_Avoid_: flow editor, node graph
+
 **Row Trace**:
 Following one row of a Stage's output through the Stages after it, to see
 where it ends up or which Stage dropped it and why.

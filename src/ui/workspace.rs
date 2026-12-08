@@ -67,8 +67,6 @@ mod save_png;
 mod scope_panel;
 mod sources_panel;
 
-/// Height of the title bar that holds the toolbar.
-const TITLE_BAR_HEIGHT: f32 = 44.;
 /// Height of the status bar.
 const STATUS_BAR_HEIGHT: f32 = 28.;
 /// Horizontal space around the transcript's content.
@@ -1943,6 +1941,33 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens the pipeline being typed, or an empty canvas, in the Pipeline
+    /// Designer, whose Apply puts its pipeline back in the Prompt Editor.
+    fn open_designer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.snapshot.clone() else {
+            window.push_notification(
+                Notification::warning("Nushell is still starting; try again in a moment"),
+                cx,
+            );
+            return;
+        };
+        let source = self.editor.read(cx).text(cx);
+        let record = self.settings.preview_effects;
+        match crate::ui::designer::open(snapshot, source, record, cx) {
+            Ok(designer) => cx
+                .subscribe_in(&designer, window, |this, _, event, window, cx| {
+                    let crate::ui::designer::DesignerEvent::Apply(source) = event;
+                    this.set_prompt(source, window, cx);
+                    window.activate_window();
+                })
+                .detach(),
+            Err(err) => {
+                log::error!("could not open the Pipeline Designer: {err:#}");
+                window.push_notification(Notification::error(err.to_string()), cx);
+            }
+        }
+    }
+
     /// Takes up the settings as saved, which another window may have
     /// changed, so saving these doesn't undo that.
     fn reload_settings(&mut self) {
@@ -1984,7 +2009,7 @@ impl Workspace {
         let viewport = if measured > px(0.) {
             measured
         } else {
-            size.height - px(TITLE_BAR_HEIGHT + STATUS_BAR_HEIGHT) - look.line_height() * 3.
+            size.height - px(super::TITLE_BAR_HEIGHT + STATUS_BAR_HEIGHT) - look.line_height() * 3.
         };
         let viewport = viewport.max(px(160.));
         let cap = (viewport * self.settings.block_max_height).max(look.line_height() * 4.);
@@ -2523,7 +2548,7 @@ impl Workspace {
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         TitleBar::new()
-            .h(px(TITLE_BAR_HEIGHT))
+            .h(px(super::TITLE_BAR_HEIGHT))
             .child(
                 div()
                     .flex()
@@ -2621,6 +2646,16 @@ impl Workspace {
                             .tooltip("Show the data files, databases and dataframes at hand")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.toggle_sources(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("designer")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::Waypoints))
+                            .tooltip("Open the pipeline being typed in the Pipeline Designer")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_designer(window, cx)),
                             ),
                     )
                     .child(
@@ -3017,6 +3052,9 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &actions::ToggleScope, window, cx| {
                 this.toggle_scope(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::OpenDesigner, window, cx| {
+                this.open_designer(window, cx)
             }))
             .on_action(cx.listener(|this, _: &actions::ToggleSources, window, cx| {
                 this.toggle_sources(window, cx)

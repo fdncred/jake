@@ -34,9 +34,13 @@ use gpui::{
 };
 use nu_protocol::TableMode;
 
+pub mod designer;
 pub use palette::Palette;
 pub use terminal::TERMINAL_CONTEXT;
 pub use workspace::Workspace;
+
+/// Height of the title bar that holds the toolbar.
+pub(crate) const TITLE_BAR_HEIGHT: f32 = 44.;
 
 /// How big a new window opens.
 const WINDOW_SIZE: (f32, f32) = (1180., 780.);
