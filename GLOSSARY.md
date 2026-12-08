@@ -196,6 +196,11 @@ of the data reaching it, or after `where column ==` the column's values. A
 Probe of the pipeline before the caret's Stage finds them.
 _Avoid_: schema completion
 
+**Row Trace**:
+Following one row of a Stage's output through the Stages after it, to see
+where it ends up or which Stage dropped it and why.
+_Avoid_: lineage, provenance
+
 **Scrub**:
 Alt-dragging a number, size, duration or date literal in the Prompt Editor,
 which steps it in its own unit and reruns the preview from its Stage.

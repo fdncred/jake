@@ -18,6 +18,29 @@ and the code jake writes builds on that Stage. See
 
 <img src="images/stages.png" width="644" alt="The Stage Strip with the second Stage's six rows shown in place of the result">
 
+## Tracing a row
+
+Right-click a row of a Stage's output and choose **Trace Row** to follow it
+through the Stages after it. A panel under the pipeline lists each Stage
+with the row number it has there, until a Stage drops it. Then it says why:
+
+- A `where` has each part of its condition tried on the row, so you see
+  which part was false and what the row held, such as `size > 1kb` is false
+  because size is 300 B.
+- A `first`, `skip` or other Stage that keeps rows by place says which row
+  it was going in, such as row 1 of 2.
+- A `group-by` puts the row into a group; the trace says which and follows
+  that group from there.
+- A Stage that makes one value of all the rows, such as `length`, ends the
+  trace with that value.
+
+<img src="images/row-trace.png" width="700" alt="A Row Trace showing which part of a where condition dropped the row">
+
+A row is found again by its own values, so a Stage that changes some of
+its columns, such as `update`, doesn't lose it. The trace runs the Stages
+the same way the strip does, and stops at the first one that isn't safe to
+run again.
+
 ## How jake knows what each Stage passed on
 
 Nushell keeps nothing of a pipeline's middle once it has run, and some

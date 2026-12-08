@@ -68,6 +68,9 @@ pub enum TableEvent {
     ShowChart,
     /// The user picked a refinement from a header or cell menu.
     Refine(Refinement),
+    /// The user asked to follow a row, by its index, through the Stages
+    /// after the one whose output this is.
+    TraceRow(usize),
 }
 
 /// What a right click landed on, which decides what its menu offers.
@@ -145,6 +148,9 @@ pub struct TableView {
     inspector: Option<((usize, usize), Entity<CellInspector>)>,
     /// The panel open below the table, if any.
     panel: Option<Panel>,
+    /// Whether it shows a Stage's output with Stages after it, so a row
+    /// can be traced through them.
+    traceable: bool,
     /// The tallest it grows before scrolling, when set by whoever shows it
     /// rather than by the Transcript's height.
     cap: Option<Pixels>,
@@ -198,6 +204,7 @@ impl TableView {
             cap: None,
             inspector: None,
             panel: None,
+            traceable: false,
             table,
         }
     }
@@ -432,6 +439,12 @@ impl TableView {
 
     /// Offers refinements on right click, for a table that is the result of
     /// a pipeline.
+    /// Lets the rows of a Stage's output be traced through the Stages after
+    /// it.
+    pub fn set_traceable(&mut self, traceable: bool) {
+        self.traceable = traceable;
+    }
+
     pub fn set_refinable(&mut self, refinable: bool, cx: &mut Context<Self>) {
         self.refinable = refinable;
         cx.notify();
@@ -664,6 +677,15 @@ impl TableView {
                             }
                         }),
                     );
+                let menu = match view.traceable && view.listed() {
+                    true => {
+                        let trace = this.clone();
+                        menu.item(PopupMenuItem::new("Trace Row").on_click(move |_, _, cx| {
+                            let _ = trace.update(cx, |_, cx| cx.emit(TableEvent::TraceRow(row)));
+                        }))
+                    }
+                    false => menu,
+                };
                 if view.refinable {
                     menu.separator()
                 } else {

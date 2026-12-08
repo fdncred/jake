@@ -32,6 +32,7 @@ use super::inspector::{StageStrip, StripEvent, StripMode};
 use super::table::{TableEvent, TableView};
 use super::terminal::{TerminalEvent, TerminalView};
 use super::text::{TextEvent, TextKind, TextView};
+use super::trace::{TraceEvent, TraceView};
 use super::{Look, MonoFonts, MonoText as _, TableLines};
 use crate::chart::ChartRequest;
 use crate::copy::{self, Conversion};
@@ -148,6 +149,8 @@ struct Entry {
     has_effects: bool,
     /// The open Effects panel.
     effects: Option<Entity<EffectsView>>,
+    /// The open Row Trace.
+    trace: Option<Entity<TraceView>>,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -181,6 +184,7 @@ impl Entry {
             outdated: None,
             has_effects: false,
             effects: None,
+            trace: None,
         }
     }
 
@@ -1005,6 +1009,7 @@ impl Workspace {
         )
         .into();
         let value = output.value.clone();
+        let traceable = stage + 1 < pipeline.stages.len();
         // The metadata names the columns that hold paths, which LS_COLORS
         // colors, as it does in the result.
         let body = cx.background_spawn(async move {
@@ -1035,6 +1040,9 @@ impl Workspace {
                     Some(Body::Table(table)) => {
                         let view = this.table_block_view(entry, index, id, table, Some(value), cx);
                         this.set_refinable(&view, cx);
+                        if let BlockView::Table(table) = &view {
+                            table.update(cx, |table, _| table.set_traceable(traceable));
+                        }
                         view
                     }
                     Some(Body::Text(lines)) => BlockView::Text(
@@ -1166,6 +1174,48 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens a Row Trace under an Entry: what became of one row of the
+    /// Stage output a table shows in the Stages after it.
+    fn trace_row(
+        &mut self,
+        entry: EntryId,
+        table: &Entity<TableView>,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        let asked = &self.entries[index];
+        let table = table.read(cx);
+        let (Some(shown), Some(snapshot), Some(pipeline), Some(value)) = (
+            asked
+                .stage_output
+                .as_ref()
+                .filter(|shown| shown.block == table.id()),
+            asked.snapshot.clone(),
+            asked.pipeline.clone(),
+            table.value().cloned(),
+        ) else {
+            return;
+        };
+        let stage = shown.stage;
+        let view = cx.new(|cx| TraceView::new(snapshot, pipeline, stage, value, row, cx));
+        cx.subscribe(&view, move |this, _, event: &TraceEvent, cx| {
+            if let TraceEvent::Close = event
+                && let Some(index) = this.position(entry)
+            {
+                this.entries[index].trace = None;
+            }
+            this.remeasure(entry);
+            cx.notify();
+        })
+        .detach();
+        self.entries[index].trace = Some(view);
+        self.remeasure(entry);
+        cx.notify();
+    }
+
     /// Lets a table Block, shown or kept aside, offer refinements.
     fn set_refinable(&self, view: &BlockView, cx: &mut Context<Self>) {
         if let BlockView::Table(table) = view {
@@ -1228,6 +1278,7 @@ impl Workspace {
                 TableEvent::Refine(refinement) => {
                     this.refine(entry, view.read(cx).id(), refinement, cx)
                 }
+                TableEvent::TraceRow(row) => this.trace_row(entry, &view, *row, cx),
             },
         );
         // A detached subscription lives as long as the table does.
@@ -2206,6 +2257,7 @@ impl Workspace {
                     .children(live_bar)
                     .children(entry.stages.clone())
                     .children(entry.effects.clone())
+                    .children(entry.trace.clone())
                     .children(blocks),
             )
             .into_any_element()

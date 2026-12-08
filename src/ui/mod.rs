@@ -13,6 +13,7 @@ mod scope;
 mod table;
 mod terminal;
 mod text;
+mod trace;
 mod workspace;
 
 use std::cell::Cell;
