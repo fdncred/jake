@@ -43,6 +43,7 @@ use crate::model::{
     Block, BlockId, Body, EntryId, ExploreRequest, Line, Span, Table, TableRequest, TextStyle,
     plain_text,
 };
+use crate::origin::Origin;
 use crate::refine::{self, Refinement};
 use crate::settings::{
     CopyFormat, FONT_SIZE_RANGE, Feature, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice,
@@ -151,6 +152,10 @@ struct Entry {
     effects: Option<Entity<EffectsView>>,
     /// The open Row Trace.
     trace: Option<Entity<TraceView>>,
+    /// Where its source sits among the Session's spans, once it has run.
+    source_span: Option<std::ops::Range<usize>>,
+    /// The code that made the value of the cell alt-hovered in its result.
+    origin: Option<Origin>,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -185,6 +190,8 @@ impl Entry {
             has_effects: false,
             effects: None,
             trace: None,
+            source_span: None,
+            origin: None,
         }
     }
 
@@ -507,6 +514,7 @@ impl Workspace {
                 duration: finished.duration,
             };
             self.entries[index].result = finished.result;
+            self.entries[index].source_span = Some(finished.source.clone());
             let entry = &self.entries[index];
             // A program that had a terminal would get none when run again.
             // An Entry with no result, such as `cd`, is watched only when it
@@ -1174,6 +1182,35 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Marks the code that made the value of a cell in an Entry's result, or
+    /// takes the mark away for `None`. A Stage's output was made by a Probe,
+    /// whose spans point elsewhere, so it is left out.
+    fn show_origin(
+        &mut self,
+        entry: EntryId,
+        block: BlockId,
+        span: Option<nu_protocol::Span>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        let asked = &self.entries[index];
+        let origin = match (span, asked.source_span.clone(), &self.snapshot) {
+            (Some(span), Some(source), Some(snapshot))
+                if asked.result == Some(block) && asked.stage_output.is_none() =>
+            {
+                crate::origin::origin(&snapshot.engine_state, source, span)
+            }
+            _ => None,
+        };
+        if self.entries[index].origin != origin {
+            self.entries[index].origin = origin;
+            self.remeasure(entry);
+            cx.notify();
+        }
+    }
+
     /// Opens a Row Trace under an Entry: what became of one row of the
     /// Stage output a table shows in the Stages after it.
     fn trace_row(
@@ -1279,6 +1316,7 @@ impl Workspace {
                     this.refine(entry, view.read(cx).id(), refinement, cx)
                 }
                 TableEvent::TraceRow(row) => this.trace_row(entry, &view, *row, cx),
+                TableEvent::Origin(span) => this.show_origin(entry, view.read(cx).id(), *span, cx),
             },
         );
         // A detached subscription lives as long as the table does.
@@ -2085,6 +2123,35 @@ impl Workspace {
         let Some(entry) = self.entries.get(index) else {
             return div().into_any_element();
         };
+        // `Cow` borrows the source unless a Cell Origin marks part of it.
+        let (source, made_elsewhere): (std::borrow::Cow<[Line]>, _) = match &entry.origin {
+            Some(Origin::Here(range)) => {
+                (crate::origin::underline(&entry.source, range).into(), None)
+            }
+            Some(Origin::Elsewhere { file, code }) => (
+                entry.source.as_slice().into(),
+                Some(
+                    div()
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .flex()
+                        .items_baseline()
+                        .gap_2()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_size(look.font_size * 0.8)
+                        .text_color(palette.muted)
+                        .child(format!("Made in {file}:"))
+                        .child(
+                            div()
+                                .mono_text(&look)
+                                .text_color(palette.ink)
+                                .child(code.clone()),
+                        ),
+                ),
+            ),
+            None => (entry.source.as_slice().into(), None),
+        };
         let (rail, chip): (_, AnyElement) = match entry.state {
             EntryState::Running(started) => (
                 palette.accent,
@@ -2213,6 +2280,9 @@ impl Workspace {
                                             ))
                                         }),
                                 )
+                                // On this line, which is always there, so
+                                // the result doesn't move under the pointer.
+                                .children(made_elsewhere)
                                 .child(
                                     div()
                                         .flex_shrink_0()
@@ -2247,11 +2317,7 @@ impl Workspace {
                                         ),
                                     )
                                 })
-                                .child(self.render_lines(
-                                    format!("s{entry_id}"),
-                                    &entry.source,
-                                    &look,
-                                )),
+                                .child(self.render_lines(format!("s{entry_id}"), &source, &look)),
                         )
                     })
                     .children(live_bar)

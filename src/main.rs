@@ -314,8 +314,9 @@ mod snapshot {
 
     /// Clicks at each point `JAKE_SNAPSHOT_CLICKS` gives, as `x,y;x,y` in
     /// window coordinates, with the left button or, for `x,y,right`, the
-    /// right one; `x,y,hover` only moves the mouse there. It waits after
-    /// each for what it starts.
+    /// right one; `x,y,hover` only moves the mouse there, and
+    /// `x,y,althover` does with alt held. It waits after each for what it
+    /// starts.
     async fn clicks(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
         let Ok(spec) = std::env::var("JAKE_SNAPSHOT_CLICKS") else {
             return;
@@ -330,13 +331,17 @@ mod snapshot {
                 return;
             };
             let position = point(px(x), px(y));
-            let (button, presses) = match parts.next() {
+            let kind = parts.next();
+            let (button, presses) = match kind {
                 Some("right") => (MouseButton::Right, 1),
-                Some("hover") => (MouseButton::Left, 0),
+                Some("hover" | "althover") => (MouseButton::Left, 0),
                 Some("double") => (MouseButton::Left, 2),
                 Some(_) | None => (MouseButton::Left, 1),
             };
-            let modifiers = Modifiers::default();
+            let modifiers = Modifiers {
+                alt: kind == Some("althover"),
+                ..Modifiers::default()
+            };
             let mut events = vec![PlatformInput::MouseMove(MouseMoveEvent {
                 position,
                 pressed_button: None,

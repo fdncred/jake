@@ -21,6 +21,7 @@ pub mod icon;
 pub mod live;
 pub mod model;
 pub mod notebook;
+pub mod origin;
 pub mod picture;
 pub mod pivot;
 pub mod profile;

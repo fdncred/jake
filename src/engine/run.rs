@@ -125,6 +125,9 @@ impl Session {
         }
 
         let started = Instant::now();
+        // The parse adds the source as the Session's next file.
+        let start = self.engine_state.next_span_start();
+        let source_span = start..start + source.len();
         self.engine_state.capture_repl_last_result = true;
         let outcome = self.eval(source);
         self.engine_state.capture_repl_last_result = false;
@@ -187,6 +190,7 @@ impl Session {
             prompt: prompt.clone(),
             snapshot: self.snapshot(),
             result: self.result.take(),
+            source: source_span,
         };
         self.bridge.send(EngineEvent::Finished(Box::new(finished)));
         self.send_newer_prompt(&prompt);

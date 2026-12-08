@@ -196,6 +196,11 @@ of the data reaching it, or after `where column ==` the column's values. A
 Probe of the pipeline before the caret's Stage finds them.
 _Avoid_: schema completion
 
+**Cell Origin**:
+The code that made a cell's value, which jake marks in the Entry's source
+while alt is held over the cell.
+_Avoid_: lineage, blame
+
 **Row Trace**:
 Following one row of a Stage's output through the Stages after it, to see
 where it ends up or which Stage dropped it and why.

@@ -71,6 +71,9 @@ pub enum TableEvent {
     /// The user asked to follow a row, by its index, through the Stages
     /// after the one whose output this is.
     TraceRow(usize),
+    /// The pointer, with alt held, is over a cell whose value has this
+    /// span, or has left it.
+    Origin(Option<nu_protocol::Span>),
 }
 
 /// What a right click landed on, which decides what its menu offers.
@@ -151,6 +154,8 @@ pub struct TableView {
     /// Whether it shows a Stage's output with Stages after it, so a row
     /// can be traced through them.
     traceable: bool,
+    /// The cell alt-hovered for its origin.
+    origin_cell: Option<(usize, usize)>,
     /// The tallest it grows before scrolling, when set by whoever shows it
     /// rather than by the Transcript's height.
     cap: Option<Pixels>,
@@ -205,6 +210,7 @@ impl TableView {
             inspector: None,
             panel: None,
             traceable: false,
+            origin_cell: None,
             table,
         }
     }
@@ -439,6 +445,21 @@ impl TableView {
 
     /// Offers refinements on right click, for a table that is the result of
     /// a pipeline.
+    /// Says which cell the pointer is over with alt held, so the Entry can
+    /// mark the code that made its value.
+    fn point_at(&mut self, cell: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        if self.origin_cell == cell {
+            return;
+        }
+        self.origin_cell = cell;
+        let span = cell.and_then(|(row, column)| {
+            let value = self.value.as_deref()?;
+            let (_, cell) = self.table.cell_value(value, row, column)?;
+            Some(cell.span())
+        });
+        cx.emit(TableEvent::Origin(span));
+    }
+
     /// Lets the rows of a Stage's output be traced through the Stages after
     /// it.
     pub fn set_traceable(&mut self, traceable: bool) {
@@ -1212,6 +1233,9 @@ impl TableView {
                         if event.pressed_button == Some(MouseButton::Left) {
                             this.drag_to((row, column), cx);
                         }
+                        let pointed = (event.modifiers.alt && event.pressed_button.is_none())
+                            .then_some((row, column));
+                        this.point_at(pointed, cx);
                     }),
                 )
                 .on_mouse_down(
@@ -1807,6 +1831,11 @@ impl Render for TableView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.dragging = false),
             )
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered {
+                    this.point_at(None, cx);
+                }
+            }))
             .child(super::scroll_area(
                 div()
                     .min_w(width)

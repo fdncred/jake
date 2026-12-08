@@ -156,6 +156,22 @@ Nushell for you, as a [refinement](#refining-a-result) does:
 The right-click menu's **Copy Cell** copies a cell without opening it. Both
 items are in the menu of every drawn table, not just results.
 
+## Where a value came from
+
+Hold alt and move the pointer over a cell of an Entry's result. jake marks
+the code in the Entry that made the cell's value. In
+`ls | insert kb {|r| $r.size / 1kb }`, a `kb` cell marks `$r.size / 1kb` and
+a `type` cell marks `ls`.
+
+<img src="images/cell-origin.png" width="850" alt="Alt over a kb cell marks the $r.size / 1kb that made it">
+
+A value made by other code, such as a custom command's body or your config,
+names it on the Entry's top line instead, such as
+**Made in an earlier Entry:** `$n * 2`. Every value from `open data.csv`
+points at `open`, which is true but tells you little. Stage outputs and
+Text views don't mark anything, and a notebook opened from disk marks
+nothing until it runs again.
+
 ## Column profiles
 
 Hover a column's header for its profile. It counts the column's rows,

@@ -27,6 +27,9 @@ pub enum Paint {
     /// The theme's surface color, where a program asked for its terminal's
     /// default background in the text slot (reverse video).
     Background,
+    /// The theme's soft accent, behind text jake marks, such as the code a
+    /// Cell Origin points at.
+    Mark,
     /// One of the 16 basic ANSI colors, 0 to 15.
     Ansi(u8),
     /// An exact color, from the 256-color table or true color.
