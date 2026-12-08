@@ -4,6 +4,7 @@
 //! Its output becomes typed blocks ([`model`]) that the UI ([`ui`]) draws
 //! graphically, with plain text under every block for copying.
 
+pub mod agent;
 pub mod ansi;
 pub mod ask;
 pub mod chart;

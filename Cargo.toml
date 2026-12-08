@@ -55,6 +55,8 @@ dirs = "7.0"
 # Encodes pictures of Blocks as PNG. Already in the tree via GPUI.
 image = { version = "0.25", default-features = false, features = ["png"] }
 log = "0.4"
+# The token an agent's relay shows the window. Already in the tree via tempfile.
+getrandom = "0.3"
 # Line diffs for comparing two results.
 similar = "3.2"
 # Decodes the file URLs macOS asks jake to open. Already in the tree via `url`.

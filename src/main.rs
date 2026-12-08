@@ -21,6 +21,7 @@ gpui::assets::icon_assets!(
     [
         ArrowDownToLine,
         BookOpen,
+        Bot,
         Braces,
         ChartColumn,
         CodeXml,
@@ -91,6 +92,16 @@ fn logger_for(rust_log: Option<&str>) -> env_logger::Builder {
 }
 
 fn main() {
+    // An agent's MCP server: a relay to the running window that writes
+    // nothing but the protocol to stdout, so it goes before jake's own
+    // console and stream handling.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "mcp") {
+        if let Err(err) = jake::agent::relay() {
+            eprintln!("jake mcp: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(windows)]
     jake::console::attach_hidden();
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -519,6 +530,21 @@ mod snapshot {
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
                     .await;
+            }
+            // With `JAKE_SNAPSHOT_WAIT=ms`, the window waits that long
+            // before the clicks and keys, for something outside it, such
+            // as an agent, to act.
+            if let Some(wait) = std::env::var("JAKE_SNAPSHOT_WAIT")
+                .ok()
+                .and_then(|ms| ms.parse().ok())
+            {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait))
+                    .await;
+                for _ in 0..2 {
+                    let _ =
+                        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx));
+                }
             }
             // With `JAKE_SNAPSHOT_PROMPT`, that text is put in the prompt
             // before the clicks and keys.

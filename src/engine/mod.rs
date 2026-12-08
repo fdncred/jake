@@ -411,15 +411,15 @@ impl EngineHandle {
         });
     }
 
-    /// Queues an Entry's pipeline to run again in its place, on the
-    /// Session as it is now. Unlike [`EngineHandle::eval`], it adds nothing
-    /// to history.
+    /// Queues a pipeline the person didn't type at the prompt, such as an
+    /// Entry running again in its place or an agent's call, which unlike
+    /// [`EngineHandle::eval`] adds nothing to history.
     ///
     /// # Arguments
     ///
-    /// * `entry` - The Entry, whose Blocks the UI has cleared.
-    /// * `source` - Its pipeline, possibly edited.
-    pub fn rerun(&self, entry: EntryId, source: impl Into<String>) {
+    /// * `entry` - The Entry, new or with its Blocks cleared.
+    /// * `source` - Its pipeline.
+    pub fn eval_unrecorded(&self, entry: EntryId, source: impl Into<String>) {
         let _ = self.requests.send(Request::Eval {
             entry,
             source: source.into(),

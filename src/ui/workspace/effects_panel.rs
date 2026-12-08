@@ -20,7 +20,7 @@ const PROMPT_PANEL_SHARE: f32 = 0.45;
 impl Workspace {
     /// An Effects panel for `source` on the Session as it is now, which
     /// tells the workspace when it closes or changes height.
-    fn effects_view(
+    pub(super) fn effects_view(
         &self,
         source: String,
         on_close: impl Fn(&mut Self, &mut Context<Self>) + 'static,

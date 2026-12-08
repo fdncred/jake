@@ -54,6 +54,7 @@ use crate::settings::{
 use crate::stages::{self, Output, Pipeline};
 use crate::trace::TraceRequest;
 
+mod agents;
 mod branch;
 mod command_search;
 mod compare;
@@ -186,6 +187,8 @@ struct Entry {
     /// Whether it goes Live, watching its directory, once it has run, as a
     /// file opened from outside jake does.
     watch_when_done: bool,
+    /// Whether an agent sent it.
+    from_agent: bool,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -225,6 +228,7 @@ impl Entry {
             ran_in: None,
             origin: None,
             watch_when_done: false,
+            from_agent: false,
         }
     }
 
@@ -340,6 +344,10 @@ pub struct Workspace {
     /// engine leaves text written straight to the process's stdout to the
     /// first window's, even after a restart.
     branched: bool,
+    /// Agents' calls waiting or running here.
+    agents: agents::Agents,
+    /// Forwards agents' calls, in the window they go to.
+    _agent_events: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -394,7 +402,9 @@ impl Workspace {
                 window,
                 |this, _, event: &PromptEvent, window, cx| match event {
                     PromptEvent::Submit(source) => {
-                        if !this.submit_edit(source.clone(), window, cx) {
+                        if !this.submit_agent_edit(source, window, cx)
+                            && !this.submit_edit(source.clone(), window, cx)
+                        {
                             this.run(source.clone(), window, cx);
                         }
                     }
@@ -441,10 +451,15 @@ impl Workspace {
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
             branched,
+            agents: agents::Agents::default(),
+            _agent_events: Task::ready(()),
             _subscriptions: subscriptions,
         };
         workspace._events = workspace.pump(events, window, cx);
         workspace.apply_look(window, cx);
+        if !branched {
+            workspace.host_agents(window, cx);
+        }
         workspace
             .editor
             .update(cx, |editor, cx| editor.focus(window, cx));
@@ -547,6 +562,7 @@ impl Workspace {
                 // Sent from here, where the Session it finished on is known
                 // and nothing is idle in between.
                 self.after_rerun(entry, status, window, cx);
+                self.after_agent_entry(entry, window, cx);
             }
             EngineEvent::Prompt(prompt) => {
                 self.prompt = *prompt;
@@ -578,6 +594,7 @@ impl Workspace {
         let history = ready.history;
         self.editor
             .update(cx, |editor, _| editor.set_history(history));
+        self.next_agent_call(window, cx);
     }
 
     fn on_finished(&mut self, finished: Finished, cx: &mut Context<Self>) {
@@ -1708,37 +1725,44 @@ impl Workspace {
         // engine's history file records it.
         self.editor
             .update(cx, |editor, _| editor.push_history(&source));
+        let id = self.push_entry(&source, false);
+        self.engine.eval(id, source);
+        self.start_ticker(window, cx);
+        cx.notify();
+        Some(id)
+    }
+
+    /// Adds a running Entry for `source` at the end of the Transcript.
+    fn push_entry(&mut self, source: &str, from_agent: bool) -> EntryId {
         let id = EntryId(self.next_entry);
         self.next_entry += 1;
         let lines = match &self.snapshot {
-            Some(snapshot) => highlight_lines(snapshot, &source),
-            None => crate::ansi::parse(&source),
+            Some(snapshot) => highlight_lines(snapshot, source),
+            None => crate::ansi::parse(source),
         };
         let mut entry = Entry::new(
             id,
             lines,
-            source.clone().into(),
+            source.to_string().into(),
             EntryState::Running(Instant::now()),
         );
+        entry.from_agent = from_agent;
         entry.prompt = self.prompt.clone();
         entry.pipeline = self
             .snapshot
             .as_ref()
-            .and_then(|snapshot| stages::split(&snapshot.engine_state, &source))
+            .and_then(|snapshot| stages::split(&snapshot.engine_state, source))
             .map(Arc::new);
         entry.has_effects = self
             .snapshot
             .as_ref()
-            .is_some_and(|snapshot| stages::changer(&snapshot.engine_state, &source).is_some());
+            .is_some_and(|snapshot| stages::changer(&snapshot.engine_state, source).is_some());
         entry.snapshot = self.snapshot.clone();
         self.entries.push(entry);
         let count = self.entries.len();
         self.list.splice(count - 1..count - 1, 1);
         self.list.scroll_to_end();
-        self.engine.eval(id, source);
-        self.start_ticker(window, cx);
-        cx.notify();
-        Some(id)
+        id
     }
 
     /// Runs `source` as [`Workspace::run`] does, then, once it has run,
@@ -1819,6 +1843,7 @@ impl Workspace {
         self.comparing = None;
         self.joining = None;
         self.drop_reruns();
+        self.abandon_agent_calls();
         self.engine.interrupt();
         self.engine.shutdown();
         match engine::spawn(boot, !self.branched) {
@@ -1939,6 +1964,7 @@ impl Workspace {
             log::error!("{err}");
             window.push_notification(Notification::error(err.to_string()), cx);
         }
+        self.apply_agents(window, cx);
         self.apply_look(window, cx);
         if self.settings.table_width != width {
             self.refresh_table_text(cx);
@@ -2440,6 +2466,7 @@ impl Workspace {
                                         .items_center()
                                         .gap_2()
                                         .text_size(look.font_size * 0.8)
+                                        .children(Self::agent_badge(entry.from_agent, &look))
                                         .children(compare_button)
                                         .children(join_button)
                                         .children(live_button)
@@ -2724,6 +2751,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap_1()
+                .children(self.agent_card(window, cx))
                 .children(self.comparing_bar(cx))
                 .children(self.joining_bar(cx))
                 .children(self.editing_bar(cx))

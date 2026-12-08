@@ -188,6 +188,9 @@ pub struct Settings {
     pub reload_opened_files: bool,
     /// Whether holding alt over a cell marks the code that made its value.
     pub cell_origin: bool,
+    /// Whether coding agents can run pipelines in the first window's
+    /// Session, through `jake mcp`.
+    pub agents: bool,
 }
 
 /// A part of jake that acts without being asked, which the Settings menu
@@ -211,17 +214,21 @@ pub enum Feature {
     ReloadOpenedFiles,
     /// Holding alt over a cell marks the code that made its value.
     CellOrigin,
+    /// Coding agents run pipelines in the first window's Session, through
+    /// `jake mcp`. Off unless turned on, since it takes connections.
+    Agents,
 }
 
 impl Feature {
     /// Every feature, in the order the menus list them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::PreviewEffects,
         Self::ColumnFunnels,
         Self::ColumnCompletion,
         Self::Scrub,
         Self::ReloadOpenedFiles,
         Self::CellOrigin,
+        Self::Agents,
     ];
 
     /// Its name in the menus.
@@ -233,6 +240,7 @@ impl Feature {
             Self::Scrub => "Scrub Literals",
             Self::ReloadOpenedFiles => "Reload Opened Files",
             Self::CellOrigin => "Cell Origin",
+            Self::Agents => "Agents",
         }
     }
 
@@ -245,6 +253,7 @@ impl Feature {
             Self::Scrub => settings.scrub,
             Self::ReloadOpenedFiles => settings.reload_opened_files,
             Self::CellOrigin => settings.cell_origin,
+            Self::Agents => settings.agents,
         }
     }
 
@@ -257,6 +266,7 @@ impl Feature {
             Self::Scrub => settings.scrub = on,
             Self::ReloadOpenedFiles => settings.reload_opened_files = on,
             Self::CellOrigin => settings.cell_origin = on,
+            Self::Agents => settings.agents = on,
         }
     }
 }
@@ -281,6 +291,7 @@ impl Default for Settings {
             scrub: true,
             reload_opened_files: true,
             cell_origin: true,
+            agents: false,
         }
     }
 }
@@ -430,8 +441,13 @@ mod tests {
         assert!(
             Feature::ALL
                 .iter()
+                .filter(|feature| **feature != Feature::Agents)
                 .all(|feature| feature.enabled(&Settings::default())),
             "on unless set"
+        );
+        assert!(
+            !Feature::Agents.enabled(&Settings::default()),
+            "off unless set"
         );
     }
 

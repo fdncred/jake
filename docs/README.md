@@ -35,6 +35,8 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
   parse errors and Command Search.
 - [Copying and saving](copying-and-saving.md): the clipboard, Copy As,
   exports and Pictures.
+- [Agents](agents.md): a coding agent running Nushell in jake, with what
+  changes things waiting for you.
 - [Settings and keys](settings-and-keys.md).
 
 ## Inside jake

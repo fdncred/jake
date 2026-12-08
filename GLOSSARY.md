@@ -234,6 +234,12 @@ The code that made a cell's value, which jake marks in the Entry's source
 while alt is held over the cell.
 _Avoid_: lineage, blame
 
+**Agent Entry**:
+An Entry a coding agent ran through `jake mcp`, marked Agent. Source that
+could change something outside jake, define commands or set `$env` waits
+first on a card, where the person runs, edits or declines it.
+_Avoid_: tool call, bot entry
+
 **Row Trace**:
 Following one row of a Stage's output through the Stages after it, to see
 where it ends up or which Stage dropped it and why.

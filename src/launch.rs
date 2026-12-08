@@ -15,6 +15,8 @@ Usage:
   jake                      Start with an empty prompt
   jake FILE                 Open a data file as a table
   jake compare OLD NEW      Compare two files of any formats `open` reads
+  jake mcp                  Serve a coding agent's MCP calls from the running
+                            jake, with Settings > Features > Agents on
 ";
 
 /// A command line jake can't follow.

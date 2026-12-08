@@ -34,6 +34,8 @@ asked:
   [Files](copying-and-saving.md#files).
 - **Cell Origin**: holding alt over a cell marks the code that made its
   value. See [Where a value came from](tables.md#where-a-value-came-from).
+- **Agents**: a coding agent can run Nushell in the first window through
+  `jake mcp`. Off until you turn it on. See [Agents](agents.md).
 
 It also opens jake's own settings file. **Session > Edit config.nu** and
 **Edit env.nu** open your Nushell config, the same files `nu` loads.

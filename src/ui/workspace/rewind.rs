@@ -117,6 +117,7 @@ impl Workspace {
         self.set_snapshot(restored.snapshot, window, cx);
         self.refresh_scope(cx);
         self.refresh_sources(cx);
+        self.next_agent_call(window, cx);
         cx.notify();
     }
 }

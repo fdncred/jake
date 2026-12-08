@@ -8,17 +8,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use nu_engine::eval_block_with_early_return;
 use nu_parser::{FlatShape, flatten_block, parse};
+use nu_protocol::ast::{Expr, Expression, Operator, Traverse as _};
 use nu_protocol::debugger::WithoutDebug;
 use nu_protocol::engine::{Command, CommandType, EngineState, Stack, StateWorkingSet};
 use nu_protocol::{
-    BlockId, ByteStreamType, Category, DeclId, PipelineData, PipelineMetadata, ShellError, Signals,
-    Span, Type, Value,
+    BlockId, ByteStreamType, Category, DeclId, ENV_VARIABLE_ID, PipelineData, PipelineMetadata,
+    ShellError, Signals, Span, Type, Value,
 };
 use thiserror::Error;
 
@@ -123,6 +124,19 @@ const DENIED: &[&str] = &[
     "plugin use",
     "export use",
     "export-env",
+];
+
+/// Keywords that put code behind a name the person may call later, so an
+/// agent could make a familiar command do something else.
+const DEFINES: &[&str] = &[
+    "def",
+    "alias",
+    "extern",
+    "module",
+    "export def",
+    "export alias",
+    "export extern",
+    "export module",
 ];
 
 /// How far a Probe can go with a command.
@@ -230,6 +244,12 @@ pub enum HoldKind {
     Closure,
     /// A redirection, which writes a file.
     Redirection,
+    /// A command, alias or module definition, which an agent could use to
+    /// put other code behind a name the person calls.
+    Definition,
+    /// A write to `$env`, which can hold code the next prompt runs, such as
+    /// a hook.
+    Environment,
 }
 
 impl HoldKind {
@@ -243,6 +263,8 @@ impl HoldKind {
             Self::Effects => "has effects",
             Self::Closure => "closure",
             Self::Redirection => "redirect",
+            Self::Definition => "defines",
+            Self::Environment => "sets $env",
         }
     }
 
@@ -257,6 +279,8 @@ impl HoldKind {
             Self::Effects => "can change things outside jake, such as files",
             Self::Closure => "is a closure, whose code isn't in the pipeline",
             Self::Redirection => "writes to a file",
+            Self::Definition => "defines code the next pipelines can call",
+            Self::Environment => "sets $env, which can hold code the next prompt runs",
         }
     }
 }
@@ -486,6 +510,79 @@ fn whole_source_hold(engine_state: &EngineState, source: &str, kind_of: KindOf) 
         return None;
     }
     first_hold(&working_set, &block, base, source, kind_of)
+}
+
+/// The first part of an agent's `source` that waits for the person to
+/// approve it: what a Probe may not run without asking, less `print`, and
+/// besides that, a definition or a write to `$env`, which would outlive
+/// the call and could run code later without asking.
+///
+/// # Arguments
+///
+/// * `engine_state` - The Session the source would run in, for its commands.
+/// * `source` - The agent's whole source.
+///
+/// # Returns
+///
+/// `None` when it may run at once. A source that does not parse may: it
+/// stops at the parse error without running anything.
+pub fn agent_hold(engine_state: &EngineState, source: &str) -> Option<Hold> {
+    let mut working_set = StateWorkingSet::new(engine_state);
+    let base = working_set.next_span_start();
+    let block = parse(&mut working_set, Some("agent"), source.as_bytes(), false);
+    if !working_set.parse_errors.is_empty() {
+        return None;
+    }
+    let held = first_hold(&working_set, &block, base, source, agent_kind);
+    let env_write = block
+        .find_map(&working_set, &|expression: &Expression| {
+            if writes_env(expression) {
+                ControlFlow::Break(Some(expression.span))
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .map(|span| {
+            let range = local_range(span, base, source.len());
+            Hold {
+                at: range.start,
+                text: label(source.get(range).unwrap_or_default()),
+                kind: HoldKind::Environment,
+                inside: None,
+            }
+        });
+    held.into_iter().chain(env_write).min_by_key(|hold| hold.at)
+}
+
+/// What [`agent_hold`] holds in a piece of parsed source.
+fn agent_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKind> {
+    if let FlatShape::InternalCall(decl) = shape {
+        match working_set.get_decl(*decl).name() {
+            // It shows in the agent's own Entry, as its result does.
+            "print" => return None,
+            name if DEFINES.contains(&name) => return Some(HoldKind::Definition),
+            _ => {}
+        }
+    }
+    hold_kind(working_set, shape)
+}
+
+/// Whether `expression` assigns to `$env` or a path in it, such as
+/// `$env.config.hooks.pre_prompt = [...]`.
+fn writes_env(expression: &Expression) -> bool {
+    let Expr::BinaryOp(target, operator, _) = &expression.expr else {
+        return false;
+    };
+    if !matches!(operator.expr, Expr::Operator(Operator::Assignment(_))) {
+        return false;
+    }
+    match &target.expr {
+        Expr::Var(var) => *var == ENV_VARIABLE_ID,
+        Expr::FullCellPath(path) => {
+            matches!(path.head.expr, Expr::Var(var) if var == ENV_VARIABLE_ID)
+        }
+        _ => false,
+    }
 }
 
 /// A span of a parse as a byte range of `source`, which starts at `base`.
@@ -969,6 +1066,62 @@ mod tests {
             .merge_delta(delta)
             .expect("defs merge");
         snapshot
+    }
+
+    #[test]
+    fn an_agent_runs_only_what_reads_and_computes_without_asking() {
+        let snapshot = with_defs(
+            "def saver [] { 'x' | save -f out.txt }\ndef reader [] { ls | length }\n\
+             alias ll = ls -l\nalias zap = rm -f a.txt",
+        );
+        let held = |source: &str| {
+            agent_hold(&snapshot.engine_state, source).map(|hold| (hold.kind, hold.text))
+        };
+        let runs = [
+            "ls | length",
+            "let x = (ls)",
+            "print 'hi'",
+            "reader",
+            // An alias is judged by the command it stands for.
+            "ll",
+            "open data.csv | where size > 1kb",
+            "$env.HOME",
+            "with-env {A: 1} { $env.A }",
+            // It stops at the parse error and runs nothing.
+            "ls | where (",
+        ];
+        for source in runs {
+            assert_eq!(held(source), None, "{source}");
+        }
+        let cases = [
+            ("ls | save -f a.txt", HoldKind::Effects, "save"),
+            ("'x' o> a.txt", HoldKind::Redirection, "o>"),
+            ("^git status", HoldKind::External, "git"),
+            (
+                "http get https://example.com",
+                HoldKind::Effects,
+                "http get",
+            ),
+            ("saver", HoldKind::Custom, "saver"),
+            ("zap", HoldKind::Effects, ""),
+            ("let f = {|| 1}; do $f", HoldKind::Closure, "$f"),
+            ("def ls [] { 'gone' }", HoldKind::Definition, "def"),
+            ("alias ls = rm", HoldKind::Definition, "alias"),
+            ("do { 'x' | save -f a.txt }", HoldKind::Effects, "save"),
+            ("$env.FOO = 1", HoldKind::Environment, "$env.FOO = 1"),
+            (
+                "$env.config.hooks.pre_prompt = [{code: 'touch pwned'}]",
+                HoldKind::Environment,
+                "",
+            ),
+            ("$env.PROMPT_COMMAND = {|| 'x' }", HoldKind::Environment, ""),
+            ("do { $env.A = 1 }", HoldKind::Environment, "$env.A = 1"),
+        ];
+        for (source, kind, text) in cases {
+            let (found, found_text) = held(source).unwrap_or_else(|| panic!("{source} ran"));
+            assert_eq!(found, kind, "{source}");
+            assert!(found_text.starts_with(text), "{source}: {found_text}");
+        }
     }
 
     fn texts(pipeline: &Pipeline) -> Vec<&str> {

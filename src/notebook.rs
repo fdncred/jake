@@ -58,6 +58,19 @@ pub enum Output {
     Note(String),
 }
 
+impl Output {
+    /// What it holds: NUON for a value, else its text.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Value(text)
+            | Self::Text(text)
+            | Self::Markdown(text)
+            | Self::Error(text)
+            | Self::Note(text) => text,
+        }
+    }
+}
+
 impl Notebook {
     /// A notebook of the current version.
     ///
@@ -173,6 +186,21 @@ fn fenced(text: &str, info: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_output_gives_its_text() {
+        let outputs = [
+            Output::Value("[1, 2]".into()),
+            Output::Text("hi".into()),
+            Output::Markdown("# h".into()),
+            Output::Error("boom".into()),
+            Output::Note("note".into()),
+        ];
+
+        let texts: Vec<&str> = outputs.iter().map(Output::text).collect();
+
+        assert_eq!(texts, ["[1, 2]", "hi", "# h", "boom", "note"]);
+    }
 
     #[test]
     fn a_notebook_survives_its_json() {

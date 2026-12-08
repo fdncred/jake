@@ -42,6 +42,9 @@ Copying always gives you text.
 - [Signature Help](docs/help-while-typing.md) shows the signature and
   examples of the command you are typing, and Command Search finds any
   command by name.
+- [Agents](docs/agents.md) such as Claude Code can run Nushell in jake through
+  `jake mcp`. Their calls show as Entries, and anything that changes files
+  waits for you on a card that shows what it would change.
 - Results [copy and export](docs/copying-and-saving.md) as JSON, NUON, CSV,
   TSV or Markdown, and most Blocks save as PNG pictures.
 

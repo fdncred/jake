@@ -58,9 +58,9 @@ pub(super) struct Reruns {
     queue: VecDeque<EntryId>,
 }
 
-/// A Block as a notebook or Markdown keeps it, read on the UI thread;
-/// values become NUON or Markdown later, off it.
-enum Kept {
+/// A Block as a notebook, Markdown or an agent keeps it, read on the UI
+/// thread; values become NUON or Markdown later, off it.
+pub(super) enum Kept {
     /// A value, with its text for when it cannot be written as a value.
     Value {
         value: Arc<Value>,
@@ -74,7 +74,7 @@ enum Kept {
 
 impl Kept {
     /// What a Block keeps, or `None` for one that keeps nothing.
-    fn of(block: &BlockView, cx: &App) -> Option<Self> {
+    pub(super) fn of(block: &BlockView, cx: &App) -> Option<Self> {
         let table = |view: &gpui::Entity<crate::ui::table::TableView>| {
             let view = view.read(cx);
             let text = copy::whole(view.table());
@@ -109,7 +109,7 @@ impl Kept {
     }
 
     /// As a notebook saves it: a value as NUON, else its text.
-    fn into_output(self, snapshot: &Snapshot) -> Output {
+    pub(super) fn into_output(self, snapshot: &Snapshot) -> Output {
         match self {
             Self::Value { value, text } => {
                 nuon::to_nuon(&snapshot.engine_state, &value, ToNuonConfig::default())
@@ -422,7 +422,7 @@ impl Workspace {
         shown.watchable = false;
         shown.outdated = None;
         self.reruns.running = Some(entry);
-        self.engine.rerun(entry, source);
+        self.engine.eval_unrecorded(entry, source);
         self.list.remeasure_items(index..index + 1);
         self.start_ticker(window, cx);
         cx.notify();
