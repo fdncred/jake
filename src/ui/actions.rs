@@ -26,6 +26,7 @@ gpui::actions!(
         SavePng,
         RerunAll,
         ToggleScope,
+        ToggleSources,
         SearchCommands,
         CopyOrInterrupt,
         CopyAsText,
@@ -122,6 +123,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("shift-x"), ToggleExpand, context),
         KeyBinding::new(secondary!("shift-t"), ToggleTableView, context),
         KeyBinding::new(secondary!("shift-e"), ToggleScope, context),
+        KeyBinding::new(secondary!("shift-b"), ToggleSources, context),
         KeyBinding::new(secondary!("shift-p"), SearchCommands, context),
     ]);
     // A program in a terminal block reads these keys itself; `NoAction`
@@ -242,6 +244,7 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
         Menu::new("View").items([
             MenuItem::action("Toggle Light and Dark", ToggleTheme),
             MenuItem::action("Show or Hide Scope Panel", ToggleScope),
+            MenuItem::action("Show or Hide Sources Panel", ToggleSources),
             MenuItem::action("Search Commands...", SearchCommands),
             MenuItem::separator(),
             MenuItem::action("Bigger Text", IncreaseFontSize),

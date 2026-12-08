@@ -29,6 +29,8 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
   saving the Transcript.
 - [The Scope Panel](scope-panel.md): the Session's variables, modules and
   environment.
+- [The Sources Panel](sources-panel.md): data files, SQLite tables, `stor`
+  and dataframes, and the code that opens them.
 - [Help while typing](help-while-typing.md): Signature Help, Column Completion,
   parse errors and Command Search.
 - [Copying and saving](copying-and-saving.md): the clipboard, Copy As,

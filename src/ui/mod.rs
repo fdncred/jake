@@ -12,6 +12,7 @@ mod join;
 pub mod palette;
 mod picture;
 mod scope;
+mod sources;
 mod table;
 mod terminal;
 mod text;

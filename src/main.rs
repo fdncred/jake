@@ -28,6 +28,7 @@ gpui::assets::icon_assets!(
         ChartColumn,
         CodeXml,
         Combine,
+        Database,
         Copy,
         Download,
         Eraser,

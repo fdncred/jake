@@ -36,6 +36,9 @@ Copying always gives you text.
   [notebook](docs/notebooks.md).
 - The [Scope Panel](docs/scope-panel.md) lists variables, modules and `$env`,
   marking what the last Entry changed.
+- The [Sources Panel](docs/sources-panel.md) lists the data files, SQLite
+  tables, `stor` tables and dataframes at hand, and writes the code that opens
+  one.
 - [Signature Help](docs/help-while-typing.md) shows the signature and
   examples of the command you are typing, and Command Search finds any
   command by name.

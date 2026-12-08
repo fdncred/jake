@@ -31,6 +31,7 @@ pub mod refine;
 pub mod scope;
 pub mod scrub;
 pub mod settings;
+pub mod sources;
 pub mod stages;
 pub mod stdio;
 pub mod structure;

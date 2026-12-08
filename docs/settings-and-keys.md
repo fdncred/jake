@@ -107,6 +107,7 @@ Editor.
 | cmd-shift-x | Expand or collapse the last Block |
 | cmd-shift-t | Show the last table Drawn or as Text |
 | cmd-shift-e | Show or hide the Scope Panel |
+| cmd-shift-b | Show or hide the Sources Panel |
 | cmd-shift-p | Search commands |
 | Esc | Close the completion menu, or hide Signature Help |
 | cmd-shift-d | Toggle light and dark |

@@ -62,6 +62,7 @@ mod live;
 mod notebook;
 mod save_png;
 mod scope_panel;
+mod sources_panel;
 
 /// Height of the title bar that holds the toolbar.
 const TITLE_BAR_HEIGHT: f32 = 44.;
@@ -310,6 +311,8 @@ pub struct Workspace {
     editing: Option<EntryId>,
     /// The open Scope Panel.
     scope: Option<scope_panel::OpenScope>,
+    /// The Sources Panel, while it is open.
+    sources: Option<sources_panel::OpenSources>,
     /// The open Command Search.
     command_search: Option<command_search::OpenSearch>,
     /// The menus, drawn in the title bar where the OS has no menu bar of
@@ -391,6 +394,7 @@ impl Workspace {
             reruns: notebook::Reruns::default(),
             editing: None,
             scope: None,
+            sources: None,
             command_search: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
@@ -495,6 +499,7 @@ impl Workspace {
                 self.close_asks(entry, window, cx);
                 self.on_finished(*finished, cx);
                 self.refresh_scope(cx);
+                self.refresh_sources(cx);
                 // Sent from here, where the Session it finished on is known
                 // and nothing is idle in between.
                 self.after_rerun(entry, status, window, cx);
@@ -523,6 +528,7 @@ impl Workspace {
         self.phase = Phase::Idle;
         self.set_snapshot(ready.snapshot, window, cx);
         self.refresh_scope(cx);
+        self.refresh_sources(cx);
         let history = ready.history;
         self.editor
             .update(cx, |editor, _| editor.set_history(history));
@@ -2505,6 +2511,17 @@ impl Workspace {
                             ),
                     )
                     .child(
+                        Button::new("sources")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::Database))
+                            .selected(self.sources.is_some())
+                            .tooltip("Show the data files, databases and dataframes at hand")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_sources(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("theme")
                             .ghost()
                             .small()
@@ -2898,6 +2915,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::ToggleScope, window, cx| {
                 this.toggle_scope(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &actions::ToggleSources, window, cx| {
+                this.toggle_sources(window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &actions::SearchCommands, window, cx| {
                     this.toggle_command_search(window, cx)
@@ -3140,7 +3160,8 @@ impl Render for Workspace {
                             )
                             .child(self.render_prompt(window, cx)),
                     )
-                    .children(self.scope.as_ref().map(scope_panel::OpenScope::panel)),
+                    .children(self.scope.as_ref().map(scope_panel::OpenScope::panel))
+                    .children(self.sources.as_ref().map(sources_panel::OpenSources::panel)),
             )
             .child(self.render_status(cx))
             .children(self.render_command_search(cx))

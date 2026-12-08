@@ -64,6 +64,13 @@ modules, overlays and environment, with what the last Entry added or changed
 marked.
 _Avoid_: Variables pane, inspector, sidebar
 
+**Sources Panel**:
+A panel beside the Transcript listing where data lives: the data files in the
+Session's directory, SQLite files with their tables and columns, the `stor`
+database and dataframes held in variables. A click inserts the code that opens
+one.
+_Avoid_: Data explorer, schema tree, database browser
+
 **Picture**:
 A PNG of one Block drawn whole, as the Transcript draws it, under the source
 of the Entry it belongs to.

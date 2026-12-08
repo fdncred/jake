@@ -24,6 +24,7 @@ impl Workspace {
     /// Shows the Scope Panel, or hides it.
     pub(super) fn toggle_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scope.take().is_none() {
+            self.sources = None;
             let panel = cx.new(|cx| ScopePanel::new(window, cx));
             let subscription =
                 cx.subscribe_in(&panel, window, |this, _, event: &ScopeEvent, window, cx| {
