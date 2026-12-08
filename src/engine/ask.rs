@@ -166,7 +166,7 @@ impl Command for Input {
             length,
         };
         match ask(
-            &self.bridge,
+            &Bridge::of(engine_state, &self.bridge),
             engine_state,
             Question::Line(question.clone()),
             head,
@@ -312,7 +312,8 @@ impl Command for InputList {
             per_column: call.has_flag(engine_state, stack, "per-column")?,
             footer: !call.has_flag(engine_state, stack, "no-footer")?,
         };
-        let picked = match ask(&self.bridge, engine_state, Question::Pick(question), head)? {
+        let bridge = Bridge::of(engine_state, &self.bridge);
+        let picked = match ask(&bridge, engine_state, Question::Pick(question), head)? {
             Answer::Picked(picked) => Some(picked),
             Answer::Cancelled | Answer::Line(_) => None,
         };

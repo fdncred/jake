@@ -8,11 +8,8 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use gpui::component::{Root, TitleBar};
-use gpui::{
-    App, AppContext as _, AssetSource, Entity, SharedString, TitlebarOptions, WindowBounds,
-    WindowHandle, WindowOptions, point, px, size,
-};
+use gpui::component::Root;
+use gpui::{App, AppContext as _, AssetSource, Entity, SharedString, WindowHandle};
 use jake::engine::BootOptions;
 use jake::icon;
 use jake::launch::{self, LaunchError};
@@ -34,6 +31,7 @@ gpui::assets::icon_assets!(
         Eraser,
         FolderOpen,
         Funnel,
+        GitBranch,
         GitCompare,
         LoaderCircle,
         Maximize2,
@@ -158,20 +156,7 @@ fn main() {
             use_history: !snapshot,
             ..BootOptions::default()
         };
-        let options = WindowOptions {
-            focus: !snapshot,
-            window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(780.)), cx)),
-            window_min_size: Some(size(px(560.), px(360.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("jake".into()),
-                traffic_light_position: Some(point(px(12.), px(14.))),
-                ..TitleBar::title_bar_options()
-            }),
-            app_id: Some(icon::APP_ID.into()),
-            #[cfg(target_os = "linux")]
-            icon: icon::window_icon(),
-            ..TitleBar::window_options()
-        };
+        let options = jake::ui::window_options(None, !snapshot, cx);
         let workspace = std::rc::Rc::new(std::cell::RefCell::new(None));
         let keep = workspace.clone();
         let opened_window = cx.open_window(options, move |window, cx| {
@@ -260,12 +245,24 @@ mod snapshot {
     };
     use jake::ui::Workspace;
 
+    /// With `JAKE_SNAPSHOT_WINDOW=last`, the newest window, such as one a
+    /// click opened to branch, which then takes the keys and the picture;
+    /// otherwise the first.
+    fn newest(first: WindowHandle<Root>, cx: &mut gpui::AsyncApp) -> WindowHandle<Root> {
+        std::env::var("JAKE_SNAPSHOT_WINDOW")
+            .is_ok_and(|which| which == "last")
+            .then(|| cx.update(|cx| cx.windows().last().and_then(|last| last.downcast())))
+            .flatten()
+            .unwrap_or(first)
+    }
+
     /// Types `JAKE_SNAPSHOT_KEYS`, keystrokes such as `: q enter`, into the
     /// focused view, then gives what they started a moment to finish.
     async fn type_keys(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
         let Ok(keys) = std::env::var("JAKE_SNAPSHOT_KEYS") else {
             return;
         };
+        let handle = newest(handle, cx);
         // `parse` wants text that lives for the whole program.
         for key in keys.leak().split_whitespace() {
             let Ok(keystroke) = gpui::Keystroke::parse(key) else {
@@ -551,6 +548,7 @@ mod snapshot {
             cx.background_executor()
                 .timer(Duration::from_millis(900))
                 .await;
+            let handle = newest(handle, cx);
             // An unfocused window does not redraw on its own; draw a frame
             // with what the transcript holds now, twice so lists settle.
             // `update_window` lends the window without leasing its root

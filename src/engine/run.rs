@@ -14,7 +14,7 @@ use nu_parser::parse;
 use nu_protocol::debugger::WithoutDebug;
 use nu_protocol::engine::StateWorkingSet;
 use nu_protocol::{
-    ByteStream, ByteStreamType, HistoryFileFormat, ListStream, OutDest, PipelineMetadata,
+    ByteStream, ByteStreamType, HistoryFileFormat, ListStream, OutDest, PipelineMetadata, Signals,
     format_cli_error,
 };
 use reedline::{
@@ -63,6 +63,48 @@ impl Session {
     ) -> Result<Self> {
         let mut stack = Stack::new();
         let engine_state = boot::boot(&options, interrupt, bridge.clone(), &mut stack)?;
+        Ok(Self::start(
+            engine_state,
+            stack,
+            bridge,
+            options.use_history,
+        ))
+    }
+
+    /// Starts a session on a copy of another's snapshot, as it was then,
+    /// and tells the UI it is ready. It gets its own interrupt flag and job
+    /// table, so Stop and `job list` are its own, and jake's commands find
+    /// its Bridge through the job table. `stor`, plugin processes and
+    /// files are the same ones the first session has.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - The session to start from.
+    /// * `interrupt` - Set to stop what this session runs.
+    /// * `bridge` - Where this session's events go.
+    /// * `use_history` - Whether to read and write `nu`'s history file.
+    pub(crate) fn branch(
+        snapshot: &Snapshot,
+        interrupt: Arc<AtomicBool>,
+        bridge: Arc<Bridge>,
+        use_history: bool,
+    ) -> Self {
+        let mut engine_state = snapshot.engine_state.as_ref().clone();
+        engine_state.set_signals(Signals::new(interrupt));
+        engine_state.jobs = Arc::default();
+        Bridge::register_branch(&engine_state, &bridge);
+        let stack = snapshot.stack.as_ref().clone();
+        Self::start(engine_state, stack, bridge, use_history)
+    }
+
+    /// The session around a built engine, once it has read history and
+    /// told the UI it is ready.
+    fn start(
+        engine_state: EngineState,
+        stack: Stack,
+        bridge: Arc<Bridge>,
+        use_history: bool,
+    ) -> Self {
         let mut session = Self {
             engine_state,
             stack,
@@ -71,23 +113,31 @@ impl Session {
             hostname: None,
             result: None,
         };
-        let history = if options.use_history {
+        let history = if use_history {
             session.hostname = sysinfo::System::host_name().ok();
             session.open_history()
         } else {
             Vec::new()
         };
-        let prompt = session.prepare_prompt();
-        let ready = Ready {
-            prompt: prompt.clone(),
-            snapshot: session.snapshot(),
-            cwd: session.cwd(),
-            history,
-            nu_version: boot::nu_version(),
-        };
-        session.bridge.send(EngineEvent::Ready(Box::new(ready)));
-        session.send_newer_prompt(&prompt);
-        Ok(session)
+        session.announce(|prompt, snapshot, cwd| {
+            EngineEvent::Ready(Box::new(Ready {
+                prompt,
+                snapshot,
+                cwd,
+                history,
+                nu_version: boot::nu_version(),
+            }))
+        });
+        session
+    }
+
+    /// Draws the prompt for the session as it now is and sends the event
+    /// `event` makes of it, the session and the working directory.
+    fn announce(&mut self, event: impl FnOnce(Prompt, Snapshot, String) -> EngineEvent) {
+        let prompt = self.prepare_prompt();
+        let sent = event(prompt.clone(), self.snapshot(), self.cwd());
+        self.bridge.send(sent);
+        self.send_newer_prompt(&prompt);
     }
 
     /// Runs one Entry from start to finish, as one turn of `nu`'s REPL loop.
@@ -123,14 +173,13 @@ impl Session {
         self.stack = snapshot.stack.as_ref().clone();
         self.result = None;
         self.engine_state.reset_signals();
-        let prompt = self.prepare_prompt();
-        let restored = Restored {
-            prompt: prompt.clone(),
-            snapshot: self.snapshot(),
-            cwd: self.cwd(),
-        };
-        self.bridge.send(EngineEvent::Restored(Box::new(restored)));
-        self.send_newer_prompt(&prompt);
+        self.announce(|prompt, snapshot, cwd| {
+            EngineEvent::Restored(Box::new(Restored {
+                prompt,
+                snapshot,
+                cwd,
+            }))
+        });
     }
 
     fn evaluate(&mut self, entry: EntryId, source: &str, history: bool) {
@@ -757,7 +806,8 @@ impl Command for External {
             ));
         }
         if terminal::to_screen(engine_state, stack) {
-            terminal::run(&self.bridge, engine_state, stack, call, input)
+            let bridge = Bridge::of(engine_state, &self.bridge);
+            terminal::run(&bridge, engine_state, stack, call, input)
         } else {
             self.inner.run(engine_state, stack, call, input)
         }
@@ -1048,6 +1098,53 @@ mod tests {
             EngineEvent::Block { block: Block { body: Body::Text(lines), .. }, .. }
                 if crate::model::plain_text(lines) == "6"
         )));
+    }
+
+    #[test]
+    fn a_branch_shows_what_it_runs_in_its_own_window_only() {
+        let (mut first, first_events) = session();
+        first.run_entry(EntryId(1), "def greet [] { print 'hi' }");
+        drop(events(&first_events));
+        let (sender, branch_events) = async_channel::unbounded();
+        let interrupt = Arc::new(AtomicBool::new(false));
+        let mut branch = Session::branch(
+            &first.snapshot(),
+            interrupt.clone(),
+            Arc::new(Bridge::new(sender)),
+            false,
+        );
+
+        // A custom command made before the branch, closures on other
+        // threads, and a background job all print.
+        branch.run_entry(
+            EntryId(2),
+            "greet; [1 2] | par-each { print $in } | ignore; \
+             job spawn { print 'job' } | ignore; sleep 300ms",
+        );
+
+        let printed: Vec<String> = events(&branch_events)
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::Block {
+                    block:
+                        Block {
+                            body: Body::Text(lines),
+                            ..
+                        },
+                    ..
+                } => Some(crate::model::plain_text(lines)),
+                _ => None,
+            })
+            .collect();
+        for expected in ["hi", "1", "2", "job"] {
+            assert!(
+                printed.iter().any(|text| text == expected),
+                "{expected} in {printed:?}"
+            );
+        }
+        assert!(events(&first_events).is_empty());
+        let flag = branch.engine_state.signals().interrupt_flag();
+        assert!(flag.is_some_and(|flag| Arc::ptr_eq(&flag, &interrupt)));
     }
 
     #[test]

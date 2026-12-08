@@ -6,7 +6,7 @@ later.
 
 ## Rerunning and editing
 
-Each finished Entry has three buttons beside its time. **Rerun**, the circular
+Each finished Entry has four buttons beside its time. **Rerun**, the circular
 arrow, runs it again in its place. **Edit**, the pencil, puts its source in
 the Prompt Editor. Press Enter there and jake runs the edited pipeline in the
 Entry's place, then reruns every Entry after it, top to bottom, so later
@@ -55,6 +55,21 @@ rewind.
 Only the Session rewinds. Files an Entry wrote, `stor` tables, background
 jobs and plugin processes stay as they are. Rewind and Undo wait while
 anything runs.
+
+## Branching
+
+**Branch from Here**, the forked line beside Rewind, opens a second window
+whose Session starts as this one was before the Entry ran. Try another
+approach there and keep the first: the two windows run apart, each with its
+own variables, `$env`, definitions, Transcript and Stop button.
+
+![A branch's window, started from before let users = $users | where name != bo, where $users is still all three rows](images/branch.png)
+
+The branch's first Entry names the pipeline it started before. What the
+two Sessions share is what lives outside them: files, `stor` tables,
+plugin processes and the history file. Text a plugin writes straight to jake's own output, rather than
+returning it, shows in the first window. `exit` in a branch closes its
+window and leaves the others open.
 
 ## Saving and opening
 

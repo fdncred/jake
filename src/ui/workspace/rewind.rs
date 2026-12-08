@@ -48,7 +48,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| this.undo_rewind(id, cx)))
                     .into_any_element(),
             ),
-            EntryKind::Comparison => None,
+            EntryKind::Comparison | EntryKind::Branch => None,
         }
     }
 

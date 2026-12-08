@@ -54,6 +54,7 @@ use crate::settings::{
 use crate::stages::{self, Output, Pipeline};
 use crate::trace::TraceRequest;
 
+mod branch;
 mod command_search;
 mod compare;
 mod effects_panel;
@@ -118,9 +119,21 @@ enum EntryKind {
     /// Two results compared. Nothing ran, so it is no history and nothing
     /// can run it again.
     Comparison,
+    /// The first Entry of a branch's window: the pipeline in the other
+    /// window whose Session, as it was before the pipeline ran, this
+    /// window's started from.
+    Branch,
     /// The Session made as it was before an Entry ran. Its snapshot is the
     /// Session as it was before the rewind, until the rewind is undone.
     Rewind,
+}
+
+/// An engine thread a workspace takes over.
+struct Started {
+    engine: EngineHandle,
+    events: async_channel::Receiver<EngineEvent>,
+    /// Whether it runs a branch of another window's Session.
+    branched: bool,
 }
 
 /// One submitted pipeline and its output.
@@ -323,6 +336,10 @@ pub struct Workspace {
     /// its own to put them in.
     #[cfg(not(target_os = "macos"))]
     menu_bar: Entity<gpui::component::menu::AppMenuBar>,
+    /// Whether the Session started from another window's snapshot. Its
+    /// engine leaves text written straight to the process's stdout to the
+    /// first window's, even after a restart.
+    branched: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -346,7 +363,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> std::io::Result<Self> {
-        let (engine, events) = engine::spawn(boot)?;
+        let (engine, events) = engine::spawn(boot, true)?;
+        let started = Started {
+            engine,
+            events,
+            branched: false,
+        };
+        Ok(Self::with_engine(settings, boot, started, window, cx))
+    }
+
+    /// A workspace on an engine thread already started, such as a branch's.
+    fn with_engine(
+        settings: Settings,
+        boot: BootOptions,
+        started: Started,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let Started {
+            engine,
+            events,
+            branched,
+        } = started;
         let editor = cx.new(|cx| PromptEditor::new(window, cx));
         let list = ListState::new(0, ListAlignment::Top, px(1200.));
         list.set_follow_mode(FollowMode::Tail);
@@ -402,6 +440,7 @@ impl Workspace {
             command_search: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
+            branched,
             _subscriptions: subscriptions,
         };
         workspace._events = workspace.pump(events, window, cx);
@@ -409,7 +448,7 @@ impl Workspace {
         workspace
             .editor
             .update(cx, |editor, cx| editor.focus(window, cx));
-        Ok(workspace)
+        workspace
     }
 
     /// Forwards engine events to [`Self::on_event`] until the engine stops.
@@ -514,6 +553,8 @@ impl Workspace {
                 cx.notify();
             }
             EngineEvent::Clear => self.clear_transcript(cx),
+            // `exit` in a branch closes its window and leaves the rest.
+            EngineEvent::Quit(_) if self.branched => window.remove_window(),
             EngineEvent::Quit(code) => {
                 cx.quit();
                 std::process::exit(code);
@@ -1780,7 +1821,7 @@ impl Workspace {
         self.drop_reruns();
         self.engine.interrupt();
         self.engine.shutdown();
-        match engine::spawn(boot) {
+        match engine::spawn(boot, !self.branched) {
             Ok((engine, events)) => {
                 self.engine = engine;
                 self.boot = boot;
@@ -1877,6 +1918,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Takes up the settings as saved, which another window may have
+    /// changed, so saving these doesn't undo that.
+    fn reload_settings(&mut self) {
+        if let Ok(saved) = Settings::load() {
+            self.settings = saved;
+        }
+    }
+
     fn change_settings(
         &mut self,
         window: &mut Window,
@@ -1884,6 +1933,7 @@ impl Workspace {
         change: impl FnOnce(&mut Settings),
     ) {
         let width = self.settings.table_width;
+        self.reload_settings();
         change(&mut self.settings);
         if let Err(err) = self.settings.save() {
             log::error!("{err}");
@@ -2132,7 +2182,7 @@ impl Workspace {
                     EntryKind::Pipeline => out.push_str(&plain_text(&[indicator(&entry.prompt)])),
                     // Its label, such as `Rewound to before`, so its source
                     // doesn't read as a pipeline that ran.
-                    EntryKind::Comparison | EntryKind::Rewind => {
+                    EntryKind::Comparison | EntryKind::Rewind | EntryKind::Branch => {
                         out.push_str(&plain_text(&entry.prompt.left));
                         out.push('\n');
                     }
@@ -2263,8 +2313,8 @@ impl Workspace {
                 duration,
             } => {
                 let (color, label) = match status {
-                    // A rewind takes no time worth telling.
-                    Status::Done if entry.kind == EntryKind::Rewind => {
+                    // A rewind or branch takes no time worth telling.
+                    Status::Done if matches!(entry.kind, EntryKind::Rewind | EntryKind::Branch) => {
                         (palette.faint, String::new())
                     }
                     Status::Done if exit_code == 0 => (palette.faint, format_duration(duration)),
@@ -2290,6 +2340,7 @@ impl Workspace {
         let chip = Self::outdated_label(entry, &look).unwrap_or(chip);
         let notebook_buttons = self.notebook_buttons(entry, cx);
         let rewind_button = self.rewind_button(entry, cx);
+        let branch_button = self.branch_button(entry, cx);
         let has_source = !entry.source_text.is_empty();
         let stages_button = (entry.pipeline.is_some()
             && matches!(entry.state, EntryState::Done { .. }))
@@ -2396,6 +2447,7 @@ impl Workspace {
                                         .children(stages_button)
                                         .children(notebook_buttons)
                                         .children(rewind_button)
+                                        .children(branch_button)
                                         .child(chip),
                                 ),
                         )
@@ -3143,6 +3195,7 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &actions::OpenSettingsFile, window, cx| {
+                    this.reload_settings();
                     if let Err(err) = this.settings.save() {
                         window.push_notification(Notification::error(err.to_string()), cx);
                     }

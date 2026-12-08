@@ -14,9 +14,9 @@ mod run;
 mod terminal;
 
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -273,7 +273,42 @@ pub(crate) struct Bridge {
     text_tables: AtomicBool,
 }
 
+/// The Bridges of Sessions started from another Session's snapshot, by
+/// [`jobs_key`]. Every copy of a Session shares its job table, the copies
+/// each `par-each` closure and background job run on included, so a
+/// branch's copies find its Bridge here.
+static BRANCHES: Mutex<Vec<(usize, Weak<Bridge>)>> = Mutex::new(Vec::new());
+
+/// What names the Session `engine_state` is a copy of: its job table, which
+/// copies share and a branch gets one of its own of.
+fn jobs_key(engine_state: &EngineState) -> usize {
+    Arc::as_ptr(&engine_state.jobs) as usize
+}
+
 impl Bridge {
+    /// The Bridge of the Session `engine_state` belongs to. jake's commands
+    /// are made with the first Session's Bridge, `fallback`, and a Session
+    /// started from its snapshot shares them, so they look up the branch's
+    /// own here.
+    pub(crate) fn of(engine_state: &EngineState, fallback: &Arc<Bridge>) -> Arc<Bridge> {
+        let key = jobs_key(engine_state);
+        BRANCHES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(branch, _)| *branch == key)
+            .find_map(|(_, bridge)| bridge.upgrade())
+            .unwrap_or_else(|| fallback.clone())
+    }
+
+    /// Makes `bridge` the one [`Bridge::of`] finds for a branch's Session,
+    /// forgetting branches that are gone.
+    fn register_branch(engine_state: &EngineState, bridge: &Arc<Bridge>) {
+        let mut branches = BRANCHES.lock().unwrap_or_else(PoisonError::into_inner);
+        branches.retain(|(_, bridge)| bridge.strong_count() > 0);
+        branches.push((jobs_key(engine_state), Arc::downgrade(bridge)));
+    }
+
     fn new(events: async_channel::Sender<EngineEvent>) -> Self {
         Self {
             events,
@@ -444,6 +479,9 @@ impl EngineHandle {
 /// # Arguments
 ///
 /// * `options` - What to load at startup.
+/// * `takes_stdout` - Whether text written straight to the process's stdout
+///   joins this Session's Entries. The process has one stdout, which the
+///   first window keeps.
 ///
 /// # Returns
 ///
@@ -454,6 +492,49 @@ impl EngineHandle {
 /// Returns an error if the operating system cannot start the thread.
 pub fn spawn(
     options: BootOptions,
+    takes_stdout: bool,
+) -> std::io::Result<(EngineHandle, async_channel::Receiver<EngineEvent>)> {
+    start_thread(takes_stdout, move |interrupt, bridge| {
+        run::Session::boot(options, interrupt, bridge)
+    })
+}
+
+/// Starts an engine thread on a copy of another Session's snapshot, for a
+/// second window that branches from it.
+///
+/// # Arguments
+///
+/// * `snapshot` - The Session to start from, such as before an Entry ran.
+/// * `use_history` - Whether to read and write `nu`'s history file.
+///
+/// # Returns
+///
+/// The handle for requests, and the channel events arrive on.
+///
+/// # Errors
+///
+/// Returns an error if the operating system cannot start the thread.
+pub fn spawn_branch(
+    snapshot: Snapshot,
+    use_history: bool,
+) -> std::io::Result<(EngineHandle, async_channel::Receiver<EngineEvent>)> {
+    start_thread(false, move |interrupt, bridge| {
+        Ok(run::Session::branch(
+            &snapshot,
+            interrupt,
+            bridge,
+            use_history,
+        ))
+    })
+}
+
+/// Starts the engine thread on the Session `start` makes. With
+/// `takes_stdout`, text written straight to the process's stdout joins this
+/// Session's Entries; the process has one stdout, which the first window
+/// keeps.
+fn start_thread(
+    takes_stdout: bool,
+    start: impl FnOnce(Arc<AtomicBool>, Arc<Bridge>) -> anyhow::Result<run::Session> + Send + 'static,
 ) -> std::io::Result<(EngineHandle, async_channel::Receiver<EngineEvent>)> {
     let (request_tx, request_rx) = mpsc::channel();
     let (event_tx, event_rx) = async_channel::unbounded();
@@ -465,27 +546,29 @@ pub fn spawn(
         bridge: bridge.clone(),
     };
 
-    // Text written straight to the process's stdout or stderr, by a plugin
-    // or a nushell warning, joins the running Entry's output.
-    let sink = Arc::downgrade(&bridge);
-    crate::stdio::set_sink(move |text| {
-        if let Some(bridge) = sink.upgrade() {
-            bridge.emit(
-                Block {
-                    id: bridge.block_id(),
-                    body: Body::Text(crate::ansi::parse(&text)),
-                    value: None,
-                },
-                true,
-            );
-        }
-    });
+    if takes_stdout {
+        // Text written straight to the process's stdout or stderr, by a plugin
+        // or a nushell warning, joins the running Entry's output.
+        let sink = Arc::downgrade(&bridge);
+        crate::stdio::set_sink(move |text| {
+            if let Some(bridge) = sink.upgrade() {
+                bridge.emit(
+                    Block {
+                        id: bridge.block_id(),
+                        body: Body::Text(crate::ansi::parse(&text)),
+                        value: None,
+                    },
+                    true,
+                );
+            }
+        });
+    }
 
     thread::Builder::new()
         .name("jake-engine".into())
         .stack_size(ENGINE_STACK_BYTES)
         .spawn(move || {
-            let mut session = match run::Session::boot(options, interrupt, bridge.clone()) {
+            let mut session = match start(interrupt, bridge.clone()) {
                 Ok(session) => session,
                 Err(err) => {
                     log::error!("nushell failed to start: {err:#}");

@@ -153,12 +153,13 @@ impl Command for Print {
                 .filter_map(|value| formatter.body(&value).map(|body| (body, value)))
                 .collect()
         };
+        let bridge = Bridge::of(engine_state, &self.bridge);
         for (mut body, value) in bodies {
-            add_table_text(&self.bridge, engine_state, stack, &mut body, &value)?;
+            add_table_text(&bridge, engine_state, stack, &mut body, &value)?;
             let merge = matches!(body, Body::Text(_));
-            self.bridge.emit(
+            bridge.emit(
                 Block {
-                    id: self.bridge.block_id(),
+                    id: bridge.block_id(),
                     body,
                     value: Some(Arc::new(value)),
                 },
@@ -205,7 +206,7 @@ impl Command for Clear {
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         if !crate::effects::in_probe(engine_state) {
-            self.bridge.send(EngineEvent::Clear);
+            Bridge::of(engine_state, &self.bridge).send(EngineEvent::Clear);
         }
         Ok(PipelineData::empty())
     }
@@ -241,12 +242,12 @@ impl Command for TermSize {
 
     fn run(
         &self,
-        _engine_state: &EngineState,
+        engine_state: &EngineState,
         _stack: &mut Stack,
         call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let (cols, rows) = self.bridge.grid();
+        let (cols, rows) = Bridge::of(engine_state, &self.bridge).grid();
         Ok(Value::record(
             nu_protocol::record! {
                 "columns" => Value::int(i64::from(cols), call.head),
@@ -316,7 +317,7 @@ impl Command for Table {
                 .insert(TableRequest::METADATA_KEY, request.into_value(call.head));
             return Ok(input.set_metadata(Some(metadata)));
         }
-        let width = self.bridge.table_width();
+        let width = Bridge::of(engine_state, &self.bridge).table_width();
         run_table(engine_state, stack, call.head, &request, width, input)
     }
 }

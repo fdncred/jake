@@ -59,6 +59,12 @@ Entry keeps: variables, `$env`, working directory and definitions. Files,
 records it, with Undo.
 _Avoid_: Checkpoint, restore point, time travel
 
+**Branch**:
+A second window whose Session starts as another window's was before an
+Entry ran, and runs apart from it after. Files, `stor` and plugin processes
+are shared.
+_Avoid_: Fork, clone
+
 **Rerun**:
 An Entry run again in its place, with its source as it was or edited, on the
 Session as it is now. Unlike a Live Entry's runs, it changes the Session, as

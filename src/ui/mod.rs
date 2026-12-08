@@ -38,6 +38,46 @@ pub use palette::Palette;
 pub use terminal::TERMINAL_CONTEXT;
 pub use workspace::Workspace;
 
+/// How big a new window opens.
+const WINDOW_SIZE: (f32, f32) = (1180., 780.);
+
+/// The options every jake window opens with.
+///
+/// # Arguments
+///
+/// * `bounds` - Where it opens, or `None` for the middle of the screen.
+/// * `focus` - Whether it takes the keyboard when it opens.
+/// * `cx` - The app.
+///
+/// # Returns
+///
+/// The window's options: size, title bar and app id.
+pub fn window_options(
+    bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    focus: bool,
+    cx: &gpui::App,
+) -> gpui::WindowOptions {
+    let (width, height) = WINDOW_SIZE;
+    let bounds = bounds.map_or_else(
+        || gpui::WindowBounds::centered(None, gpui::size(px(width), px(height)), cx),
+        gpui::WindowBounds::Windowed,
+    );
+    gpui::WindowOptions {
+        focus,
+        window_bounds: Some(bounds),
+        window_min_size: Some(gpui::size(px(560.), px(360.))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("jake".into()),
+            traffic_light_position: Some(gpui::point(px(12.), px(14.))),
+            ..gpui::component::TitleBar::title_bar_options()
+        }),
+        app_id: Some(crate::icon::APP_ID.into()),
+        #[cfg(target_os = "linux")]
+        icon: crate::icon::window_icon(),
+        ..gpui::component::TitleBar::window_options()
+    }
+}
+
 use crate::model::{BlockId, Line};
 use crate::settings::{Settings, TableStyle};
 
