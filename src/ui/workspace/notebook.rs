@@ -382,6 +382,9 @@ impl Workspace {
         {
             self.comparing = None;
         }
+        if self.joining == Some(entry) {
+            self.joining = None;
+        }
         let shown = &self.entries[index];
         if let Some(selected) = &self.selected_table
             && shown

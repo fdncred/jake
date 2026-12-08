@@ -5,18 +5,19 @@
 use std::sync::Arc;
 
 use gpui::assets::IconName;
-use gpui::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{Disableable as _, Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, ElementId, EventEmitter, IntoElement, ParentElement,
-    Render, Styled, Task, Window, div, px,
+    AnyElement, AppContext as _, Context, EventEmitter, IntoElement, ParentElement, Render, Styled,
+    Task, Window, div, px,
 };
 use nu_protocol::Value;
 
 use crate::pivot::{self, Column, Op, Pivot};
 use crate::refine::Refinement;
 use crate::ui::Look;
+use crate::ui::chips::{chip, chip_row};
 
 /// What the builder asks of its table.
 #[derive(Clone, Debug)]
@@ -176,41 +177,6 @@ impl PivotView {
         cx.emit(PivotEvent::Close);
     }
 
-    /// A labelled row of chips.
-    fn chip_row(label: &'static str, look: &Look, chips: Vec<AnyElement>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_start()
-            .gap_2()
-            .child(
-                div()
-                    .w(px(72.))
-                    .flex_none()
-                    .pt(px(2.))
-                    .text_color(look.palette.muted)
-                    .child(label),
-            )
-            .child(div().flex().flex_wrap().gap_1().children(chips))
-    }
-
-    /// A column or operation to pick, in the accent color once picked.
-    fn chip(id: impl Into<ElementId>, label: &str, picked: bool, look: &Look, cx: &App) -> Button {
-        let chip = Button::new(id).xsmall().outline().label(label.to_string());
-        match picked {
-            true => {
-                let accent = look.palette.accent;
-                chip.custom(
-                    ButtonCustomVariant::new(cx)
-                        .color(accent)
-                        .foreground(accent)
-                        .hover(accent.opacity(0.3))
-                        .active(accent.opacity(0.4)),
-                )
-            }
-            false => chip,
-        }
-    }
-
     fn column_chips(&self, role: Role, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(columns) = &self.columns else {
             return Vec::new();
@@ -222,7 +188,7 @@ impl PivotView {
                 let picked = self.role(place);
                 // A column picked in another row stays put, dimmed, so the
                 // chips don't move under the pointer; a click moves it here.
-                Self::chip(
+                chip(
                     (role.label(), place),
                     &column.name,
                     picked == Some(role),
@@ -244,7 +210,7 @@ impl PivotView {
             .into_iter()
             .map(|op| {
                 let picked = self.ops.contains(&op);
-                Self::chip(("pivot-op", op as usize), op.name(), picked, look, cx)
+                chip(("pivot-op", op as usize), op.name(), picked, look, cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_op(op, cx)))
                     .into_any_element()
             })
@@ -295,23 +261,23 @@ impl Render for PivotView {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(PivotEvent::Close))),
                     ),
             )
-            .child(Self::chip_row(
+            .child(chip_row(
                 Role::Key.label(),
                 &look,
                 self.column_chips(Role::Key, &look, cx),
             ))
-            .child(Self::chip_row(
+            .child(chip_row(
                 Role::Spread.label(),
                 &look,
                 self.column_chips(Role::Spread, &look, cx),
             ))
-            .child(Self::chip_row(
+            .child(chip_row(
                 Role::Measure.label(),
                 &look,
                 self.column_chips(Role::Measure, &look, cx),
             ))
             .when(measuring, |this| {
-                this.child(Self::chip_row("With", &look, self.op_chips(&look, cx)))
+                this.child(chip_row("With", &look, self.op_chips(&look, cx)))
             })
             .child(
                 div()

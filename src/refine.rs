@@ -8,6 +8,7 @@ use nu_protocol::engine::EngineState;
 use nu_protocol::{ShellError, Value};
 use nuon::{ToNuonConfig, ToStyle};
 
+use crate::join::Join;
 use crate::model::PathStep;
 use crate::pivot::{self, Pivot};
 use crate::stages::Pipeline;
@@ -122,6 +123,8 @@ pub enum Refinement {
     },
     /// Rows grouped, counted and measured, built in the Pivot Builder.
     Pivot(Pivot),
+    /// Rows paired with another Entry's, built in the Join Builder.
+    Join(Join),
     /// `where column <op> value`, or `where $it <op> value` for a list of
     /// plain values.
     Where {
@@ -193,6 +196,7 @@ impl Refinement {
                 format!("Frequency of {}", column.as_deref().unwrap_or("values"))
             }
             Self::Pivot(pivot) => pivot.label(),
+            Self::Join(join) => join.label(),
             Self::Where {
                 comparison, shown, ..
             } => {
@@ -264,6 +268,7 @@ impl Refinement {
             }
             Self::Frequency { column } => pivot::frequency(column.as_deref()),
             Self::Pivot(pivot) => pivot.code(has_aggregate(engine_state)),
+            Self::Join(join) => join.code(),
             Self::Where {
                 column,
                 comparison,
@@ -446,7 +451,7 @@ pub(crate) fn is_bare(name: &str) -> bool {
 
 /// What a `where` compares: a column, bare when it can be, `$it` for a
 /// list's plain values, and with `?` when some rows lack the column.
-fn subject(column: Option<&str>, optional: bool) -> String {
+pub(crate) fn subject(column: Option<&str>, optional: bool) -> String {
     let mark = if optional { "?" } else { "" };
     match column {
         Some(column) if is_bare(column) => format!("{column}{mark}"),

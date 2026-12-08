@@ -3,10 +3,12 @@
 pub mod actions;
 mod ask;
 mod chart;
+mod chips;
 mod command_search;
 mod editor;
 mod effects;
 mod inspector;
+mod join;
 pub mod palette;
 mod picture;
 mod scope;

@@ -534,7 +534,7 @@ impl TableView {
     }
 
     /// Whether the rows are records, with columns to group by.
-    fn pivotable(&self) -> bool {
+    pub(crate) fn pivotable(&self) -> bool {
         self.listed()
             && self
                 .table

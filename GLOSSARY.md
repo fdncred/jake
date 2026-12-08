@@ -185,6 +185,13 @@ across, and what to work out over others. Apply writes a Refinement:
 scope.
 _Avoid_: pivot table, crosstab wizard
 
+**Join Builder**:
+A panel under the second of two Entries picked with **Join**, that picks a
+key column on each side and which rows to keep. Apply writes a Refinement:
+`join`, with `--left`, `--right` or `--outer`, or `where ... not-in` for
+the rows with no match.
+_Avoid_: merge, lookup, VLOOKUP
+
 **Frequency**:
 A column's values counted, most common first, as `histogram column` writes
 them.

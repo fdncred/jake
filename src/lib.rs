@@ -18,6 +18,7 @@ pub mod engine;
 pub mod format;
 pub mod help;
 pub mod icon;
+pub mod join;
 pub mod launch;
 pub mod live;
 pub mod model;

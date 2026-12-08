@@ -27,6 +27,7 @@ gpui::assets::icon_assets!(
         Braces,
         ChartColumn,
         CodeXml,
+        Combine,
         Copy,
         Download,
         Eraser,
@@ -227,7 +228,9 @@ fn run_launched(
             let _ = handle.update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| match launched.watched {
                     true => workspace.run_watched(launched.source, window, cx),
-                    false => workspace.run(launched.source, window, cx),
+                    false => {
+                        workspace.run(launched.source, window, cx);
+                    }
                 });
             });
         }

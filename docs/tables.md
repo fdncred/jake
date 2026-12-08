@@ -131,6 +131,38 @@ When some rows lack a column, the code reads it as `ext?` and leaves those
 rows out of the groups, or out of the measure. The Stage Strip then shows
 how many groups the pipeline makes before you press Enter.
 
+## Joining two tables
+
+To pair the rows of one result with another's, click **Join** on the first
+Entry, then **Join with** on the second. A line above the Prompt Editor
+names the first while you pick; **Cancel** there, or **Joining** on it,
+forgets it. The Join Builder opens under the second Entry.
+
+<img src="images/join.png" width="1150" alt="The Join Builder pairing users with their orders by id and user_id">
+
+- **Key** on each side picks the column whose values pair the rows. The
+  builder starts with the pair the most rows match under, among columns of
+  the same name and those named after the other, such as `user_id` and
+  `id`.
+- **Keep** picks the rows: **Inner** keeps the rows that match on both
+  sides, **Left** every row of the first table, **Right** every row of the
+  second, **Outer** every row of both, and **Anti** the rows of the first
+  that match nothing in the second.
+
+The line below counts the rows of each side that have a partner, and shows
+the code. **Apply** writes it after the first Entry's pipeline:
+
+```nu
+open users.csv | join --left (open orders.csv) id user_id
+open users.csv | where id not-in ((open orders.csv) | get user_id)
+```
+
+When the second Entry took two seconds or more, Apply first runs it into a
+variable named after the file it opens, such as `let orders = (open
+orders.csv)`, and writes the join with `$orders` once that has run, so
+pressing Enter, and each Stage preview, doesn't make the second table
+again.
+
 ## Inspecting a cell
 
 Double-click a cell, or right-click it and pick **Inspect Cell**, to open it

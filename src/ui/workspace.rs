@@ -29,6 +29,7 @@ use super::chart::{ChartEvent, ChartView};
 use super::editor::{PromptEditor, PromptEvent, highlight_lines};
 use super::effects::EffectsView;
 use super::inspector::{StageStrip, StripEvent, StripMode};
+use super::join::JoinView;
 use super::table::{TableEvent, TableView};
 use super::terminal::{TerminalEvent, TerminalView};
 use super::text::{TextEvent, TextKind, TextView};
@@ -56,6 +57,7 @@ use crate::trace::TraceRequest;
 mod command_search;
 mod compare;
 mod effects_panel;
+mod join;
 mod live;
 mod notebook;
 mod save_png;
@@ -154,6 +156,8 @@ struct Entry {
     effects: Option<Entity<EffectsView>>,
     /// The open Row Trace.
     trace: Option<Entity<TraceView>>,
+    /// The open Join Builder, joining an Entry picked before with this one.
+    join: Option<Entity<JoinView>>,
     /// Where its source sits among the Session's spans, once it has run.
     source_span: Option<std::ops::Range<usize>>,
     /// The Session as it was when it finished, whose files its values'
@@ -198,6 +202,7 @@ impl Entry {
             has_effects: false,
             effects: None,
             trace: None,
+            join: None,
             source_span: None,
             ran_in: None,
             origin: None,
@@ -294,6 +299,11 @@ pub struct Workspace {
     local_ids: super::LocalIds,
     /// A result picked to compare, waiting for a second.
     comparing: Option<compare::Pick>,
+    /// The Entry picked to join, waiting for the one to join it with.
+    joining: Option<EntryId>,
+    /// A join applied that waits for the Entry that keeps its second
+    /// table in a variable.
+    pending_join: Option<join::PendingJoin>,
     /// Entries running again, one at a time.
     reruns: notebook::Reruns,
     /// The Entry whose source the prompt is editing.
@@ -376,6 +386,8 @@ impl Workspace {
             analysis: None,
             local_ids: super::LocalIds::default(),
             comparing: None,
+            joining: None,
+            pending_join: None,
             reruns: notebook::Reruns::default(),
             editing: None,
             scope: None,
@@ -574,6 +586,9 @@ impl Workspace {
             }
             self.list.remeasure_items(index..index + 1);
         }
+        let pending = self
+            .pending_join
+            .take_if(|pending| pending.prepare == Some(finished.entry));
         self.prompt = finished.prompt;
         self.cwd = finished.cwd.into();
         if !self.running() {
@@ -584,6 +599,10 @@ impl Workspace {
         self.snapshot = Some(snapshot.clone());
         self.editor
             .update(cx, |editor, cx| editor.set_snapshot(snapshot, cx));
+        // Written now, so the join is parsed where its variable exists.
+        if let Some(pending) = pending.filter(|_| finished.status == Status::Done) {
+            self.write_join(&pending, cx);
+        }
     }
 
     fn set_snapshot(&mut self, snapshot: Snapshot, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1614,9 +1633,18 @@ impl Workspace {
     /// * `source` - The pipeline.
     /// * `window` - The window.
     /// * `cx` - The view's context.
-    pub fn run(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// # Returns
+    ///
+    /// The new Entry, or `None` when `source` is blank.
+    pub fn run(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<EntryId> {
         if source.trim().is_empty() {
-            return;
+            return None;
         }
         // Every Entry, typed or started from a menu, is history, as the
         // engine's history file records it.
@@ -1652,18 +1680,18 @@ impl Workspace {
         self.engine.eval(id, source);
         self.start_ticker(window, cx);
         cx.notify();
+        Some(id)
     }
 
     /// Runs `source` as [`Workspace::run`] does, then, once it has run,
     /// makes its Entry Live, watching its directory, when **Reload Opened
     /// Files** is on. A file opened from outside jake runs this way.
     pub fn run_watched(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.entries.len();
-        self.run(source, window, cx);
-        if self.entries.len() > count
-            && let Some(entry) = self.entries.last_mut()
+        if let Some(index) = self
+            .run(source, window, cx)
+            .and_then(|entry| self.position(entry))
         {
-            entry.watch_when_done = true;
+            self.entries[index].watch_when_done = true;
         }
     }
 
@@ -1709,11 +1737,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Empties the Transcript, forgetting a result picked to compare.
+    /// Empties the Transcript, forgetting a result picked to compare or
+    /// join.
     fn clear_transcript(&mut self, cx: &mut Context<Self>) {
         self.entries.clear();
         self.selected_table = None;
         self.comparing = None;
+        self.joining = None;
         self.drop_reruns();
         self.list.reset(0);
         cx.notify();
@@ -1729,6 +1759,7 @@ impl Workspace {
     /// * `cx` - The view's context.
     fn restart(&mut self, boot: BootOptions, window: &mut Window, cx: &mut Context<Self>) {
         self.comparing = None;
+        self.joining = None;
         self.drop_reruns();
         self.engine.interrupt();
         self.engine.shutdown();
@@ -2248,6 +2279,7 @@ impl Workspace {
         let live_button = self.live_button(entry.id, cx);
         let effects_button = self.effects_button(entry.id, cx);
         let compare_button = self.compare_button(entry.id, cx);
+        let join_button = self.join_button(entry.id, cx);
         let live_bar = self.live_bar(entry.id, cx);
         let stage_output = entry.stage_output.as_ref();
         let blocks: Vec<AnyElement> = entry
@@ -2330,6 +2362,7 @@ impl Workspace {
                                         .gap_2()
                                         .text_size(look.font_size * 0.8)
                                         .children(compare_button)
+                                        .children(join_button)
                                         .children(live_button)
                                         .children(effects_button)
                                         .children(stages_button)
@@ -2363,6 +2396,7 @@ impl Workspace {
                     .children(entry.stages.clone())
                     .children(entry.effects.clone())
                     .children(entry.trace.clone())
+                    .children(entry.join.clone())
                     .children(blocks),
             )
             .into_any_element()
@@ -2599,6 +2633,7 @@ impl Workspace {
                 .flex_col()
                 .gap_1()
                 .children(self.comparing_bar(cx))
+                .children(self.joining_bar(cx))
                 .children(self.editing_bar(cx))
                 .children(self.live_stages.clone())
                 .children(self.prompt_effects_row(window, cx))
