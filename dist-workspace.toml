@@ -19,11 +19,15 @@ install-updater = false
 github-build-setup = "../build-setup.yml"
 
 [dist.github-custom-runners]
-# Both macOS builds run on macos-latest, an Apple silicon machine. dist's
-# defaults are pinned images that GitHub retires: macos-15 for Apple silicon
-# and macos-15-intel, the last Intel image, for Intel.
+# dist's defaults are pinned images that GitHub retires: macos-15 for Apple
+# silicon and macos-15-intel for Intel. The Apple silicon build runs on
+# macos-latest. The Intel build runs natively on macos-26-intel, the newest
+# Intel image. GitHub's Apple silicon runners are short of capacity, and when
+# both builds waited on them, GitHub cancelled the release for lack of a
+# runner. macOS 26 is the last macOS for Intel, so when GitHub retires
+# macos-26-intel, move this build back to macos-latest and cross-build it.
 aarch64-apple-darwin = "macos-latest"
-x86_64-apple-darwin = "macos-latest"
+x86_64-apple-darwin = "macos-26-intel"
 aarch64-pc-windows-msvc = "windows-11-vs2026-arm"
 
 # The development packages GPUI links against on Linux, as

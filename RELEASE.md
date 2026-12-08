@@ -62,7 +62,7 @@ Each target builds on its own machine:
 | Target                      | Machine                     | libghostty-vt      |
 | --------------------------- | --------------------------- | ------------------ |
 | `aarch64-apple-darwin`      | `macos-latest`              | prebuilt           |
-| `x86_64-apple-darwin`       | `macos-latest`, cross-built | prebuilt           |
+| `x86_64-apple-darwin`       | `macos-26-intel`            | prebuilt           |
 | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm`          | built with Zig     |
 | `x86_64-unknown-linux-gnu`  | `ubuntu-22.04`              | built with Zig     |
 | `aarch64-pc-windows-msvc`   | `windows-11-vs2026-arm`     | built with Zig     |
@@ -100,7 +100,9 @@ version.
 
 A job that GitHub cancels because no runner picked it up ("The job was not
 acquired by Runner") failed for capacity, not for anything in jake. The
-macOS ARM runners run short at times. Rerun the failed jobs, and the jobs
+macOS ARM runners run short at times, which is why only the Apple silicon
+build uses them. GitHub cancels a job after about 15 minutes in the queue,
+and a rerun can wait as long again. Rerun the failed jobs, and the jobs
 that were skipped after them, on the same tag:
 
 ```nu
@@ -123,9 +125,13 @@ git push origin --delete $"v($v)"
   files and run `dist generate` with the dist version that
   `cargo-dist-version` pins. `dist generate --check` says whether the
   workflow is out of date, and the workflow's plan job fails when it is.
-- Both macOS builds run on `macos-latest`, set in
-  `[dist.github-custom-runners]`. dist's own defaults are pinned images
-  that GitHub retires.
+- `[dist.github-custom-runners]` sets the macOS machines. dist's own
+  defaults are pinned images that GitHub retires. The Apple silicon build
+  runs on `macos-latest`. The Intel build runs natively on
+  `macos-26-intel`, off the Apple silicon runners that GitHub runs short
+  of. macOS 26 is the last macOS for Intel. When GitHub retires that
+  image, set the Intel build back to `macos-latest`, which cross-builds
+  it.
 - libghostty-vt comes prebuilt only for macOS and Windows GNU. On Linux and
   Windows MSVC the `ghostty-vt-sys` build script compiles it from source
   with Zig 0.17, which `.github/build-setup.yml` installs on those runners.
