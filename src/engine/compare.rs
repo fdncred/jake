@@ -64,7 +64,7 @@ impl Command for Compare {
         let head = call.head;
         let now: Value = call.req(engine_state, stack, 0)?;
         let was = input.into_value(head)?;
-        let found = structure::differences(engine_state, &was, &now);
+        let found = structure::differences(engine_state, &was, &now, head)?;
         Ok(structure::table(found, head).into_pipeline_data())
     }
 }

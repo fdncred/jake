@@ -628,6 +628,8 @@ pub struct Look {
     pub column_completion: bool,
     /// Whether alt-dragging a literal in the Prompt Editor steps it.
     pub scrub: bool,
+    /// Whether alt over a cell marks the code that made its value.
+    pub cell_origin: bool,
     /// Whether the Prompt Editor shows Signature Help.
     pub signature_help: bool,
     /// The tallest an output block grows before it scrolls on its own.
@@ -663,6 +665,7 @@ impl Look {
             column_funnels: settings.column_funnels,
             column_completion: settings.column_completion,
             scrub: settings.scrub,
+            cell_origin: settings.cell_origin,
             signature_help: settings.signature_help,
             block_max_height: px(480.),
             viewport_height: px(720.),

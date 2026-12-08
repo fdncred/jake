@@ -51,6 +51,7 @@ use crate::settings::{
     ThemeChoice, table_width_label,
 };
 use crate::stages::{self, Output, Pipeline};
+use crate::trace::TraceRequest;
 
 mod command_search;
 mod compare;
@@ -155,6 +156,9 @@ struct Entry {
     trace: Option<Entity<TraceView>>,
     /// Where its source sits among the Session's spans, once it has run.
     source_span: Option<std::ops::Range<usize>>,
+    /// The Session as it was when it finished, whose files its values'
+    /// spans point into, whatever Session comes later.
+    ran_in: Option<Snapshot>,
     /// The code that made the value of the cell alt-hovered in its result.
     origin: Option<Origin>,
     /// Whether it goes Live, watching its directory, once it has run, as a
@@ -195,6 +199,7 @@ impl Entry {
             effects: None,
             trace: None,
             source_span: None,
+            ran_in: None,
             origin: None,
             watch_when_done: false,
         }
@@ -519,7 +524,8 @@ impl Workspace {
                 duration: finished.duration,
             };
             self.entries[index].result = finished.result;
-            self.entries[index].source_span = Some(finished.source.clone());
+            self.entries[index].source_span = finished.source.clone();
+            self.entries[index].ran_in = Some(finished.snapshot.clone());
             let entry = &self.entries[index];
             // A program that had a terminal would get none when run again.
             // An Entry with no result, such as `cd`, is watched only when it
@@ -1209,7 +1215,7 @@ impl Workspace {
             return;
         };
         let asked = &self.entries[index];
-        let origin = match (span, asked.source_span.clone(), &self.snapshot) {
+        let origin = match (span, asked.source_span.clone(), &asked.ran_in) {
             (Some(span), Some(source), Some(snapshot))
                 if asked.result == Some(block) && asked.stage_output.is_none() =>
             {
@@ -1250,7 +1256,14 @@ impl Workspace {
             return;
         };
         let stage = shown.stage;
-        let view = cx.new(|cx| TraceView::new(snapshot, pipeline, stage, value, row, cx));
+        let request = TraceRequest {
+            snapshot,
+            pipeline,
+            from: stage,
+            output: value,
+            row,
+        };
+        let view = cx.new(|cx| TraceView::new(request, cx));
         cx.subscribe(&view, move |this, _, event: &TraceEvent, cx| {
             if let TraceEvent::Close = event
                 && let Some(index) = this.position(entry)

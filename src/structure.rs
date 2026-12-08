@@ -4,13 +4,18 @@
 //! difference names its path, such as `dependencies.serde.version`.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use nu_protocol::engine::EngineState;
-use nu_protocol::{Config, Record, Span, Value};
+use nu_protocol::{Config, Record, ShellError, Span, Value};
 use nuon::{ToNuonConfig, ToStyle};
-use similar::{Algorithm, DiffOp, capture_diff_slices};
+use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 
 use crate::refine::member;
+
+/// How long aligning lists may look for the fewest differences before it
+/// settles for more, which are still right.
+const ALIGN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What became of the value at a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,21 +61,37 @@ pub struct Difference {
 /// # Arguments
 ///
 /// * `engine_state` - The Session, which writes list items as NUON to
-///   align the equal ones.
+///   align the equal ones, and whose interrupt stops the comparison.
 /// * `was` - The first value.
 /// * `now` - The second value.
-pub fn differences(engine_state: &EngineState, was: &Value, now: &Value) -> Vec<Difference> {
+/// * `span` - Where an interrupt is reported.
+///
+/// # Errors
+///
+/// Returns `ShellError::Interrupted` when the Session is interrupted.
+pub fn differences(
+    engine_state: &EngineState,
+    was: &Value,
+    now: &Value,
+    span: Span,
+) -> Result<Vec<Difference>, ShellError> {
     let mut walker = Walker {
         engine_state,
+        span,
+        deadline: Instant::now() + ALIGN_TIMEOUT,
         found: Vec::new(),
     };
-    walker.walk(String::new(), was, now);
-    walker.found
+    walker.walk(String::new(), was, now)?;
+    Ok(walker.found)
 }
 
 /// What walking two values keeps.
 struct Walker<'e> {
     engine_state: &'e EngineState,
+    span: Span,
+    /// When aligning lists, shared by all of them, stops looking for the
+    /// fewest differences.
+    deadline: Instant,
     found: Vec<Difference>,
 }
 
@@ -92,42 +113,53 @@ pub fn table(found: Vec<Difference>, span: Span) -> Value {
 }
 
 impl Walker<'_> {
-    fn walk(&mut self, path: String, was: &Value, now: &Value) {
+    fn walk(&mut self, path: String, was: &Value, now: &Value) -> Result<(), ShellError> {
         match (was, now) {
             (Value::Record { val: was, .. }, Value::Record { val: now, .. }) => {
-                self.walk_records(&path, was, now);
+                self.walk_records(&path, was, now)
             }
             (Value::List { vals: was, .. }, Value::List { vals: now, .. }) => {
+                self.engine_state.signals().check(&self.span)?;
                 match row_key(was, now) {
                     Some(key) => self.walk_keyed(&path, &key, was, now),
                     None => self.walk_aligned(&path, was, now),
                 }
             }
-            _ if was == now => {}
-            _ => self.found.push(Difference {
-                change: Change::Changed,
-                path,
-                was: Some(was.clone()),
-                now: Some(now.clone()),
-            }),
+            _ if was == now => Ok(()),
+            _ => {
+                self.found.push(Difference {
+                    change: Change::Changed,
+                    path,
+                    was: Some(was.clone()),
+                    now: Some(now.clone()),
+                });
+                Ok(())
+            }
         }
     }
 
-    fn walk_records(&mut self, path: &str, was: &Record, now: &Record) {
+    fn walk_records(&mut self, path: &str, was: &Record, now: &Record) -> Result<(), ShellError> {
         for (name, old) in was.iter() {
             let at = join(path, &member(name));
             match now.get(name) {
-                Some(new) => self.walk(at, old, new),
+                Some(new) => self.walk(at, old, new)?,
                 None => self.found.push(removed(at, old)),
             }
         }
         for (name, new) in now.iter().filter(|(name, _)| !was.contains(name)) {
             self.found.push(added(join(path, &member(name)), new));
         }
+        Ok(())
     }
 
     /// Pairs rows that hold the same value in `key`.
-    fn walk_keyed(&mut self, path: &str, key: &str, was: &[Value], now: &[Value]) {
+    fn walk_keyed(
+        &mut self,
+        path: &str,
+        key: &str,
+        was: &[Value],
+        now: &[Value],
+    ) -> Result<(), ShellError> {
         let config = Config::default();
         let label = |row: &Value| {
             let value = field(row, key).map(|value| value.to_abbreviated_string(&config));
@@ -144,14 +176,15 @@ impl Walker<'_> {
         for new in now {
             let at = label(new);
             match old_rows.get(&at) {
-                Some(old) => self.walk(at, old, new),
+                Some(old) => self.walk(at, old, new)?,
                 None => self.found.push(added(at, new)),
             }
         }
+        Ok(())
     }
 
     /// Aligns the items that are equal, then compares the rest by position.
-    fn walk_aligned(&mut self, path: &str, was: &[Value], now: &[Value]) {
+    fn walk_aligned(&mut self, path: &str, was: &[Value], now: &[Value]) -> Result<(), ShellError> {
         // `similar` needs items it can hash, which values aren't, so each
         // is compared as its NUON.
         let nuon = |items: &[Value]| -> Vec<String> {
@@ -168,7 +201,13 @@ impl Walker<'_> {
                 .collect()
         };
         let (old_text, new_text) = (nuon(was), nuon(now));
-        for op in capture_diff_slices(Algorithm::Myers, &old_text, &new_text) {
+        let ops = capture_diff_slices_deadline(
+            Algorithm::Myers,
+            &old_text,
+            &new_text,
+            Some(self.deadline),
+        );
+        for op in ops {
             let (old_range, new_range) = match op {
                 DiffOp::Equal { .. } => continue,
                 DiffOp::Delete {
@@ -189,7 +228,7 @@ impl Walker<'_> {
             };
             let paired = old_range.len().min(new_range.len());
             for (old, new) in old_range.clone().zip(new_range.clone()) {
-                self.walk(join(path, &new.to_string()), &was[old], &now[new]);
+                self.walk(join(path, &new.to_string()), &was[old], &now[new])?;
             }
             for old in old_range.skip(paired) {
                 self.found
@@ -200,6 +239,7 @@ impl Walker<'_> {
                     .push(added(join(path, &new.to_string()), &now[new]));
             }
         }
+        Ok(())
     }
 }
 
@@ -280,20 +320,26 @@ mod tests {
                 value.to_abbreviated_string(&config)
             })
         };
-        differences(&EngineState::new(), &value(was), &value(now))
-            .into_iter()
-            .map(|difference| {
-                format!(
-                    "{} {} {} {}",
-                    difference.change.name(),
-                    difference.path,
-                    show(difference.was),
-                    show(difference.now)
-                )
-                .trim_end()
-                .to_string()
-            })
-            .collect()
+        differences(
+            &EngineState::new(),
+            &value(was),
+            &value(now),
+            Span::unknown(),
+        )
+        .expect("not interrupted")
+        .into_iter()
+        .map(|difference| {
+            format!(
+                "{} {} {} {}",
+                difference.change.name(),
+                difference.path,
+                show(difference.was),
+                show(difference.now)
+            )
+            .trim_end()
+            .to_string()
+        })
+        .collect()
     }
 
     #[test]
@@ -357,7 +403,9 @@ mod tests {
                 &EngineState::new(),
                 &value("{a: 1}"),
                 &value("{a: 2, b: 3}"),
-            ),
+                Span::unknown(),
+            )
+            .expect("not interrupted"),
             Span::unknown(),
         );
 

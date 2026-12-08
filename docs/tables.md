@@ -170,7 +170,8 @@ names it on the Entry's top line instead, such as
 **Made in an earlier Entry:** `$n * 2`. Every value from `open data.csv`
 points at `open`, which is true but tells you little. Stage outputs and
 Text views don't mark anything, and a notebook opened from disk marks
-nothing until it runs again.
+nothing until it runs again. **Settings > Features > Cell Origin** turns it
+off.
 
 ## Column profiles
 

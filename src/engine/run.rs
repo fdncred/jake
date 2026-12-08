@@ -125,11 +125,9 @@ impl Session {
         }
 
         let started = Instant::now();
-        // The parse adds the source as the Session's next file.
-        let start = self.engine_state.next_span_start();
-        let source_span = start..start + source.len();
         self.engine_state.capture_repl_last_result = true;
         let outcome = self.eval(source);
+        let source_span = crate::origin::entry_span(&self.engine_state, source);
         self.engine_state.capture_repl_last_result = false;
         let status = match outcome {
             Ok(Parsed::Ran) => {
@@ -210,7 +208,12 @@ impl Session {
     fn eval(&mut self, source: &str) -> Result<Parsed, ShellError> {
         let (block, delta) = {
             let mut working_set = StateWorkingSet::new(&self.engine_state);
-            let block = parse(&mut working_set, Some("entry"), source.as_bytes(), false);
+            let block = parse(
+                &mut working_set,
+                Some(crate::origin::ENTRY_FILE),
+                source.as_bytes(),
+                false,
+            );
             let error: Option<&dyn miette::Diagnostic> = working_set
                 .parse_errors
                 .first()

@@ -1233,7 +1233,9 @@ impl TableView {
                         if event.pressed_button == Some(MouseButton::Left) {
                             this.drag_to((row, column), cx);
                         }
-                        let pointed = (event.modifiers.alt && event.pressed_button.is_none())
+                        let pointed = (event.modifiers.alt
+                            && event.pressed_button.is_none()
+                            && cx.global::<Look>().cell_origin)
                             .then_some((row, column));
                         this.point_at(pointed, cx);
                     }),

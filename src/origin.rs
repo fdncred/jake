@@ -9,7 +9,7 @@ use nu_protocol::engine::EngineState;
 use crate::model::{Line, Paint, Span as Run};
 
 /// The name nushell gives the files jake parses an Entry from.
-const ENTRY_FILE: &str = "entry";
+pub const ENTRY_FILE: &str = "entry";
 
 /// The longest code an origin elsewhere quotes.
 const QUOTE_CHARS: usize = 80;
@@ -26,6 +26,17 @@ pub enum Origin {
         /// The code's first line, shortened.
         code: String,
     },
+}
+
+/// Where `source`, parsed as an Entry, sits among the Session's spans.
+/// Parsing a source already parsed reuses its file, so a repeated pipeline
+/// points into the first one's.
+pub fn entry_span(engine_state: &EngineState, source: &str) -> Option<Range<usize>> {
+    engine_state
+        .files()
+        .rev()
+        .find(|file| &*file.name == ENTRY_FILE && &*file.content == source.as_bytes())
+        .map(|file| file.covered_span.start..file.covered_span.end)
 }
 
 /// Where the value with `span` was made, if the Session knows.
@@ -141,7 +152,6 @@ mod tests {
         let mut stack = Stack::new();
         let mut last = None;
         for source in lines {
-            let start = engine_state.next_span_start();
             let mut working_set = StateWorkingSet::new(&engine_state);
             let block = parse(&mut working_set, Some(ENTRY_FILE), source.as_bytes(), false);
             assert!(working_set.parse_errors.is_empty(), "{source} parses");
@@ -155,7 +165,8 @@ mod tests {
             )
             .and_then(|data| data.body.into_value(Span::unknown()))
             .expect("runs");
-            last = Some((start..start + source.len(), value));
+            let range = entry_span(&engine_state, source).expect("the Entry's file");
+            last = Some((range, value));
         }
         let (source, value) = last.expect("an Entry");
         (engine_state, source, value)
@@ -183,6 +194,17 @@ mod tests {
 
         assert_eq!(at("kb"), "$r.size / 1024");
         assert_eq!(at("name"), "str upcase");
+    }
+
+    #[test]
+    fn a_repeated_source_points_into_its_first_file() {
+        let source = "[[a]; [1]] | insert b {|r| $r.a + 1 }";
+        let (engine_state, range, value) = ran(&[source, "2", source]);
+
+        assert_eq!(
+            origin(&engine_state, range, cell(&value, 0, "b").span()),
+            Some(Origin::Here(27..35))
+        );
     }
 
     #[test]

@@ -32,6 +32,8 @@ asked:
 - **Reload Opened Files**: a file jake opens from a file manager or its
   command line reloads when it changes. See
   [Files](copying-and-saving.md#files).
+- **Cell Origin**: holding alt over a cell marks the code that made its
+  value. See [Where a value came from](tables.md#where-a-value-came-from).
 
 It also opens jake's own settings file. **Session > Edit config.nu** and
 **Edit env.nu** open your Nushell config, the same files `nu` loads.
@@ -61,7 +63,8 @@ The settings file is `settings.json` in jake's configuration directory:
   "column_funnels": true,
   "column_completion": true,
   "scrub": true,
-  "reload_opened_files": true
+  "reload_opened_files": true,
+  "cell_origin": true
 }
 ```
 

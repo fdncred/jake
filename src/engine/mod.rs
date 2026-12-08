@@ -106,8 +106,9 @@ pub struct Finished {
     /// The Block that shows the Entry's result, when it has one.
     pub result: Option<BlockId>,
     /// Where the Entry's source sits among the Session's spans, so a value's
-    /// span can be traced back to the code that made it.
-    pub source: std::ops::Range<usize>,
+    /// span can be traced back to the code that made it; `None` when it
+    /// didn't parse.
+    pub source: Option<std::ops::Range<usize>>,
 }
 
 /// The session finished starting.

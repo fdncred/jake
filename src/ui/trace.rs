@@ -11,12 +11,10 @@ use gpui::{
     AnyElement, AppContext as _, Context, EventEmitter, Hsla, IntoElement, ParentElement, Render,
     SharedString, Styled, Task, Window, div, px,
 };
-use nu_protocol::Value;
 
 use super::{Look, MonoText as _};
-use crate::engine::Snapshot;
 use crate::stages::Pipeline;
-use crate::trace::{self, Fate, Reason, Step};
+use crate::trace::{self, Fate, Reason, Step, TraceRequest};
 
 /// What the panel asks of the workspace.
 #[derive(Clone, Debug)]
@@ -47,29 +45,13 @@ impl Drop for TraceView {
 }
 
 impl TraceView {
-    /// Starts tracing row `row` of Stage `from`'s output.
-    ///
-    /// # Arguments
-    ///
-    /// * `snapshot` - The Session the Entry ran in.
-    /// * `pipeline` - The Entry's Stages.
-    /// * `from` - The Stage whose output holds the row.
-    /// * `output` - That output.
-    /// * `row` - The row, counting from 0.
-    pub fn new(
-        snapshot: Snapshot,
-        pipeline: Arc<Pipeline>,
-        from: usize,
-        output: Arc<Value>,
-        row: usize,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    /// Starts tracing the row `request` names.
+    pub fn new(request: TraceRequest, cx: &mut Context<Self>) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
+        let (pipeline, from, row) = (request.pipeline.clone(), request.from, request.row);
         let tracing = {
-            let (pipeline, cancel) = (pipeline.clone(), cancel.clone());
-            cx.background_spawn(async move {
-                trace::trace(&snapshot, pipeline, from, output, row, cancel)
-            })
+            let cancel = cancel.clone();
+            cx.background_spawn(async move { trace::trace(request, cancel) })
         };
         let task = cx.spawn(async move |this, cx| {
             let steps = tracing.await;
@@ -102,6 +84,7 @@ impl TraceView {
             Fate::Dropped(reasons) => ("dropped".into(), palette.danger, reasons),
             Fate::Folded(summary) => (format!("folded into {summary}"), palette.muted, &[]),
             Fate::Stopped(why) => (format!("not followed: {why}"), palette.faint, &[]),
+            Fate::Lost(why) => (format!("lost track: {why}"), palette.faint, &[]),
         };
         div()
             .flex()

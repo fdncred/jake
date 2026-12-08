@@ -186,6 +186,8 @@ pub struct Settings {
     /// Whether a file opened from a file manager or jake's command line
     /// reloads when it changes, as a Live Entry.
     pub reload_opened_files: bool,
+    /// Whether holding alt over a cell marks the code that made its value.
+    pub cell_origin: bool,
 }
 
 /// A part of jake that acts without being asked, which the Settings menu
@@ -207,16 +209,19 @@ pub enum Feature {
     /// A file opened from a file manager or the command line reloads when
     /// it changes.
     ReloadOpenedFiles,
+    /// Holding alt over a cell marks the code that made its value.
+    CellOrigin,
 }
 
 impl Feature {
     /// Every feature, in the order the menus list them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::PreviewEffects,
         Self::ColumnFunnels,
         Self::ColumnCompletion,
         Self::Scrub,
         Self::ReloadOpenedFiles,
+        Self::CellOrigin,
     ];
 
     /// Its name in the menus.
@@ -227,6 +232,7 @@ impl Feature {
             Self::ColumnCompletion => "Column Completion",
             Self::Scrub => "Scrub Literals",
             Self::ReloadOpenedFiles => "Reload Opened Files",
+            Self::CellOrigin => "Cell Origin",
         }
     }
 
@@ -238,6 +244,7 @@ impl Feature {
             Self::ColumnCompletion => settings.column_completion,
             Self::Scrub => settings.scrub,
             Self::ReloadOpenedFiles => settings.reload_opened_files,
+            Self::CellOrigin => settings.cell_origin,
         }
     }
 
@@ -249,6 +256,7 @@ impl Feature {
             Self::ColumnCompletion => settings.column_completion = on,
             Self::Scrub => settings.scrub = on,
             Self::ReloadOpenedFiles => settings.reload_opened_files = on,
+            Self::CellOrigin => settings.cell_origin = on,
         }
     }
 }
@@ -272,6 +280,7 @@ impl Default for Settings {
             column_completion: true,
             scrub: true,
             reload_opened_files: true,
+            cell_origin: true,
         }
     }
 }

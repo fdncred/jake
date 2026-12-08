@@ -31,6 +31,9 @@ pub enum Fate {
     Folded(String),
     /// The trace can't go on, for this reason.
     Stopped(String),
+    /// The row may still be there, but which row it became can't be told,
+    /// for this reason.
+    Lost(String),
 }
 
 /// Why a Stage dropped the row, or one part of why.
@@ -103,6 +106,15 @@ fn field<'v>(row: &'v Value, name: &str) -> Option<&'v Value> {
 fn likeness(candidate: &Value, traced: &Value, keys: &[(String, Value)]) -> usize {
     if candidate == traced {
         return usize::MAX;
+    }
+    // Every column it had, as it had it, as `insert` leaves a row.
+    if let (Value::Record { val: whole, .. }, Value::Record { val: part, .. }) = (candidate, traced)
+        && !part.is_empty()
+        && part
+            .iter()
+            .all(|(name, value)| whole.get(name) == Some(value))
+    {
+        return usize::MAX - 1;
     }
     let agreeing = keys
         .iter()
@@ -247,41 +259,67 @@ fn why_dropped(
     }
 }
 
-/// Follows one row of Stage `from`'s output through the Stages after it,
+/// Commands that pass on some of their rows as they came, so a row
+/// missing from their output was dropped.
+const FILTERS: [&str; 13] = [
+    "where", "filter", "find", "first", "last", "skip", "take", "drop", "slice", "range", "uniq",
+    "uniq-by", "compact",
+];
+
+/// Commands that pass on every row in another order.
+const REORDERS: [&str; 4] = ["sort", "sort-by", "reverse", "shuffle"];
+
+/// What a Row Trace follows.
+#[derive(Clone)]
+pub struct TraceRequest {
+    /// The Session the Entry ran in.
+    pub snapshot: Snapshot,
+    /// The Entry's Stages.
+    pub pipeline: Arc<Pipeline>,
+    /// The Stage whose output holds the row.
+    pub from: usize,
+    /// That Stage's output.
+    pub output: Arc<Value>,
+    /// The row's index in it.
+    pub row: usize,
+}
+
+/// Follows one row of a Stage's output through the Stages after it,
 /// running them in a Probe as the Stage Strip does, and stops at the first
 /// Stage that isn't safe to run again.
 ///
+/// A Stage such as `each` or `update` that passes on as many rows as it
+/// got is followed by position. Others are searched for the row by its
+/// values; when a filter's output lacks it, the filter dropped it.
+///
 /// # Arguments
 ///
-/// * `snapshot` - The Session the Entry ran in.
-/// * `pipeline` - The Entry's Stages.
-/// * `from` - The Stage whose output holds the row.
-/// * `output` - That Stage's output.
-/// * `row` - The row's index in it.
+/// * `request` - The row, and the Stages to follow it through.
 /// * `cancel` - Set to stop the Probe.
 ///
 /// # Returns
 ///
-/// A Step for each Stage after `from` the trace reached.
-pub fn trace(
-    snapshot: &Snapshot,
-    pipeline: Arc<Pipeline>,
-    from: usize,
-    output: Arc<Value>,
-    row: usize,
-    cancel: Arc<AtomicBool>,
-) -> Vec<Step> {
-    let Some(start) = output.as_list().ok().and_then(|rows| rows.get(row)) else {
+/// A Step for each Stage after the row's the trace reached.
+pub fn trace(request: TraceRequest, cancel: Arc<AtomicBool>) -> Vec<Step> {
+    let TraceRequest {
+        snapshot,
+        pipeline,
+        from,
+        output,
+        row,
+    } = request;
+    let rows = output.as_list().unwrap_or_default();
+    let Some(start) = rows.get(row) else {
         return Vec::new();
     };
     let mut traced = start.clone();
-    let mut keys = keys_of(&traced, output.as_list().unwrap_or_default());
-    let mut place = (row, output.as_list().map_or(0, <[Value]>::len));
-    let mut probe = Probe::new(snapshot, pipeline.clone(), cancel, false);
+    let mut keys = keys_of(&traced, rows);
+    let mut place = (row, rows.len());
+    let mut probe = Probe::new(&snapshot, pipeline.clone(), cancel, false);
     probe.resume_at(
         from + 1,
         Output {
-            value: output,
+            value: output.clone(),
             truncated: false,
             metadata: None,
             effects: Arc::default(),
@@ -307,29 +345,42 @@ pub fn trace(
             }
             None => break,
         };
-        let fate = match locate(&output.value, &traced, &keys) {
+        let text = pipeline.stage_text(stage);
+        let command = text.split_whitespace().next().unwrap_or_default();
+        let rows = output.value.as_list().ok();
+        let by_position = !FILTERS.contains(&command)
+            && !REORDERS.contains(&command)
+            && rows.is_some_and(|rows| rows.len() == place.1);
+        let found = match rows {
+            Some(rows) if by_position => Found::At(place.0, &rows[place.0]),
+            _ => locate(&output.value, &traced, &keys),
+        };
+        let fate = match found {
             Found::At(at, now) => {
+                let rows = rows.unwrap_or_default();
                 traced = now.clone();
-                place = (at, output.value.as_list().map_or(0, <[Value]>::len));
+                keys = keys_of(&traced, rows);
+                place = (at, rows.len());
                 Fate::Kept(at)
             }
             Found::Inside(at, column) => {
                 // From here on, the group stands for the row.
-                let rows = output.value.as_list().unwrap_or_default();
+                let rows = rows.unwrap_or_default();
                 traced = rows[at].clone();
                 keys = keys_of(&traced, rows);
                 place = (at, rows.len());
                 Fate::Grouped { row: at, column }
             }
-            Found::Missing => Fate::Dropped(why_dropped(
-                snapshot,
-                pipeline.stage_text(stage),
-                &traced,
-                place,
-            )),
+            Found::Missing if FILTERS.contains(&command) => {
+                Fate::Dropped(why_dropped(&snapshot, text, &traced, place))
+            }
+            Found::Missing if output.truncated => {
+                Fate::Lost("it may be past the rows a Probe keeps".into())
+            }
+            Found::Missing => Fate::Lost(format!("can't tell which row `{command}` made of it")),
             Found::NotList => Fate::Folded(output.summary()),
         };
-        let ends = matches!(fate, Fate::Dropped(_) | Fate::Folded(_));
+        let ends = matches!(fate, Fate::Dropped(_) | Fate::Folded(_) | Fate::Lost(_));
         steps.push(Step { stage, fate });
         if ends {
             break;
@@ -354,7 +405,14 @@ mod tests {
             .last()
             .and_then(|(_, output)| output.ok())
             .expect("the Stage's output");
-        trace(&snapshot, pipeline, from, output.value, row, cancel)
+        let request = TraceRequest {
+            snapshot,
+            pipeline,
+            from,
+            output: output.value,
+            row,
+        };
+        trace(request, cancel)
             .into_iter()
             .map(|step| step.fate)
             .collect()
@@ -427,6 +485,27 @@ mod tests {
                 },
                 Fate::Folded("2".into())
             ]
+        );
+    }
+
+    #[test]
+    fn a_stage_that_maps_every_row_is_followed_by_position() {
+        let mapped = traced("[1 2 3] | each { $in * 2 }", 0, 1);
+        let inserted = traced("[[a]; [1] [1]] | insert b 2 | update a 5", 0, 1);
+
+        assert_eq!(mapped, [Fate::Kept(1)]);
+        assert_eq!(inserted, [Fate::Kept(1), Fate::Kept(1)]);
+    }
+
+    #[test]
+    fn a_row_no_filter_dropped_is_lost_not_dropped() {
+        let fates = traced("[[a]; [[1 2]] [[3]]] | flatten a", 0, 1);
+
+        assert_eq!(
+            fates,
+            [Fate::Lost(
+                "can't tell which row `flatten` made of it".into()
+            )]
         );
     }
 
