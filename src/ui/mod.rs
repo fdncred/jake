@@ -625,6 +625,8 @@ pub struct Look {
     pub column_funnels: bool,
     /// Whether Tab offers the columns of the data reaching the caret.
     pub column_completion: bool,
+    /// Whether alt-dragging a literal in the Prompt Editor steps it.
+    pub scrub: bool,
     /// Whether the Prompt Editor shows Signature Help.
     pub signature_help: bool,
     /// The tallest an output block grows before it scrolls on its own.
@@ -659,6 +661,7 @@ impl Look {
             data_bars: settings.data_bars,
             column_funnels: settings.column_funnels,
             column_completion: settings.column_completion,
+            scrub: settings.scrub,
             signature_help: settings.signature_help,
             block_max_height: px(480.),
             viewport_height: px(720.),

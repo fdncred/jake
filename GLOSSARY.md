@@ -196,6 +196,11 @@ of the data reaching it, or after `where column ==` the column's values. A
 Probe of the pipeline before the caret's Stage finds them.
 _Avoid_: schema completion
 
+**Scrub**:
+Alt-dragging a number, size, duration or date literal in the Prompt Editor,
+which steps it in its own unit and reruns the preview from its Stage.
+_Avoid_: slider, spinner
+
 **Cell Inspector**:
 One cell of a drawn table opened under it: its cell path, type and whole
 value, with ways to copy it, and on a result, Refinements that `get` or

@@ -22,6 +22,8 @@ use gpui::{
 use nu_cli::{CompletionEngine, NuHighlighter, NuValidator};
 use reedline::{Highlighter as _, Suggestion, ValidationResult, Validator as _};
 
+mod scrub;
+
 use super::{Look, MonoText as _};
 use crate::engine::Snapshot;
 use crate::help::{Help, SignatureHelp};
@@ -63,6 +65,8 @@ pub struct PromptEditor {
     completing: Option<Task<()>>,
     /// Set to stop the Probe the last completion started for columns.
     probing: Arc<AtomicBool>,
+    /// The literal being scrubbed, while alt-dragging one.
+    scrub: Option<scrub::Scrub>,
     /// Text asked for where no window was at hand, put in at the next draw.
     requested: Option<String>,
     /// Signature Help and the first parse error for the text and caret.
@@ -130,6 +134,7 @@ impl PromptEditor {
             menu: None,
             completing: None,
             probing: Arc::new(AtomicBool::new(false)),
+            scrub: None,
             requested: None,
             help: None,
             helped: None,
@@ -634,7 +639,9 @@ impl Render for PromptEditor {
             .capture_action(cx.listener(Self::on_shift_tab))
             .capture_action(cx.listener(Self::on_enter))
             .capture_action(cx.listener(Self::on_escape))
+            .capture_any_mouse_down(cx.listener(Self::on_scrub_down))
             .child(Editor::new(&self.state).appearance(false).h(height))
+            .children(self.render_scrub(window, cx))
             .when_some(menu, |this, menu| {
                 this.child(self.render_menu(&menu, &look, cx))
             })

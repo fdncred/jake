@@ -418,6 +418,23 @@ pub fn changer(engine_state: &EngineState, source: &str) -> Option<Hold> {
     whole_source_hold(engine_state, source, change_kind)
 }
 
+/// How many of `pipeline`'s first Stages read the same as `earlier`'s,
+/// after the same statements, so what they passed on in a Probe of
+/// `earlier` stands for theirs.
+///
+/// # Arguments
+///
+/// * `pipeline` - The Stages about to run.
+/// * `earlier` - The Stages a Probe ran before, in the same Session.
+pub fn shared_stages(pipeline: &Pipeline, earlier: &Pipeline) -> usize {
+    if pipeline.prelude_text() != earlier.prelude_text() {
+        return 0;
+    }
+    (0..pipeline.stages.len().min(earlier.stages.len()))
+        .take_while(|&index| pipeline.stage_text(index) == earlier.stage_text(index))
+        .count()
+}
+
 /// Runs all of `source` in a Probe, when every part of it can run again
 /// without asking, as the Stages of the Stage Strip do.
 ///
@@ -738,6 +755,9 @@ pub struct Probe {
     last: Option<Output>,
     /// The next Stage to run.
     next: usize,
+    /// Whether the statements before the pipeline have run, which they do
+    /// before the first Stage the Probe runs.
+    prelude_ran: bool,
     /// Where the Stages' effects go when they are recorded rather than run.
     recorder: Option<Arc<Recorder>>,
     /// Keeps the copy marked as a Probe's while it lives.
@@ -771,6 +791,7 @@ impl Probe {
             pipeline,
             last: None,
             next: 0,
+            prelude_ran: false,
             recorder,
             _mark: mark,
         }
@@ -779,6 +800,18 @@ impl Probe {
     /// The index of the Stage [`Self::step`] runs next.
     pub fn next(&self) -> usize {
         self.next
+    }
+
+    /// Starts from Stage `next`, on what the Stage before it passed on in
+    /// an earlier Probe, so the Stages before it don't run again.
+    ///
+    /// # Arguments
+    ///
+    /// * `next` - The Stage to run next.
+    /// * `input` - What Stage `next - 1` passed on.
+    pub fn resume_at(&mut self, next: usize, input: Output) {
+        self.next = next;
+        self.last = Some(input);
     }
 
     /// Stops recording what Stages change, so the next ones it runs, and
@@ -807,8 +840,9 @@ impl Probe {
         self.next += 1;
         let pipeline = self.pipeline.clone();
         let result = engine::muted(|| {
-            if index == 0 && !pipeline.prelude_text().trim().is_empty() {
-                self.eval(pipeline.prelude_text(), PipelineData::empty())?;
+            let prelude = pipeline.prelude_text();
+            if !std::mem::replace(&mut self.prelude_ran, true) && !prelude.trim().is_empty() {
+                self.eval(prelude, PipelineData::empty())?;
                 // What the prelude would change belongs to no Stage; the
                 // Effects panel lists it with the rest of the source.
                 if let Some(recorder) = &self.recorder {
@@ -1091,6 +1125,56 @@ mod tests {
         assert!(matches!(first, Some((0, Ok(_)))));
         assert!(matches!(&second, Some((1, Ok(output))) if output.effects.is_empty()));
         assert_eq!(written.ok().as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_resumed_probe_runs_the_prelude_then_its_stage() {
+        let snapshot = snapshot();
+        let source = "let n = 2; [1 2 3] | each { $in * $n } | math sum";
+        let pipeline = Arc::new(split(&snapshot.engine_state, source).expect("three Stages"));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut first = Probe::new(&snapshot, pipeline.clone(), cancel.clone(), false);
+        let (_, listed) = first.step().expect("a Stage");
+
+        let mut resumed = Probe::new(&snapshot, pipeline, cancel, false);
+        resumed.resume_at(1, listed.expect("the list"));
+        let doubled = resumed
+            .step()
+            .and_then(|(index, output)| Some((index, output.ok()?.summary())));
+        let summed = resumed.step().and_then(|(_, output)| output.ok());
+
+        assert_eq!(
+            doubled,
+            Some((1, "3 rows".to_string())),
+            "the prelude's $n is set"
+        );
+        assert_eq!(
+            summed.map(|output| output.value.as_int().ok()),
+            Some(Some(12))
+        );
+    }
+
+    #[test]
+    fn stages_are_shared_up_to_the_first_that_differs() {
+        let engine_state = &snapshot().engine_state;
+        let pipeline = |source: &str| split(engine_state, source).expect("Stages");
+
+        let scrubbed = shared_stages(
+            &pipeline("ls | where size > 2kb | first 3"),
+            &pipeline("ls | where size > 1kb | first 3"),
+        );
+        let extended = shared_stages(
+            &pipeline("ls | sort-by name | first 3"),
+            &pipeline("ls | sort-by name"),
+        );
+        let new_prelude = shared_stages(
+            &pipeline("let n = 2; ls | first $n"),
+            &pipeline("let n = 1; ls | first $n"),
+        );
+
+        assert_eq!(scrubbed, 1);
+        assert_eq!(extended, 2);
+        assert_eq!(new_prelude, 0);
     }
 
     #[test]

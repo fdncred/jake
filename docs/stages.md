@@ -71,3 +71,28 @@ The preview's chips don't open anything. To see what a Stage passed on, run
 the pipeline and click its chip under **Stages** on the Entry.
 
 <img src="images/stage-preview.png" width="660" alt="The strip above the Prompt Editor previewing each Stage of the pipeline being typed">
+
+When you change a later Stage, the preview keeps what the Stages before it
+passed on and runs only from the Stage that changed, as long as the
+statements before the pipeline and the Session are the same.
+
+## Scrubbing a literal
+
+Hold alt and drag a number, size, duration or date in the Prompt Editor
+sideways. It steps in its own unit, eight points of drag a step, and the
+preview reruns from its Stage at each one, so the counts change as you
+drag:
+
+- Sizes climb round values: 100b, 200b, 500b, 1kb, 2kb, 5kb and on. One
+  written in binary units, such as `1kib`, doubles instead.
+- Durations climb 1sec, 2sec, 5sec, 10sec, 15sec, 30sec, 1min, 2min and on
+  through hours, days and weeks.
+- Dates step a day at a time; whole numbers step by one, and other numbers
+  by their last decimal place.
+
+<img src="images/scrub.png" width="550" alt="The preview after scrubbing 100b up to 1kb in where size > 1kb, with 2 rows left">
+
+Alt without a drag still adds a cursor, as it does anywhere else in the
+editor. Scrubbing can't make the preview write a file: it stops at the
+first Stage that isn't safe, as it always does. **Settings > Features >
+Scrub Literals** turns it off.

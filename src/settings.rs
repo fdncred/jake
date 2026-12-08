@@ -180,6 +180,9 @@ pub struct Settings {
     /// Whether Tab after a command such as `where` offers the columns of the
     /// data reaching it, which it probes for.
     pub column_completion: bool,
+    /// Whether alt-dragging a number, size, duration or date in the Prompt
+    /// Editor steps it.
+    pub scrub: bool,
 }
 
 /// A part of jake that acts without being asked, which the Settings menu
@@ -195,14 +198,18 @@ pub enum Feature {
     /// Tab after a command such as `where` offers the columns of the data
     /// reaching it.
     ColumnCompletion,
+    /// Alt-dragging a number, size, duration or date in the Prompt Editor
+    /// steps it.
+    Scrub,
 }
 
 impl Feature {
     /// Every feature, in the order the menus list them.
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::PreviewEffects,
         Self::ColumnFunnels,
         Self::ColumnCompletion,
+        Self::Scrub,
     ];
 
     /// Its name in the menus.
@@ -211,6 +218,7 @@ impl Feature {
             Self::PreviewEffects => "Preview Past Writes",
             Self::ColumnFunnels => "Column Funnels",
             Self::ColumnCompletion => "Column Completion",
+            Self::Scrub => "Scrub Literals",
         }
     }
 
@@ -220,6 +228,7 @@ impl Feature {
             Self::PreviewEffects => settings.preview_effects,
             Self::ColumnFunnels => settings.column_funnels,
             Self::ColumnCompletion => settings.column_completion,
+            Self::Scrub => settings.scrub,
         }
     }
 
@@ -229,6 +238,7 @@ impl Feature {
             Self::PreviewEffects => settings.preview_effects = on,
             Self::ColumnFunnels => settings.column_funnels = on,
             Self::ColumnCompletion => settings.column_completion = on,
+            Self::Scrub => settings.scrub = on,
         }
     }
 }
@@ -250,6 +260,7 @@ impl Default for Settings {
             preview_effects: true,
             column_funnels: true,
             column_completion: true,
+            scrub: true,
         }
     }
 }

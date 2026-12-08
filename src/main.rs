@@ -217,12 +217,6 @@ mod snapshot {
             .await;
     }
 
-    /// The four numbers in the environment variable `name`, such as
-    /// `x1,y1,x2,y2`, or `None` when it is unset or malformed.
-    fn four_numbers(name: &str) -> Option<[f32; 4]> {
-        four_in(name, &std::env::var(name).ok()?)
-    }
-
     /// The four comma-separated numbers in `spec`, or `None`, saying so,
     /// when it holds some other count. `name` is the variable it came from.
     fn four_in(name: &str, spec: &str) -> Option<[f32; 4]> {
@@ -268,14 +262,25 @@ mod snapshot {
     }
 
     /// Drags the mouse from one point to another, as `JAKE_SNAPSHOT_DRAG`
-    /// gives them: `x1,y1,x2,y2` in window coordinates.
+    /// gives them: `x1,y1,x2,y2` in window coordinates, with alt held for
+    /// `x1,y1,x2,y2,alt`.
     async fn drag(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
-        let Some([x1, y1, x2, y2]) = four_numbers("JAKE_SNAPSHOT_DRAG") else {
+        let Ok(spec) = std::env::var("JAKE_SNAPSHOT_DRAG") else {
+            return;
+        };
+        let (numbers, alt) = match spec.strip_suffix(",alt") {
+            Some(numbers) => (numbers, true),
+            None => (spec.as_str(), false),
+        };
+        let Some([x1, y1, x2, y2]) = four_in("JAKE_SNAPSHOT_DRAG", numbers) else {
             return;
         };
         let (from, to) = (point(px(x1), px(y1)), point(px(x2), px(y2)));
         let button = MouseButton::Left;
-        let modifiers = Modifiers::default();
+        let modifiers = Modifiers {
+            alt,
+            ..Modifiers::default()
+        };
         let steps = [
             PlatformInput::MouseDown(MouseDownEvent {
                 button,

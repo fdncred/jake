@@ -1151,16 +1151,15 @@ impl Workspace {
         if unchanged {
             return;
         }
+        let record = self.settings.preview_effects;
+        let earlier = self.live_stages.take();
         self.live_stages = match (pipeline, self.snapshot.clone()) {
             (Some(pipeline), Some(snapshot)) => Some(cx.new(|cx| {
-                StageStrip::new(
-                    &snapshot,
-                    Arc::new(pipeline),
-                    None,
-                    StripMode::Live,
-                    self.settings.preview_effects,
-                    cx,
-                )
+                let pipeline = Arc::new(pipeline);
+                match earlier {
+                    Some(earlier) => StageStrip::after(&earlier, &snapshot, pipeline, record, cx),
+                    None => StageStrip::new(&snapshot, pipeline, None, StripMode::Live, record, cx),
+                }
             })),
             (None, _) | (_, None) => None,
         };

@@ -27,6 +27,8 @@ asked:
   take columns offers the columns of the data reaching them, which jake
   runs a Probe to find. See
   [Column Completion](help-while-typing.md#column-completion).
+- **Scrub Literals**: alt-drag a number, size, duration or date in the
+  Prompt Editor to step it. See [Scrubbing a literal](stages.md#scrubbing-a-literal).
 
 It also opens jake's own settings file. **Session > Edit config.nu** and
 **Edit env.nu** open your Nushell config, the same files `nu` loads.
@@ -54,7 +56,8 @@ The settings file is `settings.json` in jake's configuration directory:
   "open_stages": false,
   "preview_effects": true,
   "column_funnels": true,
-  "column_completion": true
+  "column_completion": true,
+  "scrub": true
 }
 ```
 

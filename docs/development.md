@@ -103,7 +103,7 @@ other variables, in the order the snapshot uses them:
 | `JAKE_SNAPSHOT_AFTER=ms` | Takes the picture that long after the last line starts, while it still runs |
 | `JAKE_SNAPSHOT_PROMPT=text` | Puts text in the Prompt Editor |
 | `JAKE_SNAPSHOT_SCROLL=x,y,dx,dy` | Scrolls the wheel at a point; `x,y,dx,dy;x,y,dx,dy` scrolls more than once in one gesture |
-| `JAKE_SNAPSHOT_DRAG=x1,y1,x2,y2` | Drags the mouse |
+| `JAKE_SNAPSHOT_DRAG=x1,y1,x2,y2` | Drags the mouse; add `,alt` to hold alt |
 | `JAKE_SNAPSHOT_CLICKS='x,y;x,y'` | Clicks; `x,y,right` uses the right button, `x,y,double` double-clicks and `x,y,hover` only moves there |
 | `JAKE_SNAPSHOT_KEYS='h i enter'` | Types keys |
 | `JAKE_SNAPSHOT_SAVE=path` | Saves a notebook, script, Markdown or Picture, as the extension says |

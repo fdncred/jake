@@ -26,6 +26,7 @@ pub mod pivot;
 pub mod profile;
 pub mod refine;
 pub mod scope;
+pub mod scrub;
 pub mod settings;
 pub mod stages;
 pub mod stdio;

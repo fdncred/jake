@@ -11,14 +11,14 @@ use gpui::component::tooltip::Tooltip;
 use gpui::component::{Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Task, Window, div, px,
+    AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Task, Window, div, px,
 };
 use nu_protocol::{ShellError, Value};
 
 use super::{Look, MonoText as _};
 use crate::engine::Snapshot;
-use crate::stages::{Output, Pipeline, Probe, Stage, StageError};
+use crate::stages::{self, Output, Pipeline, Probe, Stage, StageError};
 
 /// How long a Probe of the pipeline being typed may run before it stops.
 const LIVE_BUDGET: Duration = Duration::from_secs(2);
@@ -57,6 +57,8 @@ pub enum StripEvent {
 
 /// A pipeline's Stages, run one at a time on a copy of the Session.
 pub struct StageStrip {
+    /// The Session the Stages run in.
+    snapshot: Snapshot,
     pipeline: Arc<Pipeline>,
     statuses: Vec<StageStatus>,
     /// The Probe, while no Stage runs; a running Stage has it on another
@@ -110,6 +112,64 @@ impl StageStrip {
         record: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut strip = Self::build(snapshot, pipeline, result, mode, record, cx);
+        strip.start(cx);
+        strip
+    }
+
+    /// A strip under the Prompt Editor that takes the place of `earlier`,
+    /// keeping what the Stages it shares with it passed on, so an edit in a
+    /// later Stage, as a scrub makes, runs only from there.
+    ///
+    /// # Arguments
+    ///
+    /// * `earlier` - The strip the Prompt Editor showed before the edit.
+    /// * `snapshot` - The Session the pipeline runs in.
+    /// * `pipeline` - The Stages after the edit.
+    /// * `record` - As for [`Self::new`].
+    /// * `cx` - The strip's context.
+    pub fn after(
+        earlier: &Entity<Self>,
+        snapshot: &Snapshot,
+        pipeline: Arc<Pipeline>,
+        record: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kept = earlier.read(cx).kept_for(snapshot, &pipeline, record);
+        let mut strip = Self::build(snapshot, pipeline, None, StripMode::Live, record, cx);
+        if let (Some(StageStatus::Done(last)), Some(probe)) = (kept.last(), &mut strip.probe) {
+            probe.resume_at(kept.len(), last.clone());
+            strip.statuses[..kept.len()].clone_from_slice(&kept);
+        }
+        strip.start(cx);
+        strip
+    }
+
+    /// What this strip's first Stages passed on that a strip for `pipeline`
+    /// in `snapshot` can keep: those that read the same and finished.
+    fn kept_for(&self, snapshot: &Snapshot, pipeline: &Pipeline, record: bool) -> Vec<StageStatus> {
+        let same_session = Arc::ptr_eq(&self.snapshot.engine_state, &snapshot.engine_state)
+            && Arc::ptr_eq(&self.snapshot.stack, &snapshot.stack)
+            && self.record == record;
+        let shared = match same_session {
+            true => stages::shared_stages(pipeline, &self.pipeline),
+            false => 0,
+        };
+        self.statuses[..shared]
+            .iter()
+            .take_while(|status| matches!(status, StageStatus::Done(_)))
+            .cloned()
+            .collect()
+    }
+
+    fn build(
+        snapshot: &Snapshot,
+        pipeline: Arc<Pipeline>,
+        result: Option<Arc<Value>>,
+        mode: StripMode,
+        record: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut statuses = vec![StageStatus::Waiting; pipeline.stages.len()];
         if let (Some(value), Some(last)) = (result, statuses.last_mut()) {
@@ -127,7 +187,8 @@ impl StageStrip {
                 cancel.store(true, Ordering::Relaxed);
             })
         });
-        let mut strip = Self {
+        Self {
+            snapshot: snapshot.clone(),
             probe: Some(Probe::new(
                 snapshot,
                 pipeline.clone(),
@@ -145,11 +206,14 @@ impl StageStrip {
             record,
             running: None,
             _deadline: deadline,
-        };
-        if let Some(target) = strip.last_safe_waiting() {
-            strip.run_to(target, cx);
         }
-        strip
+    }
+
+    /// Starts running the Stages that run without asking.
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.last_safe_waiting() {
+            self.run_to(target, cx);
+        }
     }
 
     /// The pipeline the strip shows.
