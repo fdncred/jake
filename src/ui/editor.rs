@@ -5,6 +5,8 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::base::input::{
     EditorState, Enter, Escape, FoldRange, HighlightStyleResolver, IndentInline, InputEdit,
@@ -59,6 +61,8 @@ pub struct PromptEditor {
     draft: String,
     menu: Option<CompletionMenu>,
     completing: Option<Task<()>>,
+    /// Set to stop the Probe the last completion started for columns.
+    probing: Arc<AtomicBool>,
     /// Text asked for where no window was at hand, put in at the next draw.
     requested: Option<String>,
     /// Signature Help and the first parse error for the text and caret.
@@ -125,6 +129,7 @@ impl PromptEditor {
             draft: String::new(),
             menu: None,
             completing: None,
+            probing: Arc::new(AtomicBool::new(false)),
             requested: None,
             help: None,
             helped: None,
@@ -425,12 +430,28 @@ impl PromptEditor {
         let state = self.state.read(cx);
         let text = state.value().to_string();
         let cursor = state.cursor();
+        let columns = cx.global::<Look>().column_completion;
+        self.probing.store(true, Ordering::Relaxed);
+        self.probing = Arc::new(AtomicBool::new(false));
+        let probing = self.probing.clone();
         let fetch = cx.background_spawn(async move {
-            CompletionEngine::new(&snapshot.engine_state, &snapshot.stack)
+            let mut items = match columns {
+                true => crate::completion::complete(&snapshot, &text, cursor, probing),
+                false => Vec::new(),
+            };
+            let nushell = CompletionEngine::new(&snapshot.engine_state, &snapshot.stack)
                 .fetch_completions_at(&text, cursor)
                 .into_iter()
-                .map(|semantic| semantic.suggestion)
-                .collect::<Vec<_>>()
+                .map(|semantic| semantic.suggestion);
+            // Columns come first; nushell's items join them when they
+            // replace the same word, so the menu still shares one prefix.
+            let span = items.first().map(|item| item.span);
+            let nushell: Vec<Suggestion> = nushell
+                .filter(|item| span.is_none_or(|span| item.span == span))
+                .filter(|item| !items.iter().any(|column| column.value == item.value))
+                .collect();
+            items.extend(nushell);
+            items
         });
         self.completing = Some(cx.spawn_in(window, async move |this, cx| {
             let items = fetch.await;

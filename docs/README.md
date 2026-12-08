@@ -29,8 +29,8 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
   saving the Transcript.
 - [The Scope Panel](scope-panel.md): the Session's variables, modules and
   environment.
-- [Help while typing](help-while-typing.md): Signature Help, parse errors and
-  Command Search.
+- [Help while typing](help-while-typing.md): Signature Help, Column Completion,
+  parse errors and Command Search.
 - [Copying and saving](copying-and-saving.md): the clipboard, Copy As,
   exports and Pictures.
 - [Settings and keys](settings-and-keys.md).

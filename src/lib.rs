@@ -8,6 +8,7 @@ pub mod ansi;
 pub mod ask;
 pub mod chart;
 pub mod checklist;
+pub mod completion;
 #[cfg(windows)]
 pub mod console;
 pub mod copy;

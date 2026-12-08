@@ -177,6 +177,9 @@ pub struct Settings {
     /// Whether a result's headers show a funnel, which opens the column's
     /// Value Checklist.
     pub column_funnels: bool,
+    /// Whether Tab after a command such as `where` offers the columns of the
+    /// data reaching it, which it probes for.
+    pub column_completion: bool,
 }
 
 /// A part of jake that acts without being asked, which the Settings menu
@@ -189,17 +192,25 @@ pub enum Feature {
     /// A result's headers show a funnel on hover, which opens the column's
     /// Value Checklist.
     ColumnFunnels,
+    /// Tab after a command such as `where` offers the columns of the data
+    /// reaching it.
+    ColumnCompletion,
 }
 
 impl Feature {
     /// Every feature, in the order the menus list them.
-    pub const ALL: [Self; 2] = [Self::PreviewEffects, Self::ColumnFunnels];
+    pub const ALL: [Self; 3] = [
+        Self::PreviewEffects,
+        Self::ColumnFunnels,
+        Self::ColumnCompletion,
+    ];
 
     /// Its name in the menus.
     pub fn label(self) -> &'static str {
         match self {
             Self::PreviewEffects => "Preview Past Writes",
             Self::ColumnFunnels => "Column Funnels",
+            Self::ColumnCompletion => "Column Completion",
         }
     }
 
@@ -208,6 +219,7 @@ impl Feature {
         match self {
             Self::PreviewEffects => settings.preview_effects,
             Self::ColumnFunnels => settings.column_funnels,
+            Self::ColumnCompletion => settings.column_completion,
         }
     }
 
@@ -216,6 +228,7 @@ impl Feature {
         match self {
             Self::PreviewEffects => settings.preview_effects = on,
             Self::ColumnFunnels => settings.column_funnels = on,
+            Self::ColumnCompletion => settings.column_completion = on,
         }
     }
 }
@@ -236,6 +249,7 @@ impl Default for Settings {
             open_stages: false,
             preview_effects: true,
             column_funnels: true,
+            column_completion: true,
         }
     }
 }
@@ -382,7 +396,12 @@ mod tests {
 
         assert!(!before);
         assert!(Feature::PreviewEffects.enabled(&settings));
-        assert!(Settings::default().preview_effects, "on unless set");
+        assert!(
+            Feature::ALL
+                .iter()
+                .all(|feature| feature.enabled(&Settings::default())),
+            "on unless set"
+        );
     }
 
     #[test]

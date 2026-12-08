@@ -12,6 +12,30 @@ what that parameter or flag takes.
 **Examples** lists up to six of the command's examples. Clicking one puts it
 in the prompt in place of what is there.
 
+## Column Completion
+
+Tab after a command that takes columns offers the columns of the data
+reaching it, nested paths included, with each one's type: `where`,
+`select`, `get`, `reject`, `sort-by`, `group-by`, `uniq-by`, `compact`,
+`flatten`, `move` and `aggregate`, and the first argument of `update`,
+`upsert` and `histogram`.
+
+```nu
+open Cargo.toml | get package.ver<Tab>
+ls | where ty<Tab>
+```
+
+After `where column ==` or `!=`, Tab offers that column's values instead,
+most common first, written as Nushell code, with how many rows hold each.
+
+<img src="images/column-completion.png" width="700" alt="Tab after where type == offering file, dir and symlink with their row counts">
+
+To find the columns, jake runs a Probe of the pipeline before the caret's
+Stage, as the [Stage Strip](stages.md) does. When something before it is
+held, such as an external program, `http get` or a command that writes,
+Tab offers only Nushell's own completions. **Settings > Features > Column
+Completion** turns the Probe off.
+
 ## Parse errors
 
 A parse error away from the caret is underlined in the editor, and its

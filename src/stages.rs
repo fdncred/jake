@@ -418,6 +418,49 @@ pub fn changer(engine_state: &EngineState, source: &str) -> Option<Hold> {
     whole_source_hold(engine_state, source, change_kind)
 }
 
+/// Runs all of `source` in a Probe, when every part of it can run again
+/// without asking, as the Stages of the Stage Strip do.
+///
+/// # Arguments
+///
+/// * `snapshot` - The Session the source runs in.
+/// * `source` - Statements and a pipeline, such as the part of the Prompt
+///   Editor's text before the caret's Stage.
+/// * `cancel` - Set to stop it.
+///
+/// # Returns
+///
+/// What the source passed on, or `None` when some part of it is held, or
+/// it fails to parse or run.
+pub fn probe_source(snapshot: &Snapshot, source: &str, cancel: Arc<AtomicBool>) -> Option<Output> {
+    if source.trim().is_empty() {
+        return None;
+    }
+    let mut working_set = StateWorkingSet::new(&snapshot.engine_state);
+    let base = working_set.next_span_start();
+    let block = parse(&mut working_set, Some("probe"), source.as_bytes(), false);
+    if !working_set.parse_errors.is_empty()
+        || first_hold(&working_set, &block, base, source, hold_kind).is_some()
+    {
+        return None;
+    }
+    // One Stage that is the whole source, statements and all.
+    let pipeline = Pipeline {
+        source: source.to_string(),
+        prelude: 0..0,
+        stages: vec![Stage {
+            range: 0..source.len(),
+            label: label(source),
+            safe: true,
+            recordable: true,
+        }],
+        hold: None,
+        record_hold: None,
+    };
+    let (_, output) = Probe::new(snapshot, Arc::new(pipeline), cancel, false).step()?;
+    output.ok()
+}
+
 fn whole_source_hold(engine_state: &EngineState, source: &str, kind_of: KindOf) -> Option<Hold> {
     let mut working_set = StateWorkingSet::new(engine_state);
     let base = working_set.next_span_start();
@@ -1048,6 +1091,24 @@ mod tests {
         assert!(matches!(first, Some((0, Ok(_)))));
         assert!(matches!(&second, Some((1, Ok(output))) if output.effects.is_empty()));
         assert_eq!(written.ok().as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_source_is_probed_only_when_all_of_it_is_safe() {
+        let snapshot = snapshot();
+        let probe = |source: &str| {
+            probe_source(&snapshot, source, Arc::new(AtomicBool::new(false)))
+                .map(|output| output.summary())
+        };
+
+        assert_eq!(
+            probe("let n = 3; 1..$n | each { $in * 2 }").as_deref(),
+            Some("3 rows")
+        );
+        assert_eq!(probe("[1 2] | save -f probed.nuon"), None, "save is held");
+        assert_eq!(probe("^echo hi"), None, "externals are held");
+        assert_eq!(probe("ls |"), None, "it doesn't parse");
+        assert_eq!(probe("  "), None);
     }
 
     #[test]

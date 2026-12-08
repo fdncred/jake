@@ -623,6 +623,8 @@ pub struct Look {
     pub data_bars: bool,
     /// Whether a result's headers show a funnel for the Value Checklist.
     pub column_funnels: bool,
+    /// Whether Tab offers the columns of the data reaching the caret.
+    pub column_completion: bool,
     /// Whether the Prompt Editor shows Signature Help.
     pub signature_help: bool,
     /// The tallest an output block grows before it scrolls on its own.
@@ -656,6 +658,7 @@ impl Look {
             abbreviated_rows: None,
             data_bars: settings.data_bars,
             column_funnels: settings.column_funnels,
+            column_completion: settings.column_completion,
             signature_help: settings.signature_help,
             block_max_height: px(480.),
             viewport_height: px(720.),

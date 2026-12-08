@@ -23,6 +23,10 @@ asked:
   recording what they would change, as an [Effect Probe](effects.md) does.
 - **Column Funnels**: a result's headers show a funnel on hover, which opens
   the column's [Value Checklist](tables.md#value-checklists).
+- **Column Completion**: Tab after `where`, `select` and other commands that
+  take columns offers the columns of the data reaching them, which jake
+  runs a Probe to find. See
+  [Column Completion](help-while-typing.md#column-completion).
 
 It also opens jake's own settings file. **Session > Edit config.nu** and
 **Edit env.nu** open your Nushell config, the same files `nu` loads.
@@ -49,7 +53,8 @@ The settings file is `settings.json` in jake's configuration directory:
   "signature_help": true,
   "open_stages": false,
   "preview_effects": true,
-  "column_funnels": true
+  "column_funnels": true,
+  "column_completion": true
 }
 ```
 
