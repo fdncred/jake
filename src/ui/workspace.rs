@@ -541,6 +541,12 @@ impl Workspace {
 
     fn on_finished(&mut self, finished: Finished, cx: &mut Context<Self>) {
         if let Some(index) = self.position(finished.entry) {
+            // The engine runs one Entry at a time, so the Session it last
+            // sent is the one this Entry ran on, which may be newer than
+            // the one it was typed on, if it waited for another.
+            if self.snapshot.is_some() {
+                self.entries[index].snapshot = self.snapshot.clone();
+            }
             self.entries[index].state = EntryState::Done {
                 status: finished.status,
                 exit_code: finished.exit_code,
@@ -2122,8 +2128,14 @@ impl Workspace {
         let mut out = String::new();
         for entry in &self.entries {
             if !entry.source_text.is_empty() {
-                if entry.kind == EntryKind::Pipeline {
-                    out.push_str(&plain_text(&[indicator(&entry.prompt)]));
+                match entry.kind {
+                    EntryKind::Pipeline => out.push_str(&plain_text(&[indicator(&entry.prompt)])),
+                    // Its label, such as `Rewound to before`, so its source
+                    // doesn't read as a pipeline that ran.
+                    EntryKind::Comparison | EntryKind::Rewind => {
+                        out.push_str(&plain_text(&entry.prompt.left));
+                        out.push('\n');
+                    }
                 }
                 out.push_str(&entry.source_text);
                 out.push('\n');

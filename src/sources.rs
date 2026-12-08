@@ -86,8 +86,10 @@ pub struct Cache {
     /// Each SQLite file's tables, with the modification time they were
     /// read at.
     databases: HashMap<PathBuf, (SystemTime, Read<Table>)>,
-    /// Each dataframe variable's columns.
-    frames: HashMap<VarId, Read<Column>>,
+    /// Each dataframe variable's columns, with the bytes the plugin keeps
+    /// for the frame they were read from, which change when the variable
+    /// holds another frame.
+    frames: HashMap<VarId, (Vec<u8>, Read<Column>)>,
 }
 
 /// What a scan looks at.
@@ -348,7 +350,7 @@ fn frame_kind(type_name: &str) -> Option<&'static str> {
 fn frames(
     snapshot: &Snapshot,
     read: bool,
-    cache: &mut HashMap<VarId, Read<Column>>,
+    cache: &mut HashMap<VarId, (Vec<u8>, Read<Column>)>,
 ) -> (Vec<Source>, bool) {
     let (engine_state, stack) = (snapshot.engine_state.as_ref(), snapshot.stack.as_ref());
     let held: HashMap<VarId, (&'static str, &Value)> = stack
@@ -378,11 +380,15 @@ fn frames(
                 true => name,
                 false => format!("${name}"),
             };
-            let columns = match (cache.get(&id), read) {
-                (Some(columns), _) => Some(columns.clone()),
+            let identity = frame_identity(value);
+            let cached = cache
+                .get(&id)
+                .filter(|(read_from, _)| *read_from == identity);
+            let columns = match (cached, read) {
+                (Some((_, columns)), _) => Some(columns.clone()),
                 (None, true) => {
                     let columns = Arc::new(frame_columns(snapshot, value, &config));
-                    cache.insert(id, columns.clone());
+                    cache.insert(id, (identity, columns.clone()));
                     Some(columns)
                 }
                 (None, false) => {
@@ -415,6 +421,20 @@ fn frames(
         })
         .collect();
     (sources, unread)
+}
+
+/// What tells one frame from another: the bytes the plugin keeps for it,
+/// which name the frame it holds.
+fn frame_identity(frame: &Value) -> Vec<u8> {
+    match frame {
+        Value::Custom { val, .. } => val
+            .as_any()
+            .downcast_ref::<nu_plugin_engine::PluginCustomValueWithSource>()
+            // `data` is the plugin's value's, which the wrapper derefs to.
+            .map(|plugin| plugin.data().to_vec())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 /// A dataframe's columns, as `polars schema` gives them.
