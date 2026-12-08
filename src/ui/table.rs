@@ -33,9 +33,11 @@ use crate::settings::TableStyle;
 
 mod cell;
 mod checklist;
+mod pivot;
 
 use cell::{CellEvent, CellInspector, Opened};
 use checklist::{ChecklistEvent, ChecklistView};
+use pivot::{PivotEvent, PivotView};
 
 /// The rows measured for column widths before the table is first drawn.
 /// Rows further down are measured as they scroll into view, and their
@@ -81,6 +83,13 @@ enum MenuTarget {
 #[derive(Default)]
 struct Explorer {
     above: Vec<TableView>,
+}
+
+/// A panel open below a table.
+enum Panel {
+    /// A Value Checklist, and its display column.
+    Checklist(usize, Entity<ChecklistView>),
+    Pivot(Entity<PivotView>),
 }
 
 /// One table block.
@@ -134,8 +143,8 @@ pub struct TableView {
     /// The open Cell Inspector, and the cell it shows as (data row,
     /// display column).
     inspector: Option<((usize, usize), Entity<CellInspector>)>,
-    /// The open Value Checklist, and its display column.
-    checklist: Option<(usize, Entity<ChecklistView>)>,
+    /// The panel open below the table, if any.
+    panel: Option<Panel>,
     /// The tallest it grows before scrolling, when set by whoever shows it
     /// rather than by the Transcript's height.
     cap: Option<Pixels>,
@@ -188,7 +197,7 @@ impl TableView {
             picture: false,
             cap: None,
             inspector: None,
-            checklist: None,
+            panel: None,
             table,
         }
     }
@@ -477,45 +486,92 @@ impl TableView {
         cx.notify();
     }
 
+    /// Whether the table draws a result's list, which panels can refine.
+    fn listed(&self) -> bool {
+        self.refinable
+            && self.table.kind == TableKind::List
+            && matches!(self.value.as_deref(), Some(Value::List { .. }))
+    }
+
     /// Whether a column can open a Value Checklist: a column of a result's
     /// list, not the index.
     fn checkable(&self, column: usize) -> bool {
-        self.refinable
-            && self.table.kind == TableKind::List
-            && column >= usize::from(self.table.index)
-            && matches!(self.value.as_deref(), Some(Value::List { .. }))
+        self.listed() && column >= usize::from(self.table.index)
+    }
+
+    /// Whether the rows are records, with columns to group by.
+    fn pivotable(&self) -> bool {
+        self.listed()
+            && self
+                .table
+                .columns
+                .iter()
+                .any(|column| !column.name.is_empty())
+    }
+
+    /// A display column's name, or `None` for the index or the column of a
+    /// list of plain values.
+    fn column_name(&self, column: usize) -> Option<String> {
+        column
+            .checked_sub(usize::from(self.table.index))
+            .and_then(|column| self.table.columns.get(column))
+            .map(|column| column.name.to_string())
+            .filter(|name| !name.is_empty())
+    }
+
+    /// The display column whose Value Checklist is open.
+    fn checklist_column(&self) -> Option<usize> {
+        match &self.panel {
+            Some(Panel::Checklist(column, _)) => Some(*column),
+            Some(Panel::Pivot(_)) | None => None,
+        }
     }
 
     /// Opens the Value Checklist of a display column, or closes it when it
     /// is open there already.
     fn toggle_checklist(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .checklist
-            .take()
-            .is_some_and(|(open, _)| open == column)
-            || !self.checkable(column)
-        {
-            cx.notify();
+        let open = self.checklist_column();
+        self.panel = None;
+        cx.notify();
+        if open == Some(column) || !self.checkable(column) {
             return;
         }
         let Some(value) = self.value.clone() else {
             return;
         };
-        let name = column
-            .checked_sub(usize::from(self.table.index))
-            .and_then(|column| self.table.columns.get(column))
-            .map(|column| column.name.to_string())
-            .filter(|name| !name.is_empty());
+        let name = self.column_name(column);
         let view = cx.new(|cx| ChecklistView::new(value, name, window, cx));
         cx.subscribe(&view, |this, _, event: &ChecklistEvent, cx| match event {
-            ChecklistEvent::Close => {
-                this.checklist = None;
-                cx.notify();
-            }
+            ChecklistEvent::Close => this.close_panel(cx),
             ChecklistEvent::Refine(refinement) => cx.emit(TableEvent::Refine(refinement.clone())),
         })
         .detach();
-        self.checklist = Some((column, view));
+        self.panel = Some(Panel::Checklist(column, view));
+    }
+
+    /// Opens the Pivot Builder, grouping by `first` from the start; with no
+    /// column to start from, closes it when it is open already.
+    fn toggle_pivot(&mut self, first: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let open = matches!(self.panel, Some(Panel::Pivot(_)));
+        self.panel = None;
+        cx.notify();
+        if (open && first.is_none()) || !self.pivotable() {
+            return;
+        }
+        let Some(value) = self.value.clone() else {
+            return;
+        };
+        let view = cx.new(|cx| PivotView::new(value, first, window, cx));
+        cx.subscribe(&view, |this, _, event: &PivotEvent, cx| match event {
+            PivotEvent::Close => this.close_panel(cx),
+            PivotEvent::Refine(refinement) => cx.emit(TableEvent::Refine(refinement.clone())),
+        })
+        .detach();
+        self.panel = Some(Panel::Pivot(view));
+    }
+
+    fn close_panel(&mut self, cx: &mut Context<Self>) {
+        self.panel = None;
         cx.notify();
     }
 
@@ -615,13 +671,38 @@ impl TableView {
                 }
             }
             Some(MenuTarget::Header(column)) if view.checkable(column) => {
-                let this = this.clone();
-                menu.item(
-                    PopupMenuItem::new("Value Checklist").on_click(move |_, window, cx| {
-                        let _ =
-                            this.update(cx, |this, cx| this.toggle_checklist(column, window, cx));
-                    }),
-                )
+                let name = view.column_name(column);
+                let (checklist, pivot) = (this.clone(), this.clone());
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new("Value Checklist").on_click(move |_, window, cx| {
+                            let _ = checklist
+                                .update(cx, |this, cx| this.toggle_checklist(column, window, cx));
+                        }),
+                    )
+                    .item(PopupMenuItem::new("Frequency").on_click({
+                        let this = this.clone();
+                        let column = name.clone();
+                        move |_, _, cx| {
+                            let refinement = Refinement::Frequency {
+                                column: column.clone(),
+                            };
+                            let _ =
+                                this.update(cx, |_, cx| cx.emit(TableEvent::Refine(refinement)));
+                        }
+                    }));
+                match name {
+                    Some(name) if view.pivotable() => {
+                        menu.item(PopupMenuItem::new(format!("Pivot by {name}")).on_click(
+                            move |_, window, cx| {
+                                let first = Some(name.clone());
+                                let _ = pivot
+                                    .update(cx, |this, cx| this.toggle_pivot(first, window, cx));
+                            },
+                        ))
+                    }
+                    Some(_) | None => menu,
+                }
                 .separator()
             }
             Some(MenuTarget::Header(_)) | None => menu,
@@ -1140,7 +1221,7 @@ impl TableView {
         let rule = look.table_lines;
         let lines = look.table_style == TableStyle::Lines;
         let funnels = look.column_funnels;
-        let checklist = self.checklist.as_ref().map(|(column, _)| *column);
+        let checklist = self.checklist_column();
         let headers: Vec<SharedString> = self
             .table
             .header_texts()
@@ -1762,6 +1843,19 @@ impl Render for TableView {
                         .label("Chart")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowChart))),
                 )
+                .when(self.pivotable(), |this| {
+                    this.child(
+                        Button::new(("pivot", self.id.0))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(gpui::assets::IconName::Sigma))
+                            .label("Pivot")
+                            .tooltip("Group the rows, then count and measure each group")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_pivot(None, window, cx)
+                            })),
+                    )
+                })
         });
         div()
             .flex()
@@ -1775,11 +1869,10 @@ impl Render for TableView {
                     .as_ref()
                     .map(|(_, inspector)| inspector.clone()),
             )
-            .children(
-                self.checklist
-                    .as_ref()
-                    .map(|(_, checklist)| checklist.clone()),
-            )
+            .children(self.panel.as_ref().map(|panel| match panel {
+                Panel::Checklist(_, view) => view.clone().into_any_element(),
+                Panel::Pivot(view) => view.clone().into_any_element(),
+            }))
     }
 }
 

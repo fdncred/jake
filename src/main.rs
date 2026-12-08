@@ -39,6 +39,7 @@ gpui::assets::icon_assets!(
         RotateCcw,
         Route,
         Settings2,
+        Sigma,
         Square,
         Sun,
         Workflow,

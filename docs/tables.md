@@ -90,6 +90,47 @@ rows don't stop the `where`.
 Turn the funnels off with **Settings > Features > Column Funnels**; the
 header menu still opens the checklist.
 
+## Pivots and frequencies
+
+Right-click a header and pick **Frequency** to count each of the column's
+values, most common first, with its share and a bar. It writes Nushell's
+`histogram`:
+
+```nu
+ls | histogram type
+```
+
+For more than one column, or sums and averages, click **Pivot** below the
+table, or pick **Pivot by** from a header's menu to start from that column.
+
+<img src="images/pivot.png" width="1150" alt="The Pivot Builder summing size by type across ext">
+
+- **Group by** makes one row for each different value of the columns
+  picked, in the order picked, and counts the rows in each.
+- **Across** makes one column for each different value of a column, with
+  one number in each cell: the count, or one measure.
+- **Measure** picks the columns to work out **With**: `sum`, `avg`, `min`,
+  `max` or `distinct`, which counts the different values.
+
+A column is in one row at a time; clicking it in another row moves it.
+**Apply** writes plain Nushell, which runs anywhere `nu` does:
+
+```nu
+ls | group-by type --to-table | update items { {count: ($in | length), size_sum: ($in.size | math sum)} } | flatten items
+ls | group-by type --to-table | update items { group-by ext | update cells { get size | math sum } } | flatten items
+```
+
+Once a Session has run `use std-rfc/tables aggregate`, a pivot without
+**Across** writes `aggregate`, which makes the same columns:
+
+```nu
+ls | group-by type --to-table | aggregate size --ops {sum: {math sum}}
+```
+
+When some rows lack a column, the code reads it as `ext?` and leaves those
+rows out of the groups, or out of the measure. The Stage Strip then shows
+how many groups the pipeline makes before you press Enter.
+
 ## Inspecting a cell
 
 Double-click a cell, or right-click it and pick **Inspect Cell**, to open it

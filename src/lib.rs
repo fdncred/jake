@@ -21,6 +21,7 @@ pub mod live;
 pub mod model;
 pub mod notebook;
 pub mod picture;
+pub mod pivot;
 pub mod profile;
 pub mod refine;
 pub mod scope;

@@ -178,6 +178,18 @@ from a result's header. Apply writes a Refinement: `where column in [...]`,
 `not-in` when that is shorter, or a range.
 _Avoid_: AutoFilter, filter dropdown
 
+**Pivot Builder**:
+A panel below a result's table that picks columns to group by, one to spread
+across, and what to work out over others. Apply writes a Refinement:
+`group-by ... --to-table` and what follows, or `aggregate` when it is in
+scope.
+_Avoid_: pivot table, crosstab wizard
+
+**Frequency**:
+A column's values counted, most common first, as `histogram column` writes
+them.
+_Avoid_: value counts
+
 **Cell Inspector**:
 One cell of a drawn table opened under it: its cell path, type and whole
 value, with ways to copy it, and on a result, Refinements that `get` or

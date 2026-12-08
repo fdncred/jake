@@ -9,6 +9,7 @@ use nu_protocol::{ShellError, Value};
 use nuon::{ToNuonConfig, ToStyle};
 
 use crate::model::PathStep;
+use crate::pivot::{self, Pivot};
 use crate::stages::Pipeline;
 
 /// A path as a nushell raw string literal, safe whatever it contains.
@@ -114,6 +115,13 @@ pub enum Refinement {
         /// The highest value kept, as nushell code.
         high: Option<String>,
     },
+    /// `histogram column`: each value of a column with its count and share.
+    Frequency {
+        /// The column, or `None` for the values themselves.
+        column: Option<String>,
+    },
+    /// Rows grouped, counted and measured, built in the Pivot Builder.
+    Pivot(Pivot),
     /// `where column <op> value`, or `where $it <op> value` for a list of
     /// plain values.
     Where {
@@ -181,6 +189,10 @@ impl Refinement {
                     (None, None) => format!("Keep every {column}"),
                 }
             }
+            Self::Frequency { column } => {
+                format!("Frequency of {}", column.as_deref().unwrap_or("values"))
+            }
+            Self::Pivot(pivot) => pivot.label(),
             Self::Where {
                 comparison, shown, ..
             } => {
@@ -250,6 +262,8 @@ impl Refinement {
                     _ => format!("where {}", bounds.join(" and ")),
                 }
             }
+            Self::Frequency { column } => pivot::frequency(column.as_deref()),
+            Self::Pivot(pivot) => pivot.code(has_aggregate(engine_state)),
             Self::Where {
                 column,
                 comparison,
@@ -263,6 +277,18 @@ impl Refinement {
             ),
         })
     }
+}
+
+/// Whether std-rfc's `aggregate` is in scope, as `use std-rfc/tables
+/// aggregate` brings it: a command by that name with an `--ops` flag.
+fn has_aggregate(engine_state: &EngineState) -> bool {
+    engine_state.find_decl(b"aggregate", &[]).is_some_and(|id| {
+        engine_state
+            .get_decl(id)
+            .signature()
+            .get_long_flag("ops")
+            .is_some()
+    })
 }
 
 /// What a column's header offers.
@@ -569,6 +595,47 @@ mod tests {
         assert_eq!(
             run(&for_column("a b")[1], "| get name"),
             "[three, two, one]"
+        );
+    }
+
+    #[test]
+    fn pivots_and_frequencies_run_on_awkward_column_names() {
+        let column = |name: &str| pivot::Column {
+            name: name.into(),
+            optional: false,
+            numeric: true,
+        };
+        let pivot = Pivot {
+            keys: vec![column("a.b")],
+            measures: vec![column("size"), column("a b")],
+            ops: vec![pivot::Op::Sum, pivot::Op::Max],
+            ..Pivot::default()
+        };
+        let plain = Refinement::Pivot(pivot.clone());
+        let frequency = Refinement::Frequency {
+            column: Some("a.b".into()),
+        };
+
+        let grouped = run(&plain, "");
+        let (with_aggregate, _) =
+            crate::engine::test_snapshots_after(&["use std-rfc/tables aggregate"]);
+        let code = plain
+            .code(&with_aggregate.engine_state)
+            .expect("a pivot's code");
+        let aggregated =
+            crate::copy::run_pipeline(&with_aggregate, rows(), &format!("{code} | to nuon"))
+                .unwrap_or_else(|err| panic!("`{code}` failed: {err}"));
+
+        assert_eq!(
+            grouped,
+            "[[\"a.b\", count, size_sum, size_max, \"a b_sum\", \"a b_max\"]; \
+             [x, 2, 300b, 200b, 4, 3], [y, 1, 300b, 300b, 2, 2]]"
+        );
+        assert!(code.contains("| aggregate size \"a b\" --ops"), "{code}");
+        assert_eq!(aggregated, grouped, "aggregate and the plain form agree");
+        assert_eq!(
+            run(&frequency, "| select \"a.b\" count"),
+            "[[\"a.b\", count]; [x, 2], [y, 1]]"
         );
     }
 
