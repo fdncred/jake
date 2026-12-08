@@ -29,6 +29,9 @@ asked:
   [Column Completion](help-while-typing.md#column-completion).
 - **Scrub Literals**: alt-drag a number, size, duration or date in the
   Prompt Editor to step it. See [Scrubbing a literal](stages.md#scrubbing-a-literal).
+- **Reload Opened Files**: a file jake opens from a file manager or its
+  command line reloads when it changes. See
+  [Files](copying-and-saving.md#files).
 
 It also opens jake's own settings file. **Session > Edit config.nu** and
 **Edit env.nu** open your Nushell config, the same files `nu` loads.
@@ -57,7 +60,8 @@ The settings file is `settings.json` in jake's configuration directory:
   "preview_effects": true,
   "column_funnels": true,
   "column_completion": true,
-  "scrub": true
+  "scrub": true,
+  "reload_opened_files": true
 }
 ```
 

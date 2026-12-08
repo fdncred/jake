@@ -39,6 +39,7 @@ use crate::copy::{self, Conversion};
 use crate::engine::{
     self, BootOptions, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot, Status,
 };
+use crate::live::Trigger;
 use crate::model::{
     Block, BlockId, Body, EntryId, ExploreRequest, Line, Span, Table, TableRequest, TextStyle,
     plain_text,
@@ -156,6 +157,9 @@ struct Entry {
     source_span: Option<std::ops::Range<usize>>,
     /// The code that made the value of the cell alt-hovered in its result.
     origin: Option<Origin>,
+    /// Whether it goes Live, watching its directory, once it has run, as a
+    /// file opened from outside jake does.
+    watch_when_done: bool,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -192,6 +196,7 @@ impl Entry {
             trace: None,
             source_span: None,
             origin: None,
+            watch_when_done: false,
         }
     }
 
@@ -552,6 +557,14 @@ impl Workspace {
             let entry = &self.entries[index];
             if self.settings.open_stages && entry.pipeline.is_some() && entry.stages.is_none() {
                 self.toggle_stages(finished.entry, cx);
+            }
+            let entry = &self.entries[index];
+            if entry.watch_when_done
+                && entry.watchable
+                && finished.status == Status::Done
+                && self.settings.reload_opened_files
+            {
+                self.start_live(finished.entry, Trigger::FilesChange, cx);
             }
             self.list.remeasure_items(index..index + 1);
         }
@@ -1626,6 +1639,19 @@ impl Workspace {
         self.engine.eval(id, source);
         self.start_ticker(window, cx);
         cx.notify();
+    }
+
+    /// Runs `source` as [`Workspace::run`] does, then, once it has run,
+    /// makes its Entry Live, watching its directory, when **Reload Opened
+    /// Files** is on. A file opened from outside jake runs this way.
+    pub fn run_watched(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.entries.len();
+        self.run(source, window, cx);
+        if self.entries.len() > count
+            && let Some(entry) = self.entries.last_mut()
+        {
+            entry.watch_when_done = true;
+        }
     }
 
     /// Redraws every tenth of a second while something runs, for the timer.

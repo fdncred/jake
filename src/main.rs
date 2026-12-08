@@ -5,14 +5,17 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::time::Duration;
 
 use gpui::component::{Root, TitleBar};
 use gpui::{
-    App, AppContext as _, AssetSource, SharedString, TitlebarOptions, WindowBounds, WindowOptions,
-    point, px, size,
+    App, AppContext as _, AssetSource, Entity, SharedString, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowOptions, point, px, size,
 };
 use jake::engine::BootOptions;
 use jake::icon;
+use jake::launch::{self, LaunchError};
 use jake::settings::Settings;
 use jake::ui::{Look, MonoFonts, Workspace, actions};
 
@@ -88,6 +91,13 @@ fn logger_for(rust_log: Option<&str>) -> env_logger::Builder {
 fn main() {
     #[cfg(windows)]
     jake::console::attach_hidden();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let launched = launch::entries(std::env::args_os().skip(1), &cwd);
+    // Before the redirect, which would send it into the transcript.
+    if launched == Err(LaunchError::Help) {
+        print!("{}", launch::USAGE);
+        return;
+    }
     // Redirect first, so log messages go to the original stderr and not
     // into the transcript.
     let original_stderr = jake::stdio::redirect();
@@ -96,82 +106,133 @@ fn main() {
         logger.target(env_logger::Target::Pipe(Box::new(stderr)));
     }
     logger.init();
+    let launched = launched.unwrap_or_else(|err| {
+        log::error!("{err}");
+        std::process::exit(2);
+    });
     let settings = Settings::load().unwrap_or_else(|err| {
         log::error!("{err}; using the default settings");
         Settings::default()
     });
 
-    gpui::application()
-        .with_assets(AppAssets)
-        .run(move |cx: &mut App| {
-            gpui::init(cx);
-            actions::bind_keys(cx);
-            let mono = MonoFonts::installed(&settings.mono_font, cx);
-            cx.set_global(Look::new(&settings, false, &mono));
-            actions::install_menus(&settings, &mono.choices, cx);
-            cx.on_action(|_: &actions::Quit, cx| cx.quit());
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let snapshot =
-                cfg!(feature = "snapshot") && std::env::var_os("JAKE_SNAPSHOT").is_some();
-            if !snapshot {
-                cx.activate(true);
+    // macOS sends the documents it asks jake to open as file URLs, before
+    // the window may exist; they wait here until nushell is ready.
+    let (opened_sender, opened) = async_channel::unbounded();
+    let application = gpui::application().with_assets(AppAssets);
+    application.on_open_urls(move |urls| {
+        for url in urls {
+            let _ = opened_sender.try_send(url);
+        }
+    });
+    application.run(move |cx: &mut App| {
+        gpui::init(cx);
+        actions::bind_keys(cx);
+        let mono = MonoFonts::installed(&settings.mono_font, cx);
+        cx.set_global(Look::new(&settings, false, &mono));
+        actions::install_menus(&settings, &mono.choices, cx);
+        cx.on_action(|_: &actions::Quit, cx| cx.quit());
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
             }
-            #[cfg(target_os = "macos")]
-            icon::set_dock_icon();
-            // Off the main thread: it reads and maybe writes a few files.
-            #[cfg(target_os = "linux")]
-            if !snapshot {
-                std::thread::spawn(icon::install_desktop_entry);
-            }
+        })
+        .detach();
+        let snapshot = cfg!(feature = "snapshot") && std::env::var_os("JAKE_SNAPSHOT").is_some();
+        if !snapshot {
+            cx.activate(true);
+        }
+        #[cfg(target_os = "macos")]
+        icon::set_dock_icon();
+        // Off the main thread: it reads and maybe writes a few files.
+        #[cfg(target_os = "linux")]
+        if !snapshot {
+            std::thread::spawn(icon::install_desktop_entry);
+        }
 
-            // Development snapshots must not write to the user's history.
-            let boot = BootOptions {
-                use_history: !snapshot,
-                ..BootOptions::default()
-            };
-            let options = WindowOptions {
-                focus: !snapshot,
-                window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(780.)), cx)),
-                window_min_size: Some(size(px(560.), px(360.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("jake".into()),
-                    traffic_light_position: Some(point(px(12.), px(14.))),
-                    ..TitleBar::title_bar_options()
-                }),
-                app_id: Some(icon::APP_ID.into()),
-                #[cfg(target_os = "linux")]
-                icon: icon::window_icon(),
-                ..TitleBar::window_options()
-            };
-            let workspace = std::rc::Rc::new(std::cell::RefCell::new(None));
-            let keep = workspace.clone();
-            let opened = cx.open_window(options, move |window, cx| {
-                let view = cx.new(|cx| {
-                    Workspace::new(settings, boot, window, cx).unwrap_or_else(|err| {
-                        log::error!("could not start nushell: {err}");
-                        std::process::exit(1);
-                    })
-                });
-                *keep.borrow_mut() = Some(view.clone());
-                cx.new(|cx| Root::new(view, window, cx))
+        // Development snapshots must not write to the user's history.
+        let boot = BootOptions {
+            use_history: !snapshot,
+            ..BootOptions::default()
+        };
+        let options = WindowOptions {
+            focus: !snapshot,
+            window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(780.)), cx)),
+            window_min_size: Some(size(px(560.), px(360.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("jake".into()),
+                traffic_light_position: Some(point(px(12.), px(14.))),
+                ..TitleBar::title_bar_options()
+            }),
+            app_id: Some(icon::APP_ID.into()),
+            #[cfg(target_os = "linux")]
+            icon: icon::window_icon(),
+            ..TitleBar::window_options()
+        };
+        let workspace = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let keep = workspace.clone();
+        let opened_window = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                Workspace::new(settings, boot, window, cx).unwrap_or_else(|err| {
+                    log::error!("could not start nushell: {err}");
+                    std::process::exit(1);
+                })
             });
-            match (opened, workspace.borrow_mut().take()) {
-                (Ok(_handle), Some(_workspace)) => {
-                    #[cfg(feature = "snapshot")]
-                    snapshot::start(_handle, _workspace, cx);
-                }
-                (Err(err), _) => {
-                    log::error!("could not open the window: {err:#}");
-                    cx.quit();
-                }
-                (Ok(_), None) => cx.quit(),
-            }
+            *keep.borrow_mut() = Some(view.clone());
+            cx.new(|cx| Root::new(view, window, cx))
         });
+        match (opened_window, workspace.borrow_mut().take()) {
+            (Ok(handle), Some(workspace)) => {
+                #[cfg(feature = "snapshot")]
+                snapshot::start(handle, workspace.clone(), cx);
+                run_launched(handle, workspace, launched, opened, cx);
+            }
+            (Err(err), _) => {
+                log::error!("could not open the window: {err:#}");
+                cx.quit();
+            }
+            (Ok(_), None) => cx.quit(),
+        }
+    });
+}
+
+/// Runs the Entries the command line asked for, then those that open each
+/// file the platform asks jake to open, each once nushell is idle.
+fn run_launched(
+    handle: WindowHandle<Root>,
+    workspace: Entity<Workspace>,
+    launched: Vec<launch::Launched>,
+    opened: async_channel::Receiver<String>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let mut pending = VecDeque::from(launched);
+        loop {
+            if pending.is_empty() {
+                let Ok(url) = opened.recv().await else {
+                    break;
+                };
+                pending.extend(launch::from_url(&url));
+                continue;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            if !workspace.read_with(cx, |workspace, _| workspace.idle()) {
+                continue;
+            }
+            let Some(launched) = pending.pop_front() else {
+                continue;
+            };
+            let workspace = workspace.clone();
+            let _ = handle.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| match launched.watched {
+                    true => workspace.run_watched(launched.source, window, cx),
+                    false => workspace.run(launched.source, window, cx),
+                });
+            });
+        }
+    })
+    .detach();
 }
 
 /// Saves a picture of the window, for checking the design without a person

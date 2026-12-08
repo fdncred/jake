@@ -183,6 +183,9 @@ pub struct Settings {
     /// Whether alt-dragging a number, size, duration or date in the Prompt
     /// Editor steps it.
     pub scrub: bool,
+    /// Whether a file opened from a file manager or jake's command line
+    /// reloads when it changes, as a Live Entry.
+    pub reload_opened_files: bool,
 }
 
 /// A part of jake that acts without being asked, which the Settings menu
@@ -201,15 +204,19 @@ pub enum Feature {
     /// Alt-dragging a number, size, duration or date in the Prompt Editor
     /// steps it.
     Scrub,
+    /// A file opened from a file manager or the command line reloads when
+    /// it changes.
+    ReloadOpenedFiles,
 }
 
 impl Feature {
     /// Every feature, in the order the menus list them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::PreviewEffects,
         Self::ColumnFunnels,
         Self::ColumnCompletion,
         Self::Scrub,
+        Self::ReloadOpenedFiles,
     ];
 
     /// Its name in the menus.
@@ -219,6 +226,7 @@ impl Feature {
             Self::ColumnFunnels => "Column Funnels",
             Self::ColumnCompletion => "Column Completion",
             Self::Scrub => "Scrub Literals",
+            Self::ReloadOpenedFiles => "Reload Opened Files",
         }
     }
 
@@ -229,6 +237,7 @@ impl Feature {
             Self::ColumnFunnels => settings.column_funnels,
             Self::ColumnCompletion => settings.column_completion,
             Self::Scrub => settings.scrub,
+            Self::ReloadOpenedFiles => settings.reload_opened_files,
         }
     }
 
@@ -239,6 +248,7 @@ impl Feature {
             Self::ColumnFunnels => settings.column_funnels = on,
             Self::ColumnCompletion => settings.column_completion = on,
             Self::Scrub => settings.scrub = on,
+            Self::ReloadOpenedFiles => settings.reload_opened_files = on,
         }
     }
 }
@@ -261,6 +271,7 @@ impl Default for Settings {
             column_funnels: true,
             column_completion: true,
             scrub: true,
+            reload_opened_files: true,
         }
     }
 }

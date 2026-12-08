@@ -24,7 +24,8 @@ use crate::model::{Block, Body, Line, TableRequest};
 pub(crate) const UNLIMITED_WIDTH: i64 = 1_000_000;
 
 /// Replaces `print`, `clear`, `term size`, `table`, `run-external`,
-/// `input` and `input list` with jake's, adds `chart` and `explore`, and
+/// `input` and `input list` with jake's, adds `chart`, `compare` and
+/// `explore`, and
 /// wraps the commands an Effect Probe records.
 ///
 /// # Errors
@@ -71,6 +72,7 @@ pub(crate) fn add_jake_commands(engine_state: &mut EngineState, bridge: Arc<Brid
         bridge,
     }));
     working_set.add_decl(Box::new(Chart));
+    working_set.add_decl(Box::new(super::compare::Compare));
     let delta = working_set.render();
     engine_state
         .merge_delta(delta)

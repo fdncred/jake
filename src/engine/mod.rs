@@ -8,6 +8,7 @@
 mod ask;
 mod boot;
 mod commands;
+mod compare;
 mod prompt;
 mod run;
 mod terminal;

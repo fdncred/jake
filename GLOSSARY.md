@@ -196,6 +196,12 @@ of the data reaching it, or after `where column ==` the column's values. A
 Probe of the pipeline before the caret's Stage finds them.
 _Avoid_: schema completion
 
+**Structural Comparison**:
+What `compare` finds between two values: each path whose value was added,
+removed or changed, with records matched by key and list rows by a column
+that tells them apart.
+_Avoid_: diff
+
 **Cell Origin**:
 The code that made a cell's value, which jake marks in the Entry's source
 while alt is held over the cell.
