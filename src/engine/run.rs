@@ -744,6 +744,112 @@ impl Session {
     }
 }
 
+/// How a [`Detached`] run ended. Errors are already shown by then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// It ran to the end.
+    Done,
+    /// It failed to parse or with an error.
+    Failed,
+    /// Stop ended it.
+    Stopped,
+}
+
+/// A copy of a Session that runs a script away from the Transcript. Its
+/// Bridge is its own, so what the script prints, its errors and its result
+/// go to the receiver of the channel it was made with.
+pub(crate) struct Detached {
+    session: Session,
+}
+
+impl Detached {
+    /// Copies `snapshot`'s Session, with a job table of its own so its
+    /// commands find its Bridge rather than the window's.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - The Session to copy.
+    /// * `interrupt` - Set to stop what runs.
+    /// * `events` - Where its Blocks go.
+    pub(crate) fn new(
+        snapshot: &Snapshot,
+        interrupt: Arc<AtomicBool>,
+        events: async_channel::Sender<EngineEvent>,
+    ) -> Self {
+        let bridge = Arc::new(Bridge::new(events));
+        let mut engine_state = snapshot.engine_state.as_ref().clone();
+        engine_state.set_signals(Signals::new(interrupt));
+        engine_state.jobs = Arc::default();
+        Bridge::register_branch(&engine_state, &bridge);
+        Self {
+            session: Session {
+                engine_state,
+                stack: snapshot.stack.as_ref().clone(),
+                bridge,
+                history: None,
+                hostname: None,
+                result: None,
+            },
+        }
+    }
+
+    /// The Bridge its commands send to.
+    pub(crate) fn bridge(&self) -> Arc<Bridge> {
+        self.session.bridge.clone()
+    }
+
+    /// Its engine, to merge a parse into.
+    pub(crate) fn engine_state_mut(&mut self) -> &mut EngineState {
+        &mut self.session.engine_state
+    }
+
+    /// Its stack, to set the environment a script expects.
+    pub(crate) fn stack_mut(&mut self) -> &mut Stack {
+        &mut self.session.stack
+    }
+
+    /// Runs `block`, whose parse is already merged, and shows its result as
+    /// `nu` prints a script's.
+    pub(crate) fn run_block(&mut self, block: &nu_protocol::ast::Block) -> Ending {
+        let session = &mut self.session;
+        let result = eval_block_with_early_return::<WithoutDebug>(
+            &session.engine_state,
+            &mut session.stack,
+            block,
+            PipelineData::empty(),
+        )
+        .and_then(|data| session.display(data.body, false));
+        self.ending(result)
+    }
+
+    /// Parses and runs `source`, such as the call of a script's `main`.
+    pub(crate) fn run_source(&mut self, source: &str) -> Ending {
+        match self.session.eval(source) {
+            Ok(Parsed::Ran) => Ending::Done,
+            Ok(Parsed::Invalid) => Ending::Failed,
+            Err(err) => self.ending(Err(err)),
+        }
+    }
+
+    /// Shows an error, unless Stop caused it.
+    pub(crate) fn report(&self, error: &ShellError) {
+        if !matches!(error, ShellError::Interrupted { .. }) {
+            self.session.report(error);
+        }
+    }
+
+    fn ending(&self, result: Result<(), ShellError>) -> Ending {
+        match result {
+            Ok(()) => Ending::Done,
+            Err(ShellError::Interrupted { .. }) => Ending::Stopped,
+            Err(err) => {
+                self.report(&err);
+                Ending::Failed
+            }
+        }
+    }
+}
+
 /// Whether an Entry's source parsed and ran.
 enum Parsed {
     /// It ran; errors while running come back as `Err` instead.

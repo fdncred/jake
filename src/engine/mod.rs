@@ -26,11 +26,13 @@ use crate::model::{Block, BlockId, Body, Column, EntryId, Line, Row};
 
 pub use ask::Reply;
 pub use boot::BootOptions;
-pub(crate) use commands::table_lines;
+pub(crate) use commands::{show_values, table_lines};
+pub(crate) use run::Detached;
+pub use run::Ending;
 
 /// Stack size for the engine thread. Deeply recursive nushell code needs more
 /// than a spawned thread's default 2 MiB; `nu` runs on an 8 MiB main thread.
-const ENGINE_STACK_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const ENGINE_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 /// A request from the UI.
 #[derive(Debug)]

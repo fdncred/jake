@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use nu_engine::command_prelude::*;
-use nu_protocol::OutDest;
 use nu_protocol::engine::StateWorkingSet;
 use nu_protocol::shell_error::generic::GenericError;
+use nu_protocol::{OutDest, PipelineMetadata};
 
 use super::{Bridge, EngineEvent};
 use crate::chart::{ChartKind, ChartRequest};
@@ -146,28 +146,52 @@ impl Command for Print {
         } else {
             args
         };
-        let bodies: Vec<(Body, Value)> = {
-            let formatter = Formatter::new(engine_state, stack, metadata.as_ref());
-            values
-                .into_iter()
-                .filter_map(|value| formatter.body(&value).map(|body| (body, value)))
-                .collect()
-        };
         let bridge = Bridge::of(engine_state, &self.bridge);
-        for (mut body, value) in bodies {
-            add_table_text(&bridge, engine_state, stack, &mut body, &value)?;
-            let merge = matches!(body, Body::Text(_));
-            bridge.emit(
-                Block {
-                    id: bridge.block_id(),
-                    body,
-                    value: Some(Arc::new(value)),
-                },
-                merge,
-            );
-        }
+        show_values(&bridge, engine_state, stack, metadata.as_ref(), values)?;
         Ok(PipelineData::empty())
     }
+}
+
+/// Shows `values` where `bridge`'s Session sends its output, as `print`
+/// shows them.
+///
+/// # Arguments
+///
+/// * `bridge` - Where they go.
+/// * `engine_state`, `stack` - The Session, for its config and `table`.
+/// * `metadata` - What they came with, such as which columns hold paths.
+/// * `values` - What to show.
+///
+/// # Errors
+///
+/// Fails when `table` fails to draw a table's text.
+pub(crate) fn show_values(
+    bridge: &Bridge,
+    engine_state: &EngineState,
+    stack: &mut Stack,
+    metadata: Option<&PipelineMetadata>,
+    values: Vec<Value>,
+) -> Result<(), ShellError> {
+    let bodies: Vec<(Body, Value)> = {
+        let formatter = Formatter::new(engine_state, stack, metadata);
+        values
+            .into_iter()
+            .filter_map(|value| formatter.body(&value).map(|body| (body, value)))
+            .collect()
+    };
+    for (mut body, value) in bodies {
+        add_table_text(bridge, engine_state, stack, &mut body, &value)?;
+        let merge = matches!(body, Body::Text(_));
+        bridge.emit(
+            Block {
+                id: bridge.block_id(),
+                body,
+                value: Some(Arc::new(value)),
+            },
+            merge,
+        );
+    }
+    Ok(())
 }
 
 /// `clear`: empties the transcript.

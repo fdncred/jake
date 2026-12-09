@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use nu_engine::eval_block_with_early_return;
-use nu_parser::{FlatShape, flatten_block, parse};
+use nu_parser::{FlatShape, flatten_block, flatten_expression, parse};
 use nu_protocol::ast::{Argument, Block, Expr, Expression, Operator, Traverse as _};
 use nu_protocol::debugger::WithoutDebug;
 use nu_protocol::engine::{Command, CommandType, EngineState, Stack, StateWorkingSet};
@@ -812,6 +812,21 @@ fn hold_inside(working_set: &StateWorkingSet, body: BlockId, judge: Judge) -> Op
     None
 }
 
+/// Whether `expression` writes, deletes or moves files, sends data or runs a
+/// program when it runs, as an Effect Probe would record, the custom
+/// commands it calls included.
+///
+/// # Arguments
+///
+/// * `working_set` - The parse `expression` is part of.
+/// * `expression` - One element of a pipeline.
+pub(crate) fn changes_outside(working_set: &StateWorkingSet, expression: &Expression) -> bool {
+    let mut bodies = HashMap::new();
+    flatten_expression(working_set, expression)
+        .iter()
+        .any(|(_, shape)| hold_at(working_set, shape, &mut bodies, CHANGES).is_some())
+}
+
 /// The first expression in `block`, nested blocks and all, that `judge`
 /// holds, and where in it.
 fn first_effect(
@@ -917,7 +932,7 @@ fn block_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKi
 }
 
 /// A Stage's text on one line, cut short at [`LABEL_CHARS`].
-fn label(text: &str) -> String {
+pub(crate) fn label(text: &str) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match flat.char_indices().nth(LABEL_CHARS) {
         Some((cut, _)) => format!("{}...", &flat[..cut]),
