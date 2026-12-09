@@ -29,6 +29,7 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 ### Fixed
 
+- On macOS, closing a window by its close button printed `handling active status change for window ...: window not found` in the terminal jake started from. The window had closed before news of it losing focus arrived; nothing was wrong, and jake no longer prints it.
 - `print` and `clear` in a Probe stayed out of the Transcript only on the thread that ran the Probe. In a `par-each` they printed to it.
 - The Stage Strip ran `history --clear` as you typed it, since `history` only reads, and so deleted the history. It now waits for a click, as does a Stage that runs a closure from a variable or a path, such as `each $env.config.hooks.pre_prompt.0`, whose code isn't there to check.
 

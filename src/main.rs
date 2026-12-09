@@ -93,6 +93,39 @@ fn logger_for(rust_log: Option<&str>) -> env_logger::Builder {
     logger
 }
 
+/// jake's logger: `RUST_LOG`'s, less gpui's reports of a window event that
+/// arrived after its window closed.
+struct Quiet(env_logger::Logger);
+
+impl log::Log for Quiet {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !for_closed_window(record) {
+            self.0.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+/// Whether `record` is gpui saying that a window whose event it was to
+/// handle is gone. A window's close button queues the window's removal,
+/// then the window loses focus, which queues telling it so; that runs after
+/// the removal and finds no window. Nothing is wrong, but gpui logs it as
+/// an error.
+fn for_closed_window(record: &log::Record) -> bool {
+    // gpui logs these with no target, so only they need formatting.
+    record.target().is_empty() && {
+        let message = record.args().to_string();
+        message.starts_with("handling ") && message.ends_with(": window not found")
+    }
+}
+
 fn main() {
     // An agent's MCP server: a relay to the running window that writes
     // nothing but the protocol to stdout, so it goes before jake's own
@@ -120,7 +153,10 @@ fn main() {
     if let Some(stderr) = original_stderr {
         logger.target(env_logger::Target::Pipe(Box::new(stderr)));
     }
-    logger.init();
+    let logger = logger.build();
+    log::set_max_level(logger.filter());
+    // It fails only when a logger is already set, and none is yet.
+    let _ = log::set_boxed_logger(Box::new(Quiet(logger)));
     let launched = launched.unwrap_or_else(|err| {
         log::error!("{err}");
         std::process::exit(2);
@@ -647,5 +683,24 @@ mod tests {
         assert!(logs(&quiet, "jake::ui", Level::Warn));
         assert!(!logs(&quiet, "jake::ui", Level::Info));
         assert!(logs(&asked, PARSER, Level::Error));
+    }
+
+    #[test]
+    fn only_gpui_reports_of_a_closed_window_are_dropped() {
+        let closed = "handling active status change for window WindowId(2v1): window not found";
+        let drops = |target: &str, message: &str| {
+            for_closed_window(
+                &log::Record::builder()
+                    .level(Level::Error)
+                    .target(target)
+                    .args(format_args!("{message}"))
+                    .build(),
+            )
+        };
+
+        assert!(drops("", closed));
+        assert!(!drops("jake::ui", closed));
+        assert!(!drops("", "could not open the window"));
+        assert!(!drops("", "reading the clipboard: window not found"));
     }
 }
