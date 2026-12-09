@@ -340,7 +340,8 @@ mod snapshot {
 
     /// Drags the mouse from one point to another, as `JAKE_SNAPSHOT_DRAG`
     /// gives them: `x1,y1,x2,y2` in window coordinates, with alt held for
-    /// `x1,y1,x2,y2,alt`.
+    /// `x1,y1,x2,y2,alt`. It moves there in steps, as a hand does, since a
+    /// drag starts on the first move and only later ones move what it drags.
     async fn drag(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
         let Ok(spec) = std::env::var("JAKE_SNAPSHOT_DRAG") else {
             return;
@@ -358,27 +359,27 @@ mod snapshot {
             alt,
             ..Modifiers::default()
         };
-        let steps = [
-            PlatformInput::MouseDown(MouseDownEvent {
-                button,
-                position: from,
-                modifiers,
-                click_count: 1,
-                first_mouse: false,
-            }),
+        let moves = (1..=4).map(|step| {
             PlatformInput::MouseMove(MouseMoveEvent {
-                position: to,
+                position: from + (to - from) * (step as f32 / 4.),
                 pressed_button: Some(button),
                 modifiers,
-            }),
-            PlatformInput::MouseUp(MouseUpEvent {
-                button,
-                position: to,
-                modifiers,
-                click_count: 1,
-            }),
-        ];
-        for event in steps {
+            })
+        });
+        let down = PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        });
+        let up = PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            modifiers,
+            click_count: 1,
+        });
+        for event in std::iter::once(down).chain(moves).chain([up]) {
             let _ = cx.update_window(handle.into(), |_, window, cx| {
                 window.render_frame(cx);
                 window.dispatch_event(event, cx);

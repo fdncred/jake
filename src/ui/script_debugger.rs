@@ -437,6 +437,9 @@ impl ScriptDebugger {
                 if let Some(selected) = self.selected {
                     self.select(selected, window, cx);
                 }
+                // The field that had focus was replaced, so the keys go back
+                // to the debugger, where F5 runs the edit.
+                window.focus(&self.focus, cx);
             }
             Err(error) => self.fields[index].error = Some(plain(&error)),
         }
@@ -778,16 +781,11 @@ impl ScriptDebugger {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = &look.palette;
-        // Only what is in view is built: a big script has a thousand cards,
+        // Only what is in view is built: a big script has a thousand boxes,
         // and building them all takes most of a second each frame. The
-        // canvas's bounds are empty until it is first laid out, and the
-        // window holds it, so the window stands in until then.
-        let (offset, bounds) = (self.scroll.offset(), self.scroll.bounds());
-        let size = if bounds.size.width > px(0.) {
-            bounds.size
-        } else {
-            window.viewport_size()
-        };
+        // window holds the canvas, so its size covers the canvas's at any
+        // split, even one dragged since the canvas was last painted.
+        let (offset, size) = (self.scroll.offset(), window.viewport_size());
         // The offset is how far the graph has moved: negative once scrolled.
         let view = Rect {
             x: -f32::from(offset.x) - VIEW_MARGIN,
@@ -838,6 +836,13 @@ impl ScriptDebugger {
                             .map(|frame| render_frame(frame, look)),
                     )
                     .child(wires)
+                    .children(
+                        graph
+                            .frames
+                            .iter()
+                            .filter(|frame| view.overlaps(&frame.rect))
+                            .map(|frame| render_title(frame, look)),
+                    )
                     .children(
                         graph
                             .notes
@@ -1389,7 +1394,7 @@ fn paint_wires(
     }
 }
 
-/// A frame round a body of the script, with its title in its top band.
+/// A frame round a body of the script.
 fn render_frame(frame: &FrameBox, look: &Look) -> AnyElement {
     let palette = &look.palette;
     let rect = frame.rect;
@@ -1403,18 +1408,30 @@ fn render_frame(frame: &FrameBox, look: &Look) -> AnyElement {
         .border_1()
         .border_color(palette.border)
         .bg(palette.surface.opacity(0.35))
-        .child(
-            div()
-                .h(px(FRAME_TITLE))
-                .px_3()
-                .flex()
-                .items_center()
-                .truncate()
-                .mono_text(look)
-                .text_size(look.font_size * DETAIL_SCALE)
-                .text_color(palette.muted)
-                .child(SharedString::from(frame.title.clone())),
-        )
+        .into_any_element()
+}
+
+/// A frame's title, in its top band. It is drawn over the wires, on a
+/// ground of its own, so a wire crossing the frame passes under it.
+fn render_title(frame: &FrameBox, look: &Look) -> AnyElement {
+    let palette = &look.palette;
+    let rect = frame.rect;
+    div()
+        .absolute()
+        .left(px(rect.x + 10.))
+        .top(px(rect.y + 4.))
+        .max_w(px(rect.w - 20.))
+        .h(px(FRAME_TITLE - 8.))
+        .px_1p5()
+        .flex()
+        .items_center()
+        .rounded(px(4.))
+        .bg(palette.surface)
+        .truncate()
+        .mono_text(look)
+        .text_size(look.font_size * DETAIL_SCALE)
+        .text_color(palette.muted)
+        .child(SharedString::from(frame.title.clone()))
         .into_any_element()
 }
 

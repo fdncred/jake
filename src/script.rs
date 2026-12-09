@@ -1847,6 +1847,22 @@ mod tests {
     }
 
     #[test]
+    fn an_alias_call_cant_change_the_arguments_its_alias_holds() {
+        let snapshot = crate::engine::test_snapshot();
+        let source = "alias shout = echo hello\nshout\n";
+
+        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+
+        let call = &script.pipelines.last().expect("a pipeline").elements[0];
+        assert!(!call.properties.is_empty());
+        assert!(
+            call.properties
+                .iter()
+                .all(|property| property.range.is_none())
+        );
+    }
+
+    #[test]
     fn an_element_has_its_arguments_and_flags_as_properties() {
         let snapshot = crate::engine::test_snapshot();
         let source = "def twice [n: int] { $n * 2 }\n\
