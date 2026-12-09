@@ -553,14 +553,24 @@ fn prepare(
         walked.first_var,
     )));
     let mut top = Arc::unwrap_or_clone(block);
-    let originals = instrument(&mut working_set, &mut top, &walked, decl);
-    let mut compiler = Compiler {
-        working_set: &mut working_set,
-        top: &mut top,
-        first_block,
-        walked: &mut walked,
-    };
-    compiler.compile(originals);
+    instrument(&mut working_set, &mut top, &walked, decl);
+    // Every block of the script with IR of its own compiles again, with its
+    // taps. A block that no longer compiles keeps the IR it had, and runs
+    // without them.
+    for id in (first_block..working_set.num_blocks()).map(BlockId::new) {
+        let block = working_set.get_block(id);
+        if block.ir_block.is_some()
+            && block
+                .span
+                .is_some_and(|span| walked.bounds.contains_span(span))
+            && let Ok(ir) = nu_engine::compile(&working_set, block)
+        {
+            working_set.get_block_mut(id).ir_block = Some(ir);
+        }
+    }
+    if let Ok(ir) = nu_engine::compile(&working_set, &top) {
+        top.ir_block = Some(ir);
+    }
     Ok(Prepared {
         block: Arc::new(top),
         delta: working_set.render(),
@@ -568,35 +578,17 @@ fn prepare(
     })
 }
 
-/// The pipelines of each changed block as they were, by block; `None` is
-/// the script's top block.
-type Originals = HashMap<Option<BlockId>, Vec<ast::Pipeline>>;
-
 /// Puts the taps in the parse: before each pipeline's first element and
 /// after each of its elements, at the junctions its [`ScriptPipeline`]
 /// says are tapped. A tap's index is its place among all the taps, in the
 /// order of the sites.
-///
-/// # Returns
-///
-/// The pipelines of each changed block as they were, to put back should a
-/// block no longer compile.
-fn instrument(
-    working_set: &mut StateWorkingSet,
-    top: &mut Block,
-    walked: &Walked,
-    decl: DeclId,
-) -> Originals {
-    let mut originals = Originals::new();
+fn instrument(working_set: &mut StateWorkingSet, top: &mut Block, walked: &Walked, decl: DeclId) {
     let mut next_tap: i64 = 0;
     for site in &walked.sites {
         let pipelines = match site.block {
             Some(id) => &working_set.get_block(id).pipelines,
             None => &top.pipelines,
         };
-        originals
-            .entry(site.block)
-            .or_insert_with(|| pipelines.clone());
         let elements = pipelines[site.index].elements.clone();
         let tapped = &walked.script.pipelines[site.pipeline].tapped;
         let mut joined = Vec::with_capacity(elements.len() * 2 + 1);
@@ -620,7 +612,6 @@ fn instrument(
         };
         pipelines[site.index].elements = joined;
     }
-    originals
 }
 
 /// A call of the tap command with its index.
@@ -641,101 +632,6 @@ fn tap_element(
         pipe: None,
         expr: Expression::new(working_set, Expr::Call(Box::new(call)), span, Type::Any),
         redirection: None,
-    }
-}
-
-/// Compiles the script's blocks again, with their taps.
-struct Compiler<'a, 'b> {
-    working_set: &'a mut StateWorkingSet<'b>,
-    top: &'a mut Block,
-    /// Blocks from this one on are the parse's.
-    first_block: usize,
-    walked: &'a mut Walked,
-}
-
-impl Compiler<'_, '_> {
-    /// Compiles every block of the script that has IR of its own, its top
-    /// block too. A block that no longer compiles gets its own pipelines
-    /// back, or if it had no taps, those of the blocks inside it, since the
-    /// IR of a block holds that of an `if` or `for` body inside it. Then all
-    /// compile again, until all do.
-    fn compile(&mut self, mut originals: Originals) {
-        let blocks: Vec<BlockId> = (self.first_block..self.working_set.num_blocks())
-            .map(BlockId::new)
-            .filter(|id| {
-                let block = self.working_set.get_block(*id);
-                block.ir_block.is_some()
-                    && block
-                        .span
-                        .is_some_and(|span| self.walked.bounds.contains_span(span))
-            })
-            .collect();
-        loop {
-            let mut failed = Vec::new();
-            for id in &blocks {
-                match nu_engine::compile(self.working_set, self.working_set.get_block(*id)) {
-                    Ok(ir) => self.working_set.get_block_mut(*id).ir_block = Some(ir),
-                    Err(_) => failed.push(Some(*id)),
-                }
-            }
-            match nu_engine::compile(self.working_set, self.top) {
-                Ok(ir) => self.top.ir_block = Some(ir),
-                Err(_) => failed.push(None),
-            }
-            // Every failed block, not only the first: `|=` doesn't stop early
-            // as `||` would.
-            let mut restored = false;
-            for block in failed {
-                restored |= self.restore(&mut originals, block);
-            }
-            // Before the taps went in, every block compiled.
-            if !restored {
-                return;
-            }
-        }
-    }
-
-    /// Puts back the pipelines of `block`, or of the blocks inside it.
-    ///
-    /// # Returns
-    ///
-    /// Whether any were put back.
-    fn restore(&mut self, originals: &mut Originals, block: Option<BlockId>) -> bool {
-        let targets: Vec<Option<BlockId>> = if originals.contains_key(&block) {
-            vec![block]
-        } else {
-            let outer = self.span_of(block);
-            originals
-                .keys()
-                .filter(|inner| outer.contains_span(self.span_of(**inner)))
-                .copied()
-                .collect()
-        };
-        let mut restored = false;
-        for target in targets {
-            let Some(pipelines) = originals.remove(&target) else {
-                continue;
-            };
-            match target {
-                Some(id) => self.working_set.get_block_mut(id).pipelines = pipelines,
-                None => self.top.pipelines = pipelines,
-            }
-            for site in self.walked.sites.iter().filter(|site| site.block == target) {
-                self.walked.script.pipelines[site.pipeline]
-                    .tapped
-                    .fill(false);
-            }
-            restored = true;
-        }
-        restored
-    }
-
-    fn span_of(&self, block: Option<BlockId>) -> Span {
-        match block {
-            Some(id) => self.working_set.get_block(id).span,
-            None => self.top.span,
-        }
-        .unwrap_or_else(Span::unknown)
     }
 }
 
@@ -1871,47 +1767,6 @@ mod tests {
         let shown = shown(&run.events);
         assert_eq!(shown.len(), 1, "{shown:?}");
         assert!(shown[0].contains("built"), "{shown:?}");
-    }
-
-    #[test]
-    fn a_block_that_no_longer_compiles_gets_its_pipelines_back() {
-        let snapshot = crate::engine::test_snapshot();
-        let first_block = snapshot.engine_state.num_blocks();
-        let mut working_set = StateWorkingSet::new(&snapshot.engine_state);
-        let source = "def f [] { if true { [1] | length } }\nf";
-        let (block, mut walked) = parse_script(&mut working_set, &path(), source).expect("parses");
-        let any_command = working_set.find_decl(b"echo").expect("echo");
-        let mut top = Arc::unwrap_or_clone(block);
-        let mut originals = instrument(&mut working_set, &mut top, &walked, any_command);
-        let body = working_set
-            .find_decl(b"f")
-            .and_then(|decl| working_set.get_decl(decl).block_id())
-            .expect("f has a body");
-        let inner = walked.sites[0].block.expect("the if's body");
-        let tapped = working_set.get_block(inner).pipelines[0].elements.len();
-
-        // `f`'s body has no taps of its own, so those inside it go.
-        let restored = Compiler {
-            working_set: &mut working_set,
-            top: &mut top,
-            first_block,
-            walked: &mut walked,
-        }
-        .restore(&mut originals, Some(body));
-
-        assert!(restored);
-        assert_eq!(tapped, 5);
-        assert_eq!(working_set.get_block(inner).pipelines[0].elements.len(), 2);
-        assert!(
-            walked.script.pipelines[0]
-                .tapped
-                .iter()
-                .all(|tapped| !tapped)
-        );
-        assert!(
-            originals.contains_key(&None),
-            "the top block keeps its taps"
-        );
     }
 
     #[test]
