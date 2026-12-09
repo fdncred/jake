@@ -63,7 +63,10 @@ strings and math, or by name, such as `ls`, `open` and `sys`.
 A custom command is safe when everything in its body is, including the
 custom commands it calls. An alias is checked as the command it stands for.
 A Stage that writes, prints, waits, uses the network, or runs a plugin or an
-external program isn't safe, and neither is any Stage after it. Their chips
+external program isn't safe, and neither is any Stage after it. Neither is
+`history --clear`, nor a Stage that runs a closure it didn't write, such as
+`each $env.config.hooks.pre_prompt.0`, since that closure's code isn't there
+to check. Their chips
 say **run** instead of a count, and they run, with whatever they do, only
 when you click them.
 

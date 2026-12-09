@@ -14,12 +14,12 @@ use std::sync::atomic::AtomicBool;
 
 use nu_engine::eval_block_with_early_return;
 use nu_parser::{FlatShape, flatten_block, parse};
-use nu_protocol::ast::{Expr, Expression, Operator, Traverse as _};
+use nu_protocol::ast::{Argument, Block, Expr, Expression, Operator, Traverse as _};
 use nu_protocol::debugger::WithoutDebug;
 use nu_protocol::engine::{Command, CommandType, EngineState, Stack, StateWorkingSet};
 use nu_protocol::{
     BlockId, ByteStreamType, Category, DeclId, ENV_VARIABLE_ID, PipelineData, PipelineMetadata,
-    ShellError, Signals, Span, Type, Value,
+    ShellError, Signals, Span, SyntaxShape, Type, Value,
 };
 use thiserror::Error;
 
@@ -125,6 +125,10 @@ const DENIED: &[&str] = &[
     "export use",
     "export-env",
 ];
+
+/// Commands that run a closure given to them as a plain value, such as the
+/// replacement `update` takes, besides those whose signature asks for one.
+const RUN_CLOSURE_VALUES: &[&str] = &["update", "insert", "upsert", "default", "zip"];
 
 /// Keywords that put code behind a name the person may call later, so an
 /// agent could make a familiar command do something else.
@@ -407,8 +411,8 @@ fn split_from(engine_state: &EngineState, source: &str, fewest: usize) -> Option
         return None;
     }
     let local = |span: Span| local_range(span, base, source.len());
-    let hold = first_hold(&working_set, &block, base, source, hold_kind);
-    let record_hold = first_hold(&working_set, &block, base, source, record_kind);
+    let hold = first_hold(&working_set, &block, base, source, HOLDS);
+    let record_hold = first_hold(&working_set, &block, base, source, RECORDING_HOLDS);
     let stages: Vec<Stage> = elements
         .iter()
         .map(|element| {
@@ -443,7 +447,7 @@ fn split_from(engine_state: &EngineState, source: &str, fewest: usize) -> Option
 /// `None` when an Effect Probe can run all of it, or when it does not parse,
 /// which running it would report.
 pub fn blocker(engine_state: &EngineState, source: &str) -> Option<Hold> {
-    whole_source_hold(engine_state, source, block_kind)
+    whole_source_hold(engine_state, source, BLOCKS)
 }
 
 /// The first command in `source`, anywhere in it, whose changes outside
@@ -460,7 +464,7 @@ pub fn blocker(engine_state: &EngineState, source: &str) -> Option<Hold> {
 /// `None` when it changes nothing a probe can show, or when it does not
 /// parse.
 pub fn changer(engine_state: &EngineState, source: &str) -> Option<Hold> {
-    whole_source_hold(engine_state, source, change_kind)
+    whole_source_hold(engine_state, source, CHANGES)
 }
 
 /// How many of `pipeline`'s first Stages read the same as `earlier`'s,
@@ -502,7 +506,7 @@ pub fn probe_source(snapshot: &Snapshot, source: &str, cancel: Arc<AtomicBool>) 
     let base = working_set.next_span_start();
     let block = parse(&mut working_set, Some("probe"), source.as_bytes(), false);
     if !working_set.parse_errors.is_empty()
-        || first_hold(&working_set, &block, base, source, hold_kind).is_some()
+        || first_hold(&working_set, &block, base, source, HOLDS).is_some()
     {
         return None;
     }
@@ -523,20 +527,20 @@ pub fn probe_source(snapshot: &Snapshot, source: &str, cancel: Arc<AtomicBool>) 
     output.ok()
 }
 
-fn whole_source_hold(engine_state: &EngineState, source: &str, kind_of: KindOf) -> Option<Hold> {
+fn whole_source_hold(engine_state: &EngineState, source: &str, judge: Judge) -> Option<Hold> {
     let mut working_set = StateWorkingSet::new(engine_state);
     let base = working_set.next_span_start();
     let block = parse(&mut working_set, Some("effects"), source.as_bytes(), false);
     if !working_set.parse_errors.is_empty() {
         return None;
     }
-    first_hold(&working_set, &block, base, source, kind_of)
+    first_hold(&working_set, &block, base, source, judge)
 }
 
 /// The first part of an agent's `source` that waits for the person to
 /// approve it: what a Probe may not run without asking, less `print`, and
-/// besides that, a definition or a write to `$env`, which would outlive
-/// the call and could run code later without asking.
+/// besides that, a definition or a change to the environment, which would
+/// outlive the call and could run code later without asking.
 ///
 /// # Arguments
 ///
@@ -548,31 +552,7 @@ fn whole_source_hold(engine_state: &EngineState, source: &str, kind_of: KindOf) 
 /// `None` when it may run at once. A source that does not parse may: it
 /// stops at the parse error without running anything.
 pub fn agent_hold(engine_state: &EngineState, source: &str) -> Option<Hold> {
-    let mut working_set = StateWorkingSet::new(engine_state);
-    let base = working_set.next_span_start();
-    let block = parse(&mut working_set, Some("agent"), source.as_bytes(), false);
-    if !working_set.parse_errors.is_empty() {
-        return None;
-    }
-    let held = first_hold(&working_set, &block, base, source, agent_kind);
-    let env_write = block
-        .find_map(&working_set, &|expression: &Expression| {
-            if writes_env(expression) {
-                ControlFlow::Break(Some(expression.span))
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-        .map(|span| {
-            let range = local_range(span, base, source.len());
-            Hold {
-                at: range.start,
-                text: label(source.get(range).unwrap_or_default()),
-                kind: HoldKind::Environment,
-                inside: None,
-            }
-        });
-    held.into_iter().chain(env_write).min_by_key(|hold| hold.at)
+    whole_source_hold(engine_state, source, AGENT_HOLDS)
 }
 
 /// What [`agent_hold`] holds in a piece of parsed source.
@@ -586,6 +566,23 @@ fn agent_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKi
         }
     }
     hold_kind(working_set, shape)
+}
+
+/// What [`agent_hold`] holds in an expression, and where: a change to the
+/// Session's environment, which outlives the call, and what
+/// [`hidden_effect`] finds.
+fn agent_effect(
+    working_set: &StateWorkingSet,
+    expression: &Expression,
+) -> Option<(Span, HoldKind)> {
+    let hides_env = matches!(
+        &expression.expr,
+        Expr::Call(call) if working_set.get_decl(call.decl_id).name() == "hide-env"
+    );
+    if hides_env || writes_env(expression) {
+        return Some((expression.span, HoldKind::Environment));
+    }
+    hidden_effect(working_set, expression)
 }
 
 /// Whether `expression` assigns to `$env` or a path in it, such as
@@ -606,30 +603,138 @@ fn writes_env(expression: &Expression) -> bool {
     }
 }
 
+/// What a call does that its command alone doesn't show, and where:
+/// `history --clear`, which deletes the history, or a closure it runs that
+/// comes from a variable, a path or a subexpression, whose code is not in
+/// the source.
+fn hidden_effect(
+    working_set: &StateWorkingSet,
+    expression: &Expression,
+) -> Option<(Span, HoldKind)> {
+    let Expr::Call(call) = &expression.expr else {
+        return None;
+    };
+    let command = working_set.get_decl(call.decl_id);
+    if command.name() == "history" && call.get_named_arg("clear").is_some() {
+        return Some((expression.span, HoldKind::Effects));
+    }
+    let signature = command.signature();
+    let runs_values = RUN_CLOSURE_VALUES.contains(&command.name());
+    let mut position = 0;
+    call.arguments.iter().find_map(|argument| {
+        let (runs, value) = match argument {
+            Argument::Positional(value) | Argument::Unknown(value) => {
+                let runs = signature.get_positional(position).is_some_and(|parameter| {
+                    takes_closure(&parameter.shape)
+                        || (runs_values && matches!(parameter.shape, SyntaxShape::Any))
+                });
+                position += 1;
+                (runs, value)
+            }
+            Argument::Named((name, _, Some(value))) => {
+                let runs = signature
+                    .get_long_flag(&name.item)
+                    .and_then(|flag| flag.arg)
+                    .is_some_and(|shape| takes_closure(&shape));
+                (runs, value)
+            }
+            Argument::Named((_, _, None)) | Argument::Spread(_) => return None,
+        };
+        (runs && may_be_closure(value)).then_some((value.span, HoldKind::Closure))
+    })
+}
+
+/// Whether an argument of `shape` is a closure the command runs.
+fn takes_closure(shape: &SyntaxShape) -> bool {
+    match shape {
+        SyntaxShape::Closure(_) | SyntaxShape::Block => true,
+        SyntaxShape::OneOf(shapes) => shapes.iter().any(takes_closure),
+        _ => false,
+    }
+}
+
+/// Whether `value` may be a closure whose code is not in the source: a
+/// variable, a path into one or a subexpression, of no type known to be
+/// something else.
+fn may_be_closure(value: &Expression) -> bool {
+    matches!(value.ty, Type::Any | Type::Closure)
+        && matches!(
+            value.expr,
+            Expr::Var(_) | Expr::FullCellPath(_) | Expr::Subexpression(_) | Expr::Collect(..)
+        )
+}
+
+/// What an expression does that changes nothing an Effect Probe records.
+fn no_effect(_: &StateWorkingSet, _: &Expression) -> Option<(Span, HoldKind)> {
+    None
+}
+
 /// A span of a parse as a byte range of `source`, which starts at `base`.
 fn local_range(span: Span, base: usize, len: usize) -> Range<usize> {
     span.start.saturating_sub(base)..span.end.saturating_sub(base).min(len)
 }
 
-/// What `kind_of` says each piece of a parse is, decides where it is first
-/// held, looking through the bodies of the custom commands it calls.
-type KindOf = fn(&StateWorkingSet, &FlatShape) -> Option<HoldKind>;
+/// Decides where a parse is first held, looking through the bodies of the
+/// custom commands it calls: `shape` says what each flattened piece of it
+/// is, and `expression` what a call or an assignment does that its
+/// commands alone don't show, and where.
+#[derive(Clone, Copy)]
+struct Judge {
+    shape: fn(&StateWorkingSet, &FlatShape) -> Option<HoldKind>,
+    expression: fn(&StateWorkingSet, &Expression) -> Option<(Span, HoldKind)>,
+}
 
-/// The first part of a parsed source that `kind_of` holds.
+/// What a Probe may not run without asking.
+const HOLDS: Judge = Judge {
+    shape: hold_kind,
+    expression: hidden_effect,
+};
+
+/// What a recording Probe must still ask before running.
+const RECORDING_HOLDS: Judge = Judge {
+    shape: record_kind,
+    expression: hidden_effect,
+};
+
+/// What not even an Effect Probe may run.
+const BLOCKS: Judge = Judge {
+    shape: block_kind,
+    expression: hidden_effect,
+};
+
+/// What changes things outside jake that an Effect Probe records.
+const CHANGES: Judge = Judge {
+    shape: change_kind,
+    expression: no_effect,
+};
+
+/// What waits for the person to approve an agent's call.
+const AGENT_HOLDS: Judge = Judge {
+    shape: agent_kind,
+    expression: agent_effect,
+};
+
+/// The first part of a parsed source that `judge` holds.
 fn first_hold(
     working_set: &StateWorkingSet,
-    block: &nu_protocol::ast::Block,
+    block: &Block,
     base: usize,
     source: &str,
-    kind_of: KindOf,
+    judge: Judge,
 ) -> Option<Hold> {
     let mut bodies = HashMap::new();
-    flatten_block(working_set, block)
+    let by_shape = flatten_block(working_set, block)
         .into_iter()
         .filter_map(|(span, shape)| {
-            hold_at(working_set, &shape, &mut bodies, kind_of)
+            hold_at(working_set, &shape, &mut bodies, judge)
                 .map(|(kind, inside)| (span, kind, inside))
         })
+        .collect::<Vec<_>>();
+    let by_expression =
+        first_effect(working_set, block, judge).map(|(span, kind)| (span, kind, None));
+    by_shape
+        .into_iter()
+        .chain(by_expression)
         .min_by_key(|(span, ..)| span.start)
         .map(|(span, kind, inside)| {
             let range = local_range(span, base, source.len());
@@ -661,17 +766,17 @@ fn hold_at(
     working_set: &StateWorkingSet,
     shape: &FlatShape,
     bodies: &mut HashMap<BlockId, Option<Span>>,
-    kind_of: KindOf,
+    judge: Judge,
 ) -> Option<(HoldKind, Option<Span>)> {
     if let FlatShape::InternalCall(decl) = shape
         && let Some(body) = custom_body(working_set, *decl)
     {
         let inside = *bodies
             .entry(body)
-            .or_insert_with(|| hold_inside(working_set, body, kind_of));
+            .or_insert_with(|| hold_inside(working_set, body, judge));
         return inside.map(|inside| (HoldKind::Custom, Some(inside)));
     }
-    kind_of(working_set, shape).map(|kind| (kind, None))
+    (judge.shape)(working_set, shape).map(|kind| (kind, None))
 }
 
 /// The body of `decl` when it is a custom command. Only commands defined
@@ -681,9 +786,9 @@ fn custom_body(working_set: &StateWorkingSet, decl: DeclId) -> Option<BlockId> {
 }
 
 /// The first thing in a custom command's body, or in the body of a custom
-/// command it calls in turn, that `kind_of` holds; `None` when it holds
+/// command it calls in turn, that `judge` holds; `None` when it holds
 /// nothing there.
-fn hold_inside(working_set: &StateWorkingSet, body: BlockId, kind_of: KindOf) -> Option<Span> {
+fn hold_inside(working_set: &StateWorkingSet, body: BlockId, judge: Judge) -> Option<Span> {
     // Each body is read once, so a command that calls itself, directly or
     // through another, ends the walk.
     let mut seen = HashSet::from([body]);
@@ -696,12 +801,31 @@ fn hold_inside(working_set: &StateWorkingSet, body: BlockId, kind_of: KindOf) ->
                 if seen.insert(callee) {
                     pending.push(callee);
                 }
-            } else if kind_of(working_set, &shape).is_some() {
+            } else if (judge.shape)(working_set, &shape).is_some() {
                 return Some(span);
             }
         }
+        if let Some((span, _)) = first_effect(working_set, working_set.get_block(body), judge) {
+            return Some(span);
+        }
     }
     None
+}
+
+/// The first expression in `block`, nested blocks and all, that `judge`
+/// holds, and where in it.
+fn first_effect(
+    working_set: &StateWorkingSet,
+    block: &Block,
+    judge: Judge,
+) -> Option<(Span, HoldKind)> {
+    block.find_map(
+        working_set,
+        &|expression| match (judge.expression)(working_set, expression) {
+            Some(found) => ControlFlow::Break(Some(found)),
+            None => ControlFlow::Continue(()),
+        },
+    )
 }
 
 /// What a piece of parsed source is when it runs something a Probe may not
@@ -1108,7 +1232,7 @@ mod tests {
     fn an_agent_runs_only_what_reads_and_computes_without_asking() {
         let snapshot = with_defs(
             "def saver [] { 'x' | save -f out.txt }\ndef reader [] { ls | length }\n\
-             alias ll = ls -l\nalias zap = rm -f a.txt",
+             def forget [] { history --clear }\nalias ll = ls -l\nalias zap = rm -f a.txt",
         );
         let held = |source: &str| {
             agent_hold(&snapshot.engine_state, source).map(|hold| (hold.kind, hold.text))
@@ -1123,6 +1247,9 @@ mod tests {
             "open data.csv | where size > 1kb",
             "$env.HOME",
             "with-env {A: 1} { $env.A }",
+            "history | length",
+            "[1 2] | each {|x| $x * 2 }",
+            "let n = 3; [[a]; [1]] | update a $n",
             // It stops at the parse error and runs nothing.
             "ls | where (",
         ];
@@ -1130,6 +1257,27 @@ mod tests {
             assert_eq!(held(source), None, "{source}");
         }
         let cases = [
+            ("history --clear", HoldKind::Effects, "history --clear"),
+            ("history -c | length", HoldKind::Effects, "history -c"),
+            ("forget", HoldKind::Custom, "forget"),
+            ("hide-env PATH", HoldKind::Environment, "hide-env"),
+            (
+                "[[a]; [1]] | update a $env.config.hooks.pre_prompt.0",
+                HoldKind::Closure,
+                "$env",
+            ),
+            ("[1] | each $in", HoldKind::Closure, "$in"),
+            ("let r = {f: {|| 1}}; do $r.f", HoldKind::Closure, "$r.f"),
+            (
+                "do $env.config.hooks.pre_prompt.0",
+                HoldKind::Closure,
+                "$env",
+            ),
+            (
+                "[1] | each $env.config.hooks.pre_prompt.0",
+                HoldKind::Closure,
+                "$env",
+            ),
             ("ls | save -f a.txt", HoldKind::Effects, "save"),
             ("'x' o> a.txt", HoldKind::Redirection, "o>"),
             ("^git status", HoldKind::External, "git"),
@@ -1428,6 +1576,8 @@ mod tests {
         let effects = hold("[1 2] | to json | save -f x.json | ignore");
         let in_a_closure = hold("[1 2] | each {|x| $x | save -f x.txt } | length");
         let none = hold("[3 1 2] | sort | first 2");
+        let clears_history = hold("history --clear | length");
+        let reads_history = hold("history | length");
 
         assert!(
             external
@@ -1436,6 +1586,11 @@ mod tests {
         assert_eq!(effects, Some((HoldKind::Effects, "save".to_string())));
         assert_eq!(in_a_closure, Some((HoldKind::Effects, "save".to_string())));
         assert_eq!(none, None);
+        assert_eq!(
+            clears_history,
+            Some((HoldKind::Effects, "history --clear".to_string()))
+        );
+        assert_eq!(reads_history, None);
     }
 
     #[test]

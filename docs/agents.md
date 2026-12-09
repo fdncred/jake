@@ -34,16 +34,23 @@ running, or Agents is off, it exits saying so.
 
 The agent has one tool, `evaluate`, named as Nushell's own `nu --mcp` names
 it. Source that only reads and computes runs at once, by the same rule that
-lets [Stages](stages.md) run without asking. Two more things wait for you,
-since they outlive the call:
+lets [Stages](stages.md) run without asking. That rule also waits on
+`history --clear`, and on a closure the source runs but didn't write, such
+as `do $env.config.hooks.pre_prompt.0`, since its code could do anything.
+Two more things wait for you, since they outlive the call:
 
 - Definitions: `def`, `alias`, `extern` and `module`. A `def ls` would
   change what your next `ls` does.
-- Writes to `$env`. `$env.config.hooks` and `$env.PROMPT_COMMAND` can hold
-  code that runs at the next prompt.
+- Changes to the environment: writes to `$env` and `hide-env`.
+  `$env.config.hooks` and `$env.PROMPT_COMMAND` can hold code that runs at
+  the next prompt.
 
 `print` runs at once; its text shows in the agent's Entry. Calls wait while
 anything runs, so each is judged on the Session it will run on.
+
+Reading is not gated. An agent can read any file you can, your
+environment and your history, and gets back what it read. Turn Agents on
+only for agents you would let read them.
 
 ## The card
 
