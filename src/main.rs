@@ -5,27 +5,36 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::time::Duration;
 
-use gpui::component::{Root, TitleBar};
-use gpui::{
-    App, AppContext as _, AssetSource, SharedString, TitlebarOptions, WindowBounds, WindowOptions,
-    point, px, size,
-};
+use gpui::component::Root;
+use gpui::{App, AppContext as _, AssetSource, Entity, SharedString, WindowHandle};
 use jake::engine::BootOptions;
 use jake::icon;
+use jake::launch::{self, LaunchError};
 use jake::settings::Settings;
 use jake::ui::{Look, MonoFonts, Workspace, actions};
 
 gpui::assets::icon_assets!(
     ExtraIcons,
     [
+        ArrowDownToLine,
+        ArrowDownWideNarrow,
+        ArrowUpNarrowWide,
         BookOpen,
+        Bot,
+        Braces,
         ChartColumn,
         CodeXml,
+        Combine,
+        Database,
         Copy,
         Download,
         Eraser,
         FolderOpen,
+        Funnel,
+        GitBranch,
         GitCompare,
         LoaderCircle,
         Maximize2,
@@ -33,11 +42,18 @@ gpui::assets::icon_assets!(
         Moon,
         PanelRight,
         Pencil,
+        Play,
+        Rewind,
         RotateCcw,
+        Route,
         Settings2,
+        Sigma,
         Square,
         Sun,
+        Undo2,
+        Waypoints,
         Workflow,
+        Zap,
     ]
 );
 
@@ -79,9 +95,59 @@ fn logger_for(rust_log: Option<&str>) -> env_logger::Builder {
     logger
 }
 
+/// jake's logger: `RUST_LOG`'s, less gpui's reports of a window event that
+/// arrived after its window closed.
+struct Quiet(env_logger::Logger);
+
+impl log::Log for Quiet {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !for_closed_window(record) {
+            self.0.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+/// Whether `record` is gpui saying that a window whose event it was to
+/// handle is gone. A window's close button queues the window's removal,
+/// then the window loses focus, which queues telling it so; that runs after
+/// the removal and finds no window. Nothing is wrong, but gpui logs it as
+/// an error.
+fn for_closed_window(record: &log::Record) -> bool {
+    // gpui logs these with no target, so only they need formatting.
+    record.target().is_empty() && {
+        let message = record.args().to_string();
+        message.starts_with("handling ") && message.ends_with(": window not found")
+    }
+}
+
 fn main() {
+    // An agent's MCP server: a relay to the running window that writes
+    // nothing but the protocol to stdout, so it goes before jake's own
+    // console and stream handling.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "mcp") {
+        if let Err(err) = jake::agent::relay() {
+            eprintln!("jake mcp: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(windows)]
     jake::console::attach_hidden();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let launched = launch::entries(std::env::args_os().skip(1), &cwd);
+    // Before the redirect, which would send it into the transcript.
+    if launched == Err(LaunchError::Help) {
+        print!("{}", launch::USAGE);
+        return;
+    }
     // Redirect first, so log messages go to the original stderr and not
     // into the transcript.
     let original_stderr = jake::stdio::redirect();
@@ -89,83 +155,126 @@ fn main() {
     if let Some(stderr) = original_stderr {
         logger.target(env_logger::Target::Pipe(Box::new(stderr)));
     }
-    logger.init();
+    let logger = logger.build();
+    log::set_max_level(logger.filter());
+    // It fails only when a logger is already set, and none is yet.
+    let _ = log::set_boxed_logger(Box::new(Quiet(logger)));
+    let launched = launched.unwrap_or_else(|err| {
+        log::error!("{err}");
+        std::process::exit(2);
+    });
     let settings = Settings::load().unwrap_or_else(|err| {
         log::error!("{err}; using the default settings");
         Settings::default()
     });
 
-    gpui::application()
-        .with_assets(AppAssets)
-        .run(move |cx: &mut App| {
-            gpui::init(cx);
-            actions::bind_keys(cx);
-            let mono = MonoFonts::installed(&settings.mono_font, cx);
-            cx.set_global(Look::new(&settings, false, &mono));
-            actions::install_menus(&settings, &mono.choices, cx);
-            cx.on_action(|_: &actions::Quit, cx| cx.quit());
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let snapshot =
-                cfg!(feature = "snapshot") && std::env::var_os("JAKE_SNAPSHOT").is_some();
-            if !snapshot {
-                cx.activate(true);
+    // macOS sends the documents it asks jake to open as file URLs, before
+    // the window may exist; they wait here until nushell is ready.
+    let (opened_sender, opened) = async_channel::unbounded();
+    let application = gpui::application().with_assets(AppAssets);
+    application.on_open_urls(move |urls| {
+        for url in urls {
+            let _ = opened_sender.try_send(url);
+        }
+    });
+    application.run(move |cx: &mut App| {
+        gpui::init(cx);
+        actions::bind_keys(cx);
+        let mono = MonoFonts::installed(&settings.mono_font, cx);
+        cx.set_global(Look::new(&settings, false, &mono));
+        actions::install_menus(&settings, &mono.choices, cx);
+        cx.on_action(|_: &actions::Quit, cx| cx.quit());
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
             }
-            #[cfg(target_os = "macos")]
-            icon::set_dock_icon();
-            // Off the main thread: it reads and maybe writes a few files.
-            #[cfg(target_os = "linux")]
-            if !snapshot {
-                std::thread::spawn(icon::install_desktop_entry);
-            }
+        })
+        .detach();
+        let snapshot = cfg!(feature = "snapshot") && std::env::var_os("JAKE_SNAPSHOT").is_some();
+        if !snapshot {
+            cx.activate(true);
+        }
+        #[cfg(target_os = "macos")]
+        icon::set_dock_icon();
+        // Off the main thread: it reads and maybe writes a few files.
+        #[cfg(target_os = "linux")]
+        if !snapshot {
+            std::thread::spawn(icon::install_desktop_entry);
+        }
 
-            // Development snapshots must not write to the user's history.
-            let boot = BootOptions {
-                use_history: !snapshot,
-                ..BootOptions::default()
-            };
-            let options = WindowOptions {
-                focus: !snapshot,
-                window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(780.)), cx)),
-                window_min_size: Some(size(px(560.), px(360.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("jake".into()),
-                    traffic_light_position: Some(point(px(12.), px(14.))),
-                    ..TitleBar::title_bar_options()
-                }),
-                app_id: Some(icon::APP_ID.into()),
-                #[cfg(target_os = "linux")]
-                icon: icon::window_icon(),
-                ..TitleBar::window_options()
-            };
-            let workspace = std::rc::Rc::new(std::cell::RefCell::new(None));
-            let keep = workspace.clone();
-            let opened = cx.open_window(options, move |window, cx| {
-                let view = cx.new(|cx| {
-                    Workspace::new(settings, boot, window, cx).unwrap_or_else(|err| {
-                        log::error!("could not start nushell: {err}");
-                        std::process::exit(1);
-                    })
-                });
-                *keep.borrow_mut() = Some(view.clone());
-                cx.new(|cx| Root::new(view, window, cx))
+        // Development snapshots must not write to the user's history.
+        let boot = BootOptions {
+            use_history: !snapshot,
+            ..BootOptions::default()
+        };
+        let options = jake::ui::window_options(None, !snapshot, cx);
+        let workspace = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let keep = workspace.clone();
+        let opened_window = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                Workspace::new(settings, boot, window, cx).unwrap_or_else(|err| {
+                    log::error!("could not start nushell: {err}");
+                    std::process::exit(1);
+                })
             });
-            match (opened, workspace.borrow_mut().take()) {
-                (Ok(_handle), Some(_workspace)) => {
-                    #[cfg(feature = "snapshot")]
-                    snapshot::start(_handle, _workspace, cx);
-                }
-                (Err(err), _) => {
-                    log::error!("could not open the window: {err:#}");
-                    cx.quit();
-                }
-                (Ok(_), None) => cx.quit(),
-            }
+            *keep.borrow_mut() = Some(view.clone());
+            cx.new(|cx| Root::new(view, window, cx))
         });
+        match (opened_window, workspace.borrow_mut().take()) {
+            (Ok(handle), Some(workspace)) => {
+                #[cfg(feature = "snapshot")]
+                snapshot::start(handle, workspace.clone(), cx);
+                run_launched(handle, workspace, launched, opened, cx);
+            }
+            (Err(err), _) => {
+                log::error!("could not open the window: {err:#}");
+                cx.quit();
+            }
+            (Ok(_), None) => cx.quit(),
+        }
+    });
+}
+
+/// Runs the Entries the command line asked for, then those that open each
+/// file the platform asks jake to open, each once nushell is idle.
+fn run_launched(
+    handle: WindowHandle<Root>,
+    workspace: Entity<Workspace>,
+    launched: Vec<launch::Launched>,
+    opened: async_channel::Receiver<String>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let mut pending = VecDeque::from(launched);
+        loop {
+            if pending.is_empty() {
+                let Ok(url) = opened.recv().await else {
+                    break;
+                };
+                pending.extend(launch::from_url(&url));
+                continue;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            if !workspace.read_with(cx, |workspace, _| workspace.idle()) {
+                continue;
+            }
+            let Some(launched) = pending.pop_front() else {
+                continue;
+            };
+            let workspace = workspace.clone();
+            let _ = handle.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| match launched.watched {
+                    true => workspace.run_watched(launched.source, window, cx),
+                    false => {
+                        workspace.run(launched.source, window, cx);
+                    }
+                });
+            });
+        }
+    })
+    .detach();
 }
 
 /// Saves a picture of the window, for checking the design without a person
@@ -187,12 +296,24 @@ mod snapshot {
     };
     use jake::ui::Workspace;
 
+    /// With `JAKE_SNAPSHOT_WINDOW=last`, the newest window, such as one a
+    /// click opened to branch, which then takes the keys and the picture;
+    /// otherwise the first.
+    fn newest(first: WindowHandle<Root>, cx: &mut gpui::AsyncApp) -> WindowHandle<Root> {
+        std::env::var("JAKE_SNAPSHOT_WINDOW")
+            .is_ok_and(|which| which == "last")
+            .then(|| cx.update(|cx| cx.windows().last().and_then(|last| last.downcast())))
+            .flatten()
+            .unwrap_or(first)
+    }
+
     /// Types `JAKE_SNAPSHOT_KEYS`, keystrokes such as `: q enter`, into the
     /// focused view, then gives what they started a moment to finish.
     async fn type_keys(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
         let Ok(keys) = std::env::var("JAKE_SNAPSHOT_KEYS") else {
             return;
         };
+        let handle = newest(handle, cx);
         // `parse` wants text that lives for the whole program.
         for key in keys.leak().split_whitespace() {
             let Ok(keystroke) = gpui::Keystroke::parse(key) else {
@@ -209,12 +330,6 @@ mod snapshot {
         cx.background_executor()
             .timer(Duration::from_millis(1200))
             .await;
-    }
-
-    /// The four numbers in the environment variable `name`, such as
-    /// `x1,y1,x2,y2`, or `None` when it is unset or malformed.
-    fn four_numbers(name: &str) -> Option<[f32; 4]> {
-        four_in(name, &std::env::var(name).ok()?)
     }
 
     /// The four comma-separated numbers in `spec`, or `None`, saying so,
@@ -262,35 +377,47 @@ mod snapshot {
     }
 
     /// Drags the mouse from one point to another, as `JAKE_SNAPSHOT_DRAG`
-    /// gives them: `x1,y1,x2,y2` in window coordinates.
+    /// gives them: `x1,y1,x2,y2` in window coordinates, with alt held for
+    /// `x1,y1,x2,y2,alt`. It moves there in steps, as a hand does, since a
+    /// drag starts on the first move and only later ones move what it drags.
     async fn drag(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
-        let Some([x1, y1, x2, y2]) = four_numbers("JAKE_SNAPSHOT_DRAG") else {
+        let Ok(spec) = std::env::var("JAKE_SNAPSHOT_DRAG") else {
+            return;
+        };
+        let (numbers, alt) = match spec.strip_suffix(",alt") {
+            Some(numbers) => (numbers, true),
+            None => (spec.as_str(), false),
+        };
+        let Some([x1, y1, x2, y2]) = four_in("JAKE_SNAPSHOT_DRAG", numbers) else {
             return;
         };
         let (from, to) = (point(px(x1), px(y1)), point(px(x2), px(y2)));
         let button = MouseButton::Left;
-        let modifiers = Modifiers::default();
-        let steps = [
-            PlatformInput::MouseDown(MouseDownEvent {
-                button,
-                position: from,
-                modifiers,
-                click_count: 1,
-                first_mouse: false,
-            }),
+        let modifiers = Modifiers {
+            alt,
+            ..Modifiers::default()
+        };
+        let moves = (1..=4).map(|step| {
             PlatformInput::MouseMove(MouseMoveEvent {
-                position: to,
+                position: from + (to - from) * (step as f32 / 4.),
                 pressed_button: Some(button),
                 modifiers,
-            }),
-            PlatformInput::MouseUp(MouseUpEvent {
-                button,
-                position: to,
-                modifiers,
-                click_count: 1,
-            }),
-        ];
-        for event in steps {
+            })
+        });
+        let down = PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        });
+        let up = PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            modifiers,
+            click_count: 1,
+        });
+        for event in std::iter::once(down).chain(moves).chain([up]) {
             let _ = cx.update_window(handle.into(), |_, window, cx| {
                 window.render_frame(cx);
                 window.dispatch_event(event, cx);
@@ -301,12 +428,13 @@ mod snapshot {
         }
     }
 
-    /// Clicks at each point `JAKE_SNAPSHOT_CLICKS` gives, as `x,y;x,y` in
-    /// window coordinates, with the left button or, for `x,y,right`, the
-    /// right one; `x,y,hover` only moves the mouse there. It waits after
-    /// each for what it starts.
-    async fn clicks(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
-        let Ok(spec) = std::env::var("JAKE_SNAPSHOT_CLICKS") else {
+    /// Clicks at each point the environment variable `name` gives, as
+    /// `x,y;x,y` in window coordinates, with the left button or, for
+    /// `x,y,right`, the right one; `x,y,hover` only moves the mouse there,
+    /// and `x,y,althover` does with alt held. It waits after each for what
+    /// it starts.
+    async fn clicks(handle: WindowHandle<Root>, name: &str, cx: &mut gpui::AsyncApp) {
+        let Ok(spec) = std::env::var(name) else {
             return;
         };
         for click in spec.split(';') {
@@ -319,30 +447,38 @@ mod snapshot {
                 return;
             };
             let position = point(px(x), px(y));
-            let (button, press) = match parts.next() {
-                Some("right") => (MouseButton::Right, true),
-                Some("hover") => (MouseButton::Left, false),
-                Some(_) | None => (MouseButton::Left, true),
+            // A click may open a window, such as the Pipeline Designer,
+            // which the next click lands in.
+            let handle = newest(handle, cx);
+            let kind = parts.next();
+            let (button, presses) = match kind {
+                Some("right") => (MouseButton::Right, 1),
+                Some("hover" | "althover") => (MouseButton::Left, 0),
+                Some("double") => (MouseButton::Left, 2),
+                Some(_) | None => (MouseButton::Left, 1),
             };
-            let modifiers = Modifiers::default();
+            let modifiers = Modifiers {
+                alt: kind == Some("althover"),
+                ..Modifiers::default()
+            };
             let mut events = vec![PlatformInput::MouseMove(MouseMoveEvent {
                 position,
                 pressed_button: None,
                 modifiers,
             })];
-            if press {
+            for click_count in 1..=presses {
                 events.push(PlatformInput::MouseDown(MouseDownEvent {
                     button,
                     position,
                     modifiers,
-                    click_count: 1,
+                    click_count,
                     first_mouse: false,
                 }));
                 events.push(PlatformInput::MouseUp(MouseUpEvent {
                     button,
                     position,
                     modifiers,
-                    click_count: 1,
+                    click_count,
                 }));
             }
             for event in events {
@@ -360,9 +496,18 @@ mod snapshot {
     /// Does what the snapshot's environment asks of the mouse and keys.
     async fn interact(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
         scroll(handle, cx).await;
-        drag(handle, cx).await;
-        clicks(handle, cx).await;
+        // Following the newest window, a click opens the window the drag
+        // is for, so the clicks go first.
+        if std::env::var("JAKE_SNAPSHOT_WINDOW").is_ok_and(|which| which == "last") {
+            clicks(handle, "JAKE_SNAPSHOT_CLICKS", cx).await;
+            drag(newest(handle, cx), cx).await;
+        } else {
+            drag(handle, cx).await;
+            clicks(handle, "JAKE_SNAPSHOT_CLICKS", cx).await;
+        }
         type_keys(handle, cx).await;
+        // Clicks after the keys, such as on a box after editing another.
+        clicks(handle, "JAKE_SNAPSHOT_LATER_CLICKS", cx).await;
     }
 
     pub fn start(handle: WindowHandle<Root>, workspace: Entity<Workspace>, cx: &mut App) {
@@ -439,6 +584,21 @@ mod snapshot {
                     .timer(Duration::from_millis(200))
                     .await;
             }
+            // With `JAKE_SNAPSHOT_WAIT=ms`, the window waits that long
+            // before the clicks and keys, for something outside it, such
+            // as an agent, to act.
+            if let Some(wait) = std::env::var("JAKE_SNAPSHOT_WAIT")
+                .ok()
+                .and_then(|ms| ms.parse().ok())
+            {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait))
+                    .await;
+                for _ in 0..2 {
+                    let _ =
+                        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx));
+                }
+            }
             // With `JAKE_SNAPSHOT_PROMPT`, that text is put in the prompt
             // before the clicks and keys.
             if let Ok(text) = std::env::var("JAKE_SNAPSHOT_PROMPT") {
@@ -467,6 +627,7 @@ mod snapshot {
             cx.background_executor()
                 .timer(Duration::from_millis(900))
                 .await;
+            let handle = newest(handle, cx);
             // An unfocused window does not redraw on its own; draw a frame
             // with what the transcript holds now, twice so lists settle.
             // `update_window` lends the window without leasing its root
@@ -524,5 +685,24 @@ mod tests {
         assert!(logs(&quiet, "jake::ui", Level::Warn));
         assert!(!logs(&quiet, "jake::ui", Level::Info));
         assert!(logs(&asked, PARSER, Level::Error));
+    }
+
+    #[test]
+    fn only_gpui_reports_of_a_closed_window_are_dropped() {
+        let closed = "handling active status change for window WindowId(2v1): window not found";
+        let drops = |target: &str, message: &str| {
+            for_closed_window(
+                &log::Record::builder()
+                    .level(Level::Error)
+                    .target(target)
+                    .args(format_args!("{message}"))
+                    .build(),
+            )
+        };
+
+        assert!(drops("", closed));
+        assert!(!drops("jake::ui", closed));
+        assert!(!drops("", "could not open the window"));
+        assert!(!drops("", "reading the clipboard: window not found"));
     }
 }

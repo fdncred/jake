@@ -14,7 +14,7 @@ use nu_parser::parse;
 use nu_protocol::debugger::WithoutDebug;
 use nu_protocol::engine::StateWorkingSet;
 use nu_protocol::{
-    ByteStream, ByteStreamType, HistoryFileFormat, ListStream, OutDest, PipelineMetadata,
+    ByteStream, ByteStreamType, HistoryFileFormat, ListStream, OutDest, PipelineMetadata, Signals,
     format_cli_error,
 };
 use reedline::{
@@ -24,9 +24,11 @@ use reedline::{
 
 use super::boot::{self, BootOptions};
 use super::commands::{add_table_text, opens_as_text, table_lines};
-use super::{Bridge, EngineEvent, Finished, Prompt, Ready, Snapshot, Status, prompt, terminal};
+use super::{
+    Bridge, EngineEvent, Finished, Prompt, Ready, Restored, Snapshot, Status, prompt, terminal,
+};
 use crate::ansi;
-use crate::format::{ColumnSet, Formatter};
+use crate::format::{ColumnSet, Formatter, base_value};
 use crate::model::{Block, BlockId, Body, EntryId, TableRequest};
 
 /// History entries the UI keeps for Up and Down.
@@ -46,6 +48,9 @@ pub(crate) struct Session {
     hostname: Option<String>,
     /// The Block that shows the running Entry's result, once there is one.
     result: Option<BlockId>,
+    /// Whether jake turned `rm.always_trash` on over the config's `false`,
+    /// so turning the setting off gives the config its own value back.
+    forced_trash: bool,
 }
 
 impl Session {
@@ -61,6 +66,48 @@ impl Session {
     ) -> Result<Self> {
         let mut stack = Stack::new();
         let engine_state = boot::boot(&options, interrupt, bridge.clone(), &mut stack)?;
+        Ok(Self::start(
+            engine_state,
+            stack,
+            bridge,
+            options.use_history,
+        ))
+    }
+
+    /// Starts a session on a copy of another's snapshot, as it was then,
+    /// and tells the UI it is ready. It gets its own interrupt flag and job
+    /// table, so Stop and `job list` are its own, and jake's commands find
+    /// its Bridge through the job table. `stor`, plugin processes and
+    /// files are the same ones the first session has.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - The session to start from.
+    /// * `interrupt` - Set to stop what this session runs.
+    /// * `bridge` - Where this session's events go.
+    /// * `use_history` - Whether to read and write `nu`'s history file.
+    pub(crate) fn branch(
+        snapshot: &Snapshot,
+        interrupt: Arc<AtomicBool>,
+        bridge: Arc<Bridge>,
+        use_history: bool,
+    ) -> Self {
+        let mut engine_state = snapshot.engine_state.as_ref().clone();
+        engine_state.set_signals(Signals::new(interrupt));
+        engine_state.jobs = Arc::default();
+        Bridge::register_branch(&engine_state, &bridge);
+        let stack = snapshot.stack.as_ref().clone();
+        Self::start(engine_state, stack, bridge, use_history)
+    }
+
+    /// The session around a built engine, once it has read history and
+    /// told the UI it is ready.
+    fn start(
+        engine_state: EngineState,
+        stack: Stack,
+        bridge: Arc<Bridge>,
+        use_history: bool,
+    ) -> Self {
         let mut session = Self {
             engine_state,
             stack,
@@ -68,24 +115,33 @@ impl Session {
             history: None,
             hostname: None,
             result: None,
+            forced_trash: false,
         };
-        let history = if options.use_history {
+        let history = if use_history {
             session.hostname = sysinfo::System::host_name().ok();
             session.open_history()
         } else {
             Vec::new()
         };
-        let prompt = session.prepare_prompt();
-        let ready = Ready {
-            prompt: prompt.clone(),
-            snapshot: session.snapshot(),
-            cwd: session.cwd(),
-            history,
-            nu_version: boot::nu_version(),
-        };
-        session.bridge.send(EngineEvent::Ready(Box::new(ready)));
-        session.send_newer_prompt(&prompt);
-        Ok(session)
+        session.announce(|prompt, snapshot, cwd| {
+            EngineEvent::Ready(Box::new(Ready {
+                prompt,
+                snapshot,
+                cwd,
+                history,
+                nu_version: boot::nu_version(),
+            }))
+        });
+        session
+    }
+
+    /// Draws the prompt for the session as it now is and sends the event
+    /// `event` makes of it, the session and the working directory.
+    fn announce(&mut self, event: impl FnOnce(Prompt, Snapshot, String) -> EngineEvent) {
+        let prompt = self.prepare_prompt();
+        let sent = event(prompt.clone(), self.snapshot(), self.cwd());
+        self.bridge.send(sent);
+        self.send_newer_prompt(&prompt);
     }
 
     /// Runs one Entry from start to finish, as one turn of `nu`'s REPL loop.
@@ -109,9 +165,31 @@ impl Session {
         self.evaluate(entry, source, false);
     }
 
+    /// Makes a kept Session the Session again and draws the prompt for it.
+    /// What lives outside the Session, such as files, `stor`, background
+    /// jobs and plugin processes, stays as it is.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - The Session as it was, such as before an Entry ran.
+    pub(crate) fn restore(&mut self, snapshot: &Snapshot) {
+        self.engine_state = snapshot.engine_state.as_ref().clone();
+        self.stack = snapshot.stack.as_ref().clone();
+        self.result = None;
+        self.engine_state.reset_signals();
+        self.announce(|prompt, snapshot, cwd| {
+            EngineEvent::Restored(Box::new(Restored {
+                prompt,
+                snapshot,
+                cwd,
+            }))
+        });
+    }
+
     fn evaluate(&mut self, entry: EntryId, source: &str, history: bool) {
         self.bridge.set_entry(entry);
         self.result = None;
+        self.apply_trash();
         self.engine_state.reset_signals();
         let saved = if history {
             self.save_history(source)
@@ -127,6 +205,7 @@ impl Session {
         let started = Instant::now();
         self.engine_state.capture_repl_last_result = true;
         let outcome = self.eval(source);
+        let source_span = crate::origin::entry_span(&self.engine_state, source);
         self.engine_state.capture_repl_last_result = false;
         let status = match outcome {
             Ok(Parsed::Ran) => {
@@ -187,6 +266,7 @@ impl Session {
             prompt: prompt.clone(),
             snapshot: self.snapshot(),
             result: self.result.take(),
+            source: source_span,
         };
         self.bridge.send(EngineEvent::Finished(Box::new(finished)));
         self.send_newer_prompt(&prompt);
@@ -206,7 +286,12 @@ impl Session {
     fn eval(&mut self, source: &str) -> Result<Parsed, ShellError> {
         let (block, delta) = {
             let mut working_set = StateWorkingSet::new(&self.engine_state);
-            let block = parse(&mut working_set, Some("entry"), source.as_bytes(), false);
+            let block = parse(
+                &mut working_set,
+                Some(crate::origin::ENTRY_FILE),
+                source.as_bytes(),
+                false,
+            );
             let error: Option<&dyn miette::Diagnostic> = working_set
                 .parse_errors
                 .first()
@@ -251,16 +336,21 @@ impl Session {
                 if let Value::Error { error, .. } = value {
                     return Err(*error);
                 }
+                // The Block shows a custom value's base value, while `$ans`
+                // keeps the custom value, so `$ans | query db` still works.
+                let (shown, custom) = match base_value(&value)? {
+                    Some(base) => (Arc::new(base), Some(value)),
+                    None => (Arc::new(value), None),
+                };
                 let body = Formatter::new(&self.engine_state, &self.stack, metadata.as_ref())
-                    .result(&value);
-                let value = Arc::new(value);
+                    .result(&shown);
                 if let Some(mut body) = body {
                     add_table_text(
                         &self.bridge,
                         &self.engine_state,
                         &mut self.stack,
                         &mut body,
-                        &value,
+                        &shown,
                     )?;
                     let id = self.bridge.block_id();
                     self.result = Some(id);
@@ -268,13 +358,14 @@ impl Session {
                         Block {
                             id,
                             body,
-                            value: Some(value.clone()),
+                            value: Some(shown.clone()),
                         },
                         false,
                     );
                 }
                 if store_ans {
-                    self.store_ans(Value::clone(&value), metadata);
+                    let ans = custom.unwrap_or_else(|| Value::clone(&shown));
+                    self.store_ans(ans, metadata);
                 }
                 Ok(())
             }
@@ -545,6 +636,25 @@ impl Session {
         );
     }
 
+    /// Turns `rm.always_trash` on while the setting asks for it, and back
+    /// off once it doesn't, if it was jake that turned it on. Runs before
+    /// each Entry, since an Entry may assign `$env.config` anew.
+    fn apply_trash(&mut self) {
+        let wanted = self.bridge.always_trash();
+        let configured = self.engine_state.get_config().rm.always_trash;
+        match (wanted, configured, self.forced_trash) {
+            (true, false, _) => {
+                boot::set_always_trash(&mut self.engine_state, true);
+                self.forced_trash = true;
+            }
+            (false, true, true) => {
+                boot::set_always_trash(&mut self.engine_state, false);
+                self.forced_trash = false;
+            }
+            (true, true, _) | (false, false, _) | (false, true, false) => {}
+        }
+    }
+
     /// `env_change` and `pre_prompt` hooks, which run before each prompt.
     fn prepare_prompt(&mut self) -> Prompt {
         // Before the hooks too, which may build prompt pieces themselves.
@@ -563,6 +673,9 @@ impl Session {
             self.report(&err);
         }
         boot::force_color(&mut self.engine_state);
+        // So the Probes made from the Session while the next Entry is typed
+        // see it too.
+        self.apply_trash();
         prompt::update(&self.engine_state, &self.stack, &self.bridge)
     }
 
@@ -664,6 +777,107 @@ impl Session {
     }
 }
 
+/// How a script run away from the Transcript ended. Errors are already
+/// shown by then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// It ran to the end.
+    Done,
+    /// It failed to parse or with an error.
+    Failed,
+    /// Stop ended it.
+    Stopped,
+}
+
+/// A copy of a Session that runs a script away from the Transcript. Its
+/// Bridge is its own, so what the script prints, its errors and its result
+/// go to the receiver of the channel it was made with.
+pub(crate) struct Detached {
+    session: Session,
+}
+
+impl Detached {
+    /// Copies `snapshot`'s Session, with a job table of its own so its
+    /// commands find its Bridge rather than the window's.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - The Session to copy.
+    /// * `interrupt` - Set to stop what runs.
+    /// * `events` - Where its Blocks go.
+    pub(crate) fn new(
+        snapshot: &Snapshot,
+        interrupt: Arc<AtomicBool>,
+        events: async_channel::Sender<EngineEvent>,
+    ) -> Self {
+        let bridge = Arc::new(Bridge::new(events));
+        let mut engine_state = snapshot.engine_state.as_ref().clone();
+        engine_state.set_signals(Signals::new(interrupt));
+        engine_state.jobs = Arc::default();
+        Bridge::register_branch(&engine_state, &bridge);
+        Self {
+            session: Session {
+                engine_state,
+                stack: snapshot.stack.as_ref().clone(),
+                bridge,
+                history: None,
+                hostname: None,
+                result: None,
+                forced_trash: false,
+            },
+        }
+    }
+
+    /// The Bridge its commands send to.
+    pub(crate) fn bridge(&self) -> Arc<Bridge> {
+        self.session.bridge.clone()
+    }
+
+    /// Its engine, to merge a parse into.
+    pub(crate) fn engine_state_mut(&mut self) -> &mut EngineState {
+        &mut self.session.engine_state
+    }
+
+    /// Its stack, to set the environment a script expects.
+    pub(crate) fn stack_mut(&mut self) -> &mut Stack {
+        &mut self.session.stack
+    }
+
+    /// Runs `block`, whose parse is already merged, and shows its result as
+    /// `nu` prints a script's.
+    pub(crate) fn run_block(&mut self, block: &nu_protocol::ast::Block) -> Ending {
+        let session = &mut self.session;
+        let result = eval_block_with_early_return::<WithoutDebug>(
+            &session.engine_state,
+            &mut session.stack,
+            block,
+            PipelineData::empty(),
+        )
+        .and_then(|data| session.display(data.body, false));
+        self.ending(result)
+    }
+
+    /// Parses and runs `source`, such as the call of a script's `main`.
+    pub(crate) fn run_source(&mut self, source: &str) -> Ending {
+        match self.session.eval(source) {
+            Ok(Parsed::Ran) => Ending::Done,
+            Ok(Parsed::Invalid) => Ending::Failed,
+            Err(err) => self.ending(Err(err)),
+        }
+    }
+
+    fn ending(&self, result: Result<(), ShellError>) -> Ending {
+        match result {
+            Ok(()) => Ending::Done,
+            Err(ShellError::Interrupted { .. }) => Ending::Stopped,
+            Err(err) => {
+                self.session.report(&err);
+                Ending::Failed
+            }
+        }
+    }
+}
+
 /// Whether an Entry's source parsed and ran.
 enum Parsed {
     /// It ran; errors while running come back as `Err` instead.
@@ -717,8 +931,17 @@ impl Command for External {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        if let Some(recorder) = crate::effects::recorder(engine_state) {
+            return Err(crate::effects::stop_at_external(
+                &recorder,
+                engine_state,
+                stack,
+                call,
+            ));
+        }
         if terminal::to_screen(engine_state, stack) {
-            terminal::run(&self.bridge, engine_state, stack, call, input)
+            let bridge = Bridge::of(engine_state, &self.bridge);
+            terminal::run(&bridge, engine_state, stack, call, input)
         } else {
             self.inner.run(engine_state, stack, call, input)
         }
@@ -1012,6 +1235,87 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_shows_what_it_runs_in_its_own_window_only() {
+        let (mut first, first_events) = session();
+        first.run_entry(EntryId(1), "def greet [] { print 'hi' }");
+        drop(events(&first_events));
+        let (sender, branch_events) = async_channel::unbounded();
+        let interrupt = Arc::new(AtomicBool::new(false));
+        let mut branch = Session::branch(
+            &first.snapshot(),
+            interrupt.clone(),
+            Arc::new(Bridge::new(sender)),
+            false,
+        );
+
+        // A custom command made before the branch, closures on other
+        // threads, and a background job all print.
+        branch.run_entry(
+            EntryId(2),
+            "greet; [1 2] | par-each { print $in } | ignore; \
+             job spawn { print 'job' } | ignore; sleep 300ms",
+        );
+
+        let printed: Vec<String> = events(&branch_events)
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::Block {
+                    block:
+                        Block {
+                            body: Body::Text(lines),
+                            ..
+                        },
+                    ..
+                } => Some(crate::model::plain_text(lines)),
+                _ => None,
+            })
+            .collect();
+        for expected in ["hi", "1", "2", "job"] {
+            assert!(
+                printed.iter().any(|text| text == expected),
+                "{expected} in {printed:?}"
+            );
+        }
+        assert!(events(&first_events).is_empty());
+        let flag = branch.engine_state.signals().interrupt_flag();
+        assert!(flag.is_some_and(|flag| Arc::ptr_eq(&flag, &interrupt)));
+    }
+
+    #[test]
+    fn a_restored_session_forgets_what_ran_after_it() {
+        let (mut session, receiver) = session();
+        session.run_entry(EntryId(1), "let kept = 1; def greet [] { 'hi' }");
+        let before = session.snapshot();
+        session.run_entry(
+            EntryId(2),
+            "let kept = 2; $env.JAKE_REWIND = 'set'; def greet [] { 'changed' }",
+        );
+
+        session.restore(&before);
+        session.run_entry(
+            EntryId(3),
+            "[$kept, (greet), ($env.JAKE_REWIND? | default 'unset')]",
+        );
+
+        let events = events(&receiver);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::Restored(_)))
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            EngineEvent::Block { block: Block { value: Some(value), .. }, .. }
+                if value.as_ref()
+                    == &Value::test_list(vec![
+                        Value::test_int(1),
+                        Value::test_string("hi"),
+                        Value::test_string("unset"),
+                    ])
+        )));
+    }
+
+    #[test]
     fn an_edited_entry_run_again_changes_what_later_entries_read() {
         let (mut session, receiver) = session();
         session.run_entry(EntryId(1), "let x = 2");
@@ -1054,6 +1358,41 @@ mod tests {
             EngineEvent::Block { block: Block { body: Body::Text(lines), .. }, .. }
                 if crate::model::plain_text(lines) == "6"
         )));
+    }
+
+    #[test]
+    fn a_database_shows_its_tables_while_ans_keeps_the_database() {
+        let (mut session, receiver) = session();
+        session.run_entry(EntryId(1), "$env.config.max_last_result_size = 1mb");
+        session.run_entry(
+            EntryId(2),
+            "stor create -t jake_shown -c {a: int}; stor insert -t jake_shown -d {a: 7}; stor open",
+        );
+        session.run_entry(
+            EntryId(3),
+            "$ans.last | query db 'select a from jake_shown' | get 0.a",
+        );
+
+        let events = events(&receiver);
+        let shown = events.iter().find_map(|event| match event {
+            EngineEvent::Block {
+                block:
+                    Block {
+                        body: Body::Table(_),
+                        value: Some(value),
+                        ..
+                    },
+                ..
+            } => Some(value.clone()),
+            _ => None,
+        });
+        let tables = shown.and_then(|value| value.as_record().ok().map(|record| record.len()));
+        assert!(tables.is_some_and(|count| count >= 1), "{tables:?}");
+        assert!(
+            texts(&events).contains(&"7".to_string()),
+            "{:?}",
+            texts(&events)
+        );
     }
 
     #[test]
@@ -1247,6 +1586,32 @@ mod tests {
 
         let width: usize = texts(&events(&receiver))[0].parse().expect("a number");
         assert!(width > 400, "{width}");
+    }
+
+    #[test]
+    fn the_trash_setting_sends_rm_to_the_trash_until_turned_off() {
+        let (mut session, receiver) = session();
+        let read = "$env.config.rm.always_trash | into string";
+
+        session.bridge.always_trash.store(true, Ordering::Relaxed);
+        session.run_entry(EntryId(1), read);
+        let trashing = session.engine_state.get_config().rm.always_trash;
+        session.bridge.always_trash.store(false, Ordering::Relaxed);
+        session.run_entry(EntryId(2), read);
+
+        assert!(trashing);
+        assert!(!session.engine_state.get_config().rm.always_trash);
+        assert_eq!(texts(&events(&receiver)), vec!["true", "false"]);
+    }
+
+    #[test]
+    fn the_trash_setting_off_leaves_the_config_its_own_trash() {
+        let (mut session, _receiver) = session();
+        boot::set_always_trash(&mut session.engine_state, true);
+
+        session.run_entry(EntryId(1), "1");
+
+        assert!(session.engine_state.get_config().rm.always_trash);
     }
 
     #[test]

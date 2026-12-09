@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use nu_engine::command_prelude::*;
-use nu_protocol::OutDest;
 use nu_protocol::engine::StateWorkingSet;
 use nu_protocol::shell_error::generic::GenericError;
+use nu_protocol::{OutDest, PipelineMetadata};
 
 use super::{Bridge, EngineEvent};
 use crate::chart::{ChartKind, ChartRequest};
-use crate::format::Formatter;
+use crate::format::{Formatter, base_value};
 use crate::model::{Block, Body, Line, TableRequest};
 
 /// The width `table` gets for no limit: wider than any line it draws.
@@ -24,7 +24,9 @@ use crate::model::{Block, Body, Line, TableRequest};
 pub(crate) const UNLIMITED_WIDTH: i64 = 1_000_000;
 
 /// Replaces `print`, `clear`, `term size`, `table`, `run-external`,
-/// `input` and `input list` with jake's, and adds `chart` and `explore`.
+/// `input` and `input list` with jake's, adds `chart`, `compare` and
+/// `explore`, and
+/// wraps the commands an Effect Probe records.
 ///
 /// # Errors
 ///
@@ -70,10 +72,12 @@ pub(crate) fn add_jake_commands(engine_state: &mut EngineState, bridge: Arc<Brid
         bridge,
     }));
     working_set.add_decl(Box::new(Chart));
+    working_set.add_decl(Box::new(super::compare::Compare));
     let delta = working_set.render();
     engine_state
         .merge_delta(delta)
-        .context("add jake's commands")
+        .context("add jake's commands")?;
+    crate::effects::wrap_commands(engine_state).context("wrap the commands Effect Probes record")
 }
 
 /// A copy of nushell's command `name`, to wrap.
@@ -129,6 +133,9 @@ impl Command for Print {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let args: Vec<Value> = call.rest(engine_state, stack, 0)?;
+        if crate::effects::in_probe(engine_state) {
+            return Ok(PipelineData::empty());
+        }
         let metadata = input.metadata_ref().cloned();
         let values = if args.is_empty() {
             if input.is_nothing() {
@@ -139,27 +146,56 @@ impl Command for Print {
         } else {
             args
         };
-        let bodies: Vec<(Body, Value)> = {
-            let formatter = Formatter::new(engine_state, stack, metadata.as_ref());
-            values
-                .into_iter()
-                .filter_map(|value| formatter.body(&value).map(|body| (body, value)))
-                .collect()
-        };
-        for (mut body, value) in bodies {
-            add_table_text(&self.bridge, engine_state, stack, &mut body, &value)?;
-            let merge = matches!(body, Body::Text(_));
-            self.bridge.emit(
-                Block {
-                    id: self.bridge.block_id(),
-                    body,
-                    value: Some(Arc::new(value)),
-                },
-                merge,
-            );
-        }
+        let bridge = Bridge::of(engine_state, &self.bridge);
+        show_values(&bridge, engine_state, stack, metadata.as_ref(), values)?;
         Ok(PipelineData::empty())
     }
+}
+
+/// Shows `values` where `bridge`'s Session sends its output, as `print`
+/// shows them.
+///
+/// # Arguments
+///
+/// * `bridge` - Where they go.
+/// * `engine_state`, `stack` - The Session, for its config and `table`.
+/// * `metadata` - What they came with, such as which columns hold paths.
+/// * `values` - What to show.
+///
+/// # Errors
+///
+/// Fails when `table` fails to draw a table's text.
+pub(crate) fn show_values(
+    bridge: &Bridge,
+    engine_state: &EngineState,
+    stack: &mut Stack,
+    metadata: Option<&PipelineMetadata>,
+    values: Vec<Value>,
+) -> Result<(), ShellError> {
+    let bodies: Vec<(Body, Value)> = {
+        let formatter = Formatter::new(engine_state, stack, metadata);
+        let mut bodies = Vec::with_capacity(values.len());
+        for value in values {
+            let value = base_value(&value)?.unwrap_or(value);
+            if let Some(body) = formatter.body(&value) {
+                bodies.push((body, value));
+            }
+        }
+        bodies
+    };
+    for (mut body, value) in bodies {
+        add_table_text(bridge, engine_state, stack, &mut body, &value)?;
+        let merge = matches!(body, Body::Text(_));
+        bridge.emit(
+            Block {
+                id: bridge.block_id(),
+                body,
+                value: Some(Arc::new(value)),
+            },
+            merge,
+        );
+    }
+    Ok(())
 }
 
 /// `clear`: empties the transcript.
@@ -192,12 +228,14 @@ impl Command for Clear {
 
     fn run(
         &self,
-        _engine_state: &EngineState,
+        engine_state: &EngineState,
         _stack: &mut Stack,
         _call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        self.bridge.send(EngineEvent::Clear);
+        if !crate::effects::in_probe(engine_state) {
+            Bridge::of(engine_state, &self.bridge).send(EngineEvent::Clear);
+        }
         Ok(PipelineData::empty())
     }
 }
@@ -232,12 +270,12 @@ impl Command for TermSize {
 
     fn run(
         &self,
-        _engine_state: &EngineState,
+        engine_state: &EngineState,
         _stack: &mut Stack,
         call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let (cols, rows) = self.bridge.grid();
+        let (cols, rows) = Bridge::of(engine_state, &self.bridge).grid();
         Ok(Value::record(
             nu_protocol::record! {
                 "columns" => Value::int(i64::from(cols), call.head),
@@ -307,7 +345,7 @@ impl Command for Table {
                 .insert(TableRequest::METADATA_KEY, request.into_value(call.head));
             return Ok(input.set_metadata(Some(metadata)));
         }
-        let width = self.bridge.table_width();
+        let width = Bridge::of(engine_state, &self.bridge).table_width();
         run_table(engine_state, stack, call.head, &request, width, input)
     }
 }

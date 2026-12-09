@@ -19,6 +19,18 @@ use crate::model::{EntryId, Line, Paint, Span, TextStyle, plain_text};
 use crate::ui::text::{TextKind, TextView};
 use crate::ui::{Look, MonoText as _};
 
+/// What a line above the prompt says about an Entry picked for something.
+pub(super) struct PickBar {
+    /// The Cancel button's id.
+    pub(super) id: &'static str,
+    /// What the pick is for, such as `Comparing`.
+    pub(super) doing: &'static str,
+    /// The Entry picked.
+    pub(super) entry: EntryId,
+    /// What to do next.
+    pub(super) hint: &'static str,
+}
+
 /// A result picked to compare, waiting for the one to compare it with.
 pub(super) struct Pick {
     pub(super) entry: EntryId,
@@ -226,7 +238,27 @@ impl Workspace {
     /// The line above the prompt while a picked result waits for another.
     pub(super) fn comparing_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pick = self.comparing.as_ref()?;
-        let source: SharedString = self.entries[self.position(pick.entry)?]
+        self.pick_bar(
+            PickBar {
+                id: "compare-cancel",
+                doing: "Comparing",
+                entry: pick.entry,
+                hint: "pick Compare on another Entry",
+            },
+            |this| this.comparing = None,
+            cx,
+        )
+    }
+
+    /// A line above the prompt naming an Entry picked for something that
+    /// waits for a second pick, with a Cancel button.
+    pub(super) fn pick_bar(
+        &self,
+        bar: PickBar,
+        cancel: impl Fn(&mut Self) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let source: SharedString = self.entries[self.position(bar.entry)?]
             .source_text
             .lines()
             .next()
@@ -242,16 +274,16 @@ impl Workspace {
                 .gap_2()
                 .text_size(look.font_size * 0.8)
                 .text_color(palette.muted)
-                .child(div().text_color(palette.accent).child("Comparing"))
+                .child(div().text_color(palette.accent).child(bar.doing))
                 .child(div().mono_text(look).text_color(palette.ink).child(source))
-                .child("\u{00b7} pick Compare on another Entry")
+                .child(format!("\u{00b7} {}", bar.hint))
                 .child(
-                    Button::new("compare-cancel")
+                    Button::new(bar.id)
                         .ghost()
                         .xsmall()
                         .label("Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.comparing = None;
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cancel(this);
                             cx.notify();
                         })),
                 )

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use lscolors::LsColors;
 use nu_color_config::StyleComputer;
 use nu_protocol::engine::{EngineState, Stack};
-use nu_protocol::{Config, PipelineMetadata, Record, TableIndexMode, Value};
+use nu_protocol::{Config, PipelineMetadata, ShellError, TableIndexMode, Value};
 
 use crate::ansi;
 use crate::model::{
@@ -72,7 +72,8 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// The block body for a whole value.
+    /// The block body for a whole value; a custom value should go through
+    /// [`base_value`] first.
     ///
     /// # Arguments
     ///
@@ -148,6 +149,7 @@ impl<'a> Formatter<'a> {
             request: self.request.clone(),
             text: None,
             metadata: self.metadata.clone(),
+            omitted: 0,
         }
     }
 
@@ -168,6 +170,36 @@ impl<'a> Formatter<'a> {
         self.rows_at(values, columns, start, 0)
     }
 
+    /// A nested list or record as a table of its first `rows` items or
+    /// fields, as Nested draws it inside its cell and a peek shows it. The
+    /// rest are counted in its `omitted`, and only the items kept are
+    /// formatted, so a long list costs no more than a short one.
+    ///
+    /// Make the formatter without metadata, as for any nested value, so no
+    /// `table` flags apply and the values nested in it stay summaries.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - The nested value.
+    /// * `rows` - The most items or fields to keep.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the value is neither a list nor a record.
+    pub fn preview(&self, value: &Value, rows: usize) -> Option<Table> {
+        let (mut table, total) = match value {
+            Value::List { vals, .. } => {
+                let mut columns = ColumnSet::default();
+                let kept = self.rows_at(&vals[..rows.min(vals.len())], &mut columns, 0, 0);
+                (self.list_table(columns, kept), vals.len())
+            }
+            Value::Record { val, .. } => (self.record_table(val.iter().take(rows), 0), val.len()),
+            _ => return None,
+        };
+        table.omitted = total - table.rows.len();
+        Some(table)
+    }
+
     /// A list or record as a table whose cells are `depth` levels of
     /// nesting deep, or `None` when it is neither.
     fn nested_table(&self, value: &Value, depth: usize) -> Option<Table> {
@@ -177,7 +209,7 @@ impl<'a> Formatter<'a> {
                 let rows = self.rows_at(vals, &mut columns, 0, depth);
                 Some(self.list_table(columns, rows))
             }
-            Value::Record { val, .. } => Some(self.record_table(val, depth)),
+            Value::Record { val, .. } => Some(self.record_table(val.iter(), depth)),
             _ => None,
         }
     }
@@ -246,14 +278,17 @@ impl<'a> Formatter<'a> {
             .collect()
     }
 
-    /// A record: one row per field, the key styled like a header.
-    fn record_table(&self, record: &Record, depth: usize) -> Table {
+    /// A record's fields: one row each, the key styled like a header.
+    fn record_table<'v>(
+        &self,
+        fields: impl Iterator<Item = (&'v String, &'v Value)>,
+        depth: usize,
+    ) -> Table {
         let header_style = TextStyle {
             bold: true,
             ..self.named_style("header")
         };
-        let rows = record
-            .iter()
+        let rows = fields
             .map(|(key, value)| Row {
                 index: None,
                 cells: vec![
@@ -285,6 +320,7 @@ impl<'a> Formatter<'a> {
             request: self.request.clone(),
             text: None,
             metadata: self.metadata.clone(),
+            omitted: 0,
         }
     }
 
@@ -411,6 +447,31 @@ impl<'a> Formatter<'a> {
             TableIndexMode::Never => false,
             TableIndexMode::Auto => has_index_column,
         }
+    }
+}
+
+/// What `table` shows for a custom value, such as the SQLite database
+/// `open` and `stor open` give: its base value, here a record of tables,
+/// as `nu` prints it.
+///
+/// # Arguments
+///
+/// * `value` - A value about to be shown.
+///
+/// # Returns
+///
+/// `None` for any value that isn't custom, which shows as itself.
+///
+/// # Errors
+///
+/// Returns the custom value's own error when it can't be converted, as
+/// `table` would.
+pub fn base_value(value: &Value) -> Result<Option<Value>, ShellError> {
+    match value {
+        Value::Custom {
+            val, internal_span, ..
+        } => val.to_base_value(*internal_span).map(Some),
+        _ => Ok(None),
     }
 }
 
@@ -742,6 +803,56 @@ mod tests {
         assert_eq!(table.kind, TableKind::Record);
         assert_eq!(table.rows[0].cells[1].text.as_ref(), "[list 2 items]");
         assert!(table.rows[0].cells[1].nested.is_some());
+    }
+
+    #[test]
+    fn a_preview_keeps_the_first_items_and_counts_the_rest() {
+        let list = Value::test_list(
+            (0..25)
+                .map(|n| Value::test_record(record! { "n" => Value::test_int(n) }))
+                .collect(),
+        );
+        let fields = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "b" => Value::test_int(2),
+            "c" => Value::test_int(3),
+        });
+
+        let (list, fields) = with_formatter(|formatter| {
+            (formatter.preview(&list, 10), formatter.preview(&fields, 2))
+        });
+
+        let list = list.expect("a list previews");
+        assert_eq!(list.rows.len(), 10);
+        assert_eq!(list.display_text(9, 1), "9");
+        assert_eq!(list.omitted_line().as_deref(), Some("15 more rows"));
+        let fields = fields.expect("a record previews");
+        assert_eq!(fields.kind, TableKind::Record);
+        assert_eq!(fields.display_text(1, 0), "b");
+        assert_eq!(fields.omitted_line().as_deref(), Some("1 more field"));
+    }
+
+    #[test]
+    fn a_preview_opens_one_level_and_only_lists_and_records() {
+        let (preview, plain, short) = with_formatter(|formatter| {
+            (
+                formatter.preview(&twice_nested(), 10),
+                formatter.preview(&Value::test_int(1), 10),
+                formatter.preview(&Value::test_list(vec![Value::test_int(1)]), 10),
+            )
+        });
+
+        let preview = preview.expect("a list previews");
+        assert_eq!(preview.display_text(0, 1), "{record 1 field}");
+        assert!(preview.expanded(0, 1).is_none());
+        assert!(
+            preview
+                .display_cell(0, 1)
+                .is_some_and(|cell| cell.nested.is_some())
+        );
+        assert_eq!(preview.omitted_line(), None);
+        assert!(plain.is_none());
+        assert_eq!(short.map(|short| short.rows.len()), Some(1));
     }
 
     #[test]

@@ -4,7 +4,8 @@ use gpui::component::input::Copy;
 use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SharedString};
 
 use crate::settings::{
-    CopyFormat, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice, ThemeChoice, table_width_label,
+    CopyFormat, Feature, NestedDoubleClick, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice,
+    ThemeChoice, table_width_label,
 };
 
 gpui::actions!(
@@ -25,6 +26,8 @@ gpui::actions!(
         SavePng,
         RerunAll,
         ToggleScope,
+        ToggleSources,
+        OpenDesigner,
         SearchCommands,
         CopyOrInterrupt,
         CopyAsText,
@@ -75,6 +78,16 @@ gpui::actions!(
 #[action(namespace = jake, no_json)]
 pub struct SetMonoFont(pub SharedString);
 
+/// Sets what a double-click on a nested list or record does.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = jake, no_json)]
+pub struct SetNestedDoubleClick(pub NestedDoubleClick);
+
+/// Turns a [`Feature`] on or off.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = jake, no_json)]
+pub struct ToggleFeature(pub Feature);
+
 /// The key context of the workspace, where most bindings live.
 pub const CONTEXT: &str = "Jake";
 
@@ -116,6 +129,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("shift-x"), ToggleExpand, context),
         KeyBinding::new(secondary!("shift-t"), ToggleTableView, context),
         KeyBinding::new(secondary!("shift-e"), ToggleScope, context),
+        KeyBinding::new(secondary!("shift-b"), ToggleSources, context),
+        KeyBinding::new(secondary!("shift-g"), OpenDesigner, context),
         KeyBinding::new(secondary!("shift-p"), SearchCommands, context),
     ]);
     // A program in a terminal block reads these keys itself; `NoAction`
@@ -236,6 +251,7 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
         Menu::new("View").items([
             MenuItem::action("Toggle Light and Dark", ToggleTheme),
             MenuItem::action("Show or Hide Scope Panel", ToggleScope),
+            MenuItem::action("Show or Hide Sources Panel", ToggleSources),
             MenuItem::action("Search Commands...", SearchCommands),
             MenuItem::separator(),
             MenuItem::action("Bigger Text", IncreaseFontSize),
@@ -254,6 +270,7 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
                 RestartWithoutConfigOrStdLib,
             ),
             MenuItem::action("Run Every Entry Again", RerunAll),
+            MenuItem::action("Open Pipeline Designer", OpenDesigner),
             MenuItem::separator(),
             MenuItem::action("Clear Transcript", ClearTranscript),
             MenuItem::separator(),
@@ -345,6 +362,15 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
                     settings.copy_format == CopyFormat::Tsv,
                 ),
             ])),
+            MenuItem::submenu(Menu::new("Double-Click Nested Values").items(
+                NestedDoubleClick::ALL.map(|choice| {
+                    check(
+                        choice.label(),
+                        Box::new(SetNestedDoubleClick(choice)),
+                        settings.nested_double_click == choice,
+                    )
+                }),
+            )),
             check(
                 "Signature Help",
                 Box::new(ToggleSignatureHelp),
@@ -355,6 +381,13 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
                 Box::new(ToggleOpenStages),
                 settings.open_stages,
             ),
+            MenuItem::submenu(Menu::new("Features").items(Feature::ALL.map(|feature| {
+                check(
+                    feature.label(),
+                    Box::new(ToggleFeature(feature)),
+                    feature.enabled(settings),
+                )
+            }))),
             MenuItem::separator(),
             MenuItem::action("Open Settings File", OpenSettingsFile),
         ]),

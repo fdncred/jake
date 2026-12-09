@@ -51,11 +51,188 @@ first and last rows around a "... N more rows" divider, as `nu` does.
 
 ## Nested values
 
-A cell holding a list or record shows as `[table N rows]` or
-`{record N fields}`. Double-click it, or cmd-click it, and the nested value
-opens as its own titled Block. In an
-[Explorer](questions-and-explorer.md#the-explorer) it opens in the table's
-place instead.
+A cell holding a list or record shows as `[table N rows]`, `[list N items]`
+or `{record N fields}`. Hold the pointer over it for a moment to peek: a card
+shows where the value sits, such as `[0].items`, and its first 10 rows or
+fields. Double-click it to [inspect it](#inspecting-a-cell), as any other
+cell, and click **Open** there to open the nested value as its own titled
+Block. Cmd-click opens it straight away. **Settings > Double-Click Nested
+Values > Open it as its own Block** makes a double-click open it too. In an
+[Explorer](questions-and-explorer.md#the-explorer) one click opens it in the
+table's place instead.
+
+**Nested**, under a table that has nested values, draws each one inside its
+cell instead: its first 10 rows or fields, and a line such as
+`490 more rows` for the rest. It opens one level. The values nested in those
+stay summaries, and you can peek at them the same way. Click **Nested**
+again to fold them back.
+
+jake turns Nested on by itself when the whole value is known and its nested
+values would add 40 rows or fewer, as the output of a `group-by` often does.
+An Explorer leaves it off until you turn it on, since it opens one level at
+a click.
+Once you turn it on or off for an Entry, the Entry's tables follow your
+choice, so it holds as you pick one Stage after another. A table drawn with
+`table --expand` has its nested values open already, so it has no Nested.
+
+## Value Checklists
+
+Hover a header of an Entry's result and click its funnel, or right-click the
+header and pick **Value Checklist**. A menu drops down from the funnel, as a
+spreadsheet's filter does, listing the column's distinct values with how
+many rows hold each, most common first. Numbers, sizes, durations and dates
+are listed lowest first, with a range above them.
+
+<img src="images/value-checklist.png" width="1150" alt="The Value Checklist dropped down from the type column's funnel, with dir unchecked">
+
+Uncheck the values whose rows you don't want and click **Apply**. jake
+writes the shorter of two `where`s, so unchecking one value of many stays
+short:
+
+```nu
+ls | where type in [file symlink]
+ls | where type not-in [dir]
+```
+
+For a range, edit its two ends under **Keep a range**, leave either empty
+for no limit, and click **Keep** or press Enter:
+
+```nu
+ls | where size >= 1kb and size <= 10kb
+```
+
+The search field has the keyboard as the menu opens, so typing narrows the
+list, and **Select all** checks or unchecks what it finds; it shows a dash
+when only some are checked. At most 200 values are listed at once; search
+for the rest. When some rows lack the column, the code reads it as `type?`,
+so those rows don't stop the `where`.
+
+**Sort ascending** and **Sort descending** at the top write `sort-by type`
+or `sort-by type --reverse`. **Cancel**, Escape or a click outside the menu
+closes it without writing anything.
+
+Turn the funnels off with **Settings > Features > Column Funnels**; the
+header menu still opens the checklist.
+
+## Pivots and frequencies
+
+Right-click a header and pick **Frequency** to count each of the column's
+values, most common first, with its share and a bar. It writes Nushell's
+`histogram`:
+
+```nu
+ls | histogram type
+```
+
+For more than one column, or sums and averages, click **Pivot** below the
+table, or pick **Pivot by** from a header's menu to start from that column.
+
+<img src="images/pivot.png" width="1150" alt="The Pivot Builder summing size by type across ext">
+
+- **Group by** makes one row for each different value of the columns
+  picked, in the order picked, and counts the rows in each.
+- **Across** makes one column for each different value of a column, with
+  one number in each cell: the count, or one measure.
+- **Measure** picks the columns to work out **With**: `sum`, `avg`, `min`,
+  `max` or `distinct`, which counts the different values.
+
+A column is in one row at a time; clicking it in another row moves it.
+**Apply** writes plain Nushell, which runs anywhere `nu` does:
+
+```nu
+ls | group-by type --to-table | update items { {count: ($in | length), size_sum: ($in.size | math sum)} } | flatten items
+ls | group-by type --to-table | update items { group-by ext | update cells { get size | math sum } } | flatten items
+```
+
+Once a Session has run `use std-rfc/tables aggregate`, a pivot without
+**Across** writes `aggregate`, which makes the same columns:
+
+```nu
+ls | group-by type --to-table | aggregate size --ops {sum: {math sum}}
+```
+
+When some rows lack a column, the code reads it as `ext?` and leaves those
+rows out of the groups, or out of the measure. The Stage Strip then shows
+how many groups the pipeline makes before you press Enter.
+
+## Joining two tables
+
+To pair the rows of one result with another's, click **Join** on the first
+Entry, then **Join with** on the second. A line above the Prompt Editor
+names the first while you pick; **Cancel** there, or **Joining** on it,
+forgets it. The Join Builder opens under the second Entry.
+
+<img src="images/join.png" width="1150" alt="The Join Builder pairing users with their orders by id and user_id">
+
+- **Key** on each side picks the column whose values pair the rows. The
+  builder starts with the pair the most rows match under, among columns of
+  the same name and those named after the other, such as `user_id` and
+  `id`.
+- **Keep** picks the rows: **Inner** keeps the rows that match on both
+  sides, **Left** every row of the first table, **Right** every row of the
+  second, **Outer** every row of both, and **Anti** the rows of the first
+  that match nothing in the second.
+
+The line below counts the rows of each side that have a partner, and shows
+the code. **Apply** writes it after the first Entry's pipeline:
+
+```nu
+open users.csv | join --left (open orders.csv) id user_id
+open users.csv | where id not-in (open orders.csv).user_id
+```
+
+A second Entry that is just a variable, such as `$customers`, is written as
+it is: `join $customers customer_id id`.
+
+When the second Entry took two seconds or more, Apply first runs it into a
+variable named after the file it opens, such as
+`let orders = open orders.csv`, and writes the join with `$orders` once that
+has run, so pressing Enter, and each Stage preview, doesn't make the second
+table again.
+
+## Inspecting a cell
+
+Double-click a cell, or right-click it and pick **Inspect Cell**, to open it
+under the table. A cell holding a list or record opens the same way, unless
+**Settings > Double-Click Nested Values** has a double-click open it as its
+own Block. The Cell Inspector shows the cell path from the result,
+such as `0.note`, the value's type, and the whole value, which the cell may
+have cut short: a string as itself, anything else as NUON over several
+lines. Double-click the cell again, or click the close button, to close it.
+
+<img src="images/cell-inspector.png" width="1150" alt="The Cell Inspector under a table, open on the note of the first row">
+
+**Copy** copies the value, a string as its text and anything else as NUON.
+For a string, **NUON** copies it as a quoted literal. **Path** copies the cell
+path, and **Open** opens a list or record as its own Block.
+
+On an Entry's result, or a Stage's output, the inspector also writes
+Nushell for you, as a [refinement](#refining-a-result) does:
+
+- **Get** adds `get 0.note` to the pipeline.
+- Edit the box and press Enter, or click **Set**, to add `update 0.note`
+  with the new value. A string is edited as its own text and quoted for
+  you; anything else is edited as Nushell, such as `42` or `{ripe: false}`.
+
+The right-click menu's **Copy Cell** copies a cell without opening it. Both
+items are in the menu of every drawn table, not just results.
+
+## Where a value came from
+
+Hold alt and move the pointer over a cell of an Entry's result. jake marks
+the code in the Entry that made the cell's value. In
+`ls | insert kb {|r| $r.size / 1kb }`, a `kb` cell marks `$r.size / 1kb` and
+a `type` cell marks `ls`.
+
+<img src="images/cell-origin.png" width="850" alt="Alt over a kb cell marks the $r.size / 1kb that made it">
+
+A value made by other code, such as a custom command's body or your config,
+names it on the Entry's top line instead, such as
+**Made in an earlier Entry:** `$n * 2`. Every value from `open data.csv`
+points at `open`, which is true but tells you little. Stage outputs and
+Text views don't mark anything, and a notebook opened from disk marks
+nothing until it runs again. **Settings > Features > Cell Origin** turns it
+off.
 
 ## Column profiles
 

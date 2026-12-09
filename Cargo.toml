@@ -27,18 +27,21 @@ gpui = { package = "gpui-kit", version = "0.11.0" }
 # Nushell, in process. The versions name Nushell main's, which
 # `[patch.crates-io]` below supplies, so `cargo update` moves jake to the latest
 # main. When main's version changes, change it here too. `plugin` loads the
-# plugins registered with `nu`.
+# plugins registered with `nu`, and `trash-support` lets `rm` honor
+# `rm.always_trash`, as `nu` does.
 nu-cli = { version = "0.117.1", features = ["plugin", "sqlite"] }
 nu-cmd-base = "0.117.1"
 nu-cmd-extra = "0.117.1"
 nu-cmd-lang = { version = "0.117.1", features = ["plugin"] }
 nu-cmd-plugin = "0.117.1"
 nu-color-config = "0.117.1"
-nu-command = { version = "0.117.1", features = ["sqlite"] }
+nu-command = { version = "0.117.1", features = ["sqlite", "trash-support"] }
 nu-config = { version = "0.117.1", features = ["plugin"] }
 nu-engine = "0.117.1"
 nu-parser = { version = "0.117.1", features = ["plugin"] }
 nu-path = "0.117.1"
+# Tells one polars dataframe from another by the bytes its plugin keeps.
+nu-plugin-engine = { version = "0.117.1", default-features = false }
 nu-protocol = { version = "0.117.1", features = ["plugin", "sqlite"] }
 nu-std = "0.117.1"
 nu-utils = "0.117.1"
@@ -52,9 +55,16 @@ async-channel = "2.5"
 dirs = "7.0"
 # Encodes pictures of Blocks as PNG. Already in the tree via GPUI.
 image = { version = "0.25", default-features = false, features = ["png"] }
-log = "0.4"
+log = { version = "0.4", features = ["std"] }
+# The token an agent's relay shows the window. Already in the tree via tempfile.
+getrandom = "0.3"
 # Line diffs for comparing two results.
 similar = "3.2"
+# Decodes the file URLs macOS asks jake to open. Already in the tree via `url`.
+percent-encoding = "2.3"
+# Reads the tables of SQLite files for the Sources Panel, read-only. Already in
+# the tree via nushell's `sqlite` feature.
+rusqlite = { version = "0.43", default-features = false }
 # Fuzzy matching for `input list --fuzzy`, as nushell's own matches. Already in
 # the tree via nushell.
 nucleo-matcher = "0.3.1"
@@ -128,6 +138,7 @@ nu-config = { git = "https://github.com/nushell/nushell", branch = "main" }
 nu-engine = { git = "https://github.com/nushell/nushell", branch = "main" }
 nu-parser = { git = "https://github.com/nushell/nushell", branch = "main" }
 nu-path = { git = "https://github.com/nushell/nushell", branch = "main" }
+nu-plugin-engine = { git = "https://github.com/nushell/nushell", branch = "main" }
 nu-protocol = { git = "https://github.com/nushell/nushell", branch = "main" }
 nu-std = { git = "https://github.com/nushell/nushell", branch = "main" }
 nu-utils = { git = "https://github.com/nushell/nushell", branch = "main" }

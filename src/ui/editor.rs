@@ -5,6 +5,8 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::base::input::{
     EditorState, Enter, Escape, FoldRange, HighlightStyleResolver, IndentInline, InputEdit,
@@ -19,6 +21,8 @@ use gpui::{
 };
 use nu_cli::{CompletionEngine, NuHighlighter, NuValidator};
 use reedline::{Highlighter as _, Suggestion, ValidationResult, Validator as _};
+
+mod scrub;
 
 use super::{Look, MonoText as _};
 use crate::engine::Snapshot;
@@ -59,6 +63,10 @@ pub struct PromptEditor {
     draft: String,
     menu: Option<CompletionMenu>,
     completing: Option<Task<()>>,
+    /// Set to stop the Probe the last completion started for columns.
+    probing: Arc<AtomicBool>,
+    /// The literal being scrubbed, while alt-dragging one.
+    scrub: Option<scrub::Scrub>,
     /// Text asked for where no window was at hand, put in at the next draw.
     requested: Option<String>,
     /// Signature Help and the first parse error for the text and caret.
@@ -66,8 +74,6 @@ pub struct PromptEditor {
     /// The text and caret `help` was worked out for, and whether help was
     /// on.
     helped: Option<(SharedString, usize, bool)>,
-    /// Set by Esc; the next edit shows help again.
-    help_hidden: bool,
     /// The command whose examples are open.
     examples_for: Option<String>,
     /// The bytes the parse error covers, which the highlighter underlines.
@@ -125,10 +131,11 @@ impl PromptEditor {
             draft: String::new(),
             menu: None,
             completing: None,
+            probing: Arc::new(AtomicBool::new(false)),
+            scrub: None,
             requested: None,
             help: None,
             helped: None,
-            help_hidden: false,
             examples_for: None,
             problem,
             _subscriptions: subscriptions,
@@ -153,13 +160,12 @@ impl PromptEditor {
         let enabled = cx
             .try_global::<Look>()
             .is_some_and(|look| look.signature_help);
-        if let Some((helped, at, was_enabled)) = &self.helped {
-            if *at == caret && *helped == text && *was_enabled == enabled {
-                return;
-            }
-            if *helped != text {
-                self.help_hidden = false;
-            }
+        if let Some((helped, at, was_enabled)) = &self.helped
+            && *at == caret
+            && *helped == text
+            && *was_enabled == enabled
+        {
+            return;
         }
         let help = match self.snapshot.borrow().as_ref() {
             Some(snapshot) if enabled && text.len() <= MAX_HIGHLIGHT_BYTES => {
@@ -406,14 +412,19 @@ impl PromptEditor {
         }
     }
 
-    fn on_escape(&mut self, _: &Escape, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the completion menu, or else clears the text, and Signature
+    /// Help with it. The clear is an edit, so cmd-z brings the text back.
+    fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             cx.stop_propagation();
             cx.notify();
-        } else if self.help.is_some() && !self.help_hidden {
+        } else if !self.state.read(cx).value().is_empty() {
             cx.stop_propagation();
-            self.help_hidden = true;
-            cx.notify();
+            self.walk = None;
+            self.state
+                .update(cx, |state, cx| state.replace_all("", window, cx));
+            // The replace reports no change of its own.
+            cx.emit(PromptEvent::Changed);
         }
     }
 
@@ -425,12 +436,28 @@ impl PromptEditor {
         let state = self.state.read(cx);
         let text = state.value().to_string();
         let cursor = state.cursor();
+        let columns = cx.global::<Look>().column_completion;
+        self.probing.store(true, Ordering::Relaxed);
+        self.probing = Arc::new(AtomicBool::new(false));
+        let probing = self.probing.clone();
         let fetch = cx.background_spawn(async move {
-            CompletionEngine::new(&snapshot.engine_state, &snapshot.stack)
+            let mut items = match columns {
+                true => crate::completion::complete(&snapshot, &text, cursor, probing),
+                false => Vec::new(),
+            };
+            let nushell = CompletionEngine::new(&snapshot.engine_state, &snapshot.stack)
                 .fetch_completions_at(&text, cursor)
                 .into_iter()
-                .map(|semantic| semantic.suggestion)
-                .collect::<Vec<_>>()
+                .map(|semantic| semantic.suggestion);
+            // Columns come first; nushell's items join them when they
+            // replace the same word, so the menu still shares one prefix.
+            let span = items.first().map(|item| item.span);
+            let nushell: Vec<Suggestion> = nushell
+                .filter(|item| span.is_none_or(|span| item.span == span))
+                .filter(|item| !items.iter().any(|column| column.value == item.value))
+                .collect();
+            items.extend(nushell);
+            items
         });
         self.completing = Some(cx.spawn_in(window, async move |this, cx| {
             let items = fetch.await;
@@ -598,9 +625,7 @@ impl Render for PromptEditor {
         let lines = (self.state.read(cx).value().matches('\n').count() + 1).min(MAX_LINES);
         let height = look.line_height() * lines as f32 + px(4.);
         let menu = self.menu.clone();
-        let show_help = menu.is_none()
-            && !self.help_hidden
-            && self.state.read(cx).focus_handle(cx).is_focused(window);
+        let show_help = menu.is_none() && self.state.read(cx).focus_handle(cx).is_focused(window);
         let help = show_help.then(|| self.render_help(&look, cx)).flatten();
         div()
             .id("prompt-editor")
@@ -613,7 +638,9 @@ impl Render for PromptEditor {
             .capture_action(cx.listener(Self::on_shift_tab))
             .capture_action(cx.listener(Self::on_enter))
             .capture_action(cx.listener(Self::on_escape))
+            .capture_any_mouse_down(cx.listener(Self::on_scrub_down))
             .child(Editor::new(&self.state).appearance(false).h(height))
+            .children(self.render_scrub(window, cx))
             .when_some(menu, |this, menu| {
                 this.child(self.render_menu(&menu, &look, cx))
             })

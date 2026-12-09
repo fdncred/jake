@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::base::{Scrollbar, SelectableText, TextSelection};
+use gpui::base::{Scrollbar, TextSelection};
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::Copy;
 use gpui::component::menu::DropdownMenu as _;
@@ -27,36 +27,46 @@ use super::actions::{self, CONTEXT};
 use super::ask::{AskEvent, AskView};
 use super::chart::{ChartEvent, ChartView};
 use super::editor::{PromptEditor, PromptEvent, highlight_lines};
+use super::effects::EffectsView;
 use super::inspector::{StageStrip, StripEvent, StripMode};
+use super::join::JoinView;
 use super::table::{TableEvent, TableView};
 use super::terminal::{TerminalEvent, TerminalView};
-use super::text::{TextEvent, TextKind, TextView, styled_line};
+use super::text::{TextEvent, TextKind, TextView};
+use super::trace::{TraceEvent, TraceView};
 use super::{Look, MonoFonts, MonoText as _, TableLines};
 use crate::chart::ChartRequest;
 use crate::copy::{self, Conversion};
 use crate::engine::{
     self, BootOptions, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot, Status,
 };
+use crate::live::Trigger;
 use crate::model::{
     Block, BlockId, Body, EntryId, ExploreRequest, Line, Span, Table, TableRequest, TextStyle,
     plain_text,
 };
+use crate::origin::Origin;
 use crate::refine::{self, Refinement};
 use crate::settings::{
-    CopyFormat, FONT_SIZE_RANGE, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice, ThemeChoice,
-    table_width_label,
+    CopyFormat, FONT_SIZE_RANGE, Settings, TableStyle, TableViewChoice, ThemeChoice,
 };
 use crate::stages::{self, Output, Pipeline};
+use crate::trace::TraceRequest;
 
+mod agents;
+mod branch;
 mod command_search;
 mod compare;
+mod effects_panel;
+mod join;
 mod live;
 mod notebook;
+mod rewind;
 mod save_png;
 mod scope_panel;
+mod settings_dialog;
+mod sources_panel;
 
-/// Height of the title bar that holds the toolbar.
-const TITLE_BAR_HEIGHT: f32 = 44.;
 /// Height of the status bar.
 const STATUS_BAR_HEIGHT: f32 = 28.;
 /// Horizontal space around the transcript's content.
@@ -108,6 +118,21 @@ enum EntryKind {
     /// Two results compared. Nothing ran, so it is no history and nothing
     /// can run it again.
     Comparison,
+    /// The first Entry of a branch's window: the pipeline in the other
+    /// window whose Session, as it was before the pipeline ran, this
+    /// window's started from.
+    Branch,
+    /// The Session made as it was before an Entry ran. Its snapshot is the
+    /// Session as it was before the rewind, until the rewind is undone.
+    Rewind,
+}
+
+/// An engine thread a workspace takes over.
+struct Started {
+    engine: EngineHandle,
+    events: async_channel::Receiver<EngineEvent>,
+    /// Whether it runs a branch of another window's Session.
+    branched: bool,
 }
 
 /// One submitted pipeline and its output.
@@ -141,6 +166,30 @@ struct Entry {
     live: Option<live::Live>,
     /// Set when its output may not be what its source gives now.
     outdated: Option<notebook::Outdated>,
+    /// Whether its source changes things outside jake, such as files, so
+    /// it offers an Effects panel.
+    has_effects: bool,
+    /// The open Effects panel.
+    effects: Option<Entity<EffectsView>>,
+    /// The open Row Trace.
+    trace: Option<Entity<TraceView>>,
+    /// The open Join Builder, joining an Entry picked before with this one.
+    join: Option<Entity<JoinView>>,
+    /// Where its source sits among the Session's spans, once it has run.
+    source_span: Option<std::ops::Range<usize>>,
+    /// The Session as it was when it finished, whose files its values'
+    /// spans point into, whatever Session comes later.
+    ran_in: Option<Snapshot>,
+    /// The code that made the value of the cell alt-hovered in its result.
+    origin: Option<Origin>,
+    /// Whether it goes Live, watching its directory, once it has run, as a
+    /// file opened from outside jake does.
+    watch_when_done: bool,
+    /// Whether an agent sent it.
+    from_agent: bool,
+    /// Whether its tables show nested values inside their cells, once the
+    /// user has chosen with Nested; the choice holds as Stages are picked.
+    nesting: Option<bool>,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -172,6 +221,16 @@ impl Entry {
             watchable: false,
             live: None,
             outdated: None,
+            has_effects: false,
+            effects: None,
+            trace: None,
+            join: None,
+            source_span: None,
+            ran_in: None,
+            origin: None,
+            watch_when_done: false,
+            from_agent: false,
+            nesting: None,
         }
     }
 
@@ -254,25 +313,43 @@ pub struct Workspace {
     boot: BootOptions,
     /// The Stages of the pipeline being typed.
     live_stages: Option<Entity<StageStrip>>,
+    /// Whether the pipeline being typed changes things outside jake.
+    prompt_has_effects: bool,
+    /// The open Effects panel of the pipeline being typed.
+    prompt_effects: Option<Entity<EffectsView>>,
     /// Waits for typing to pause, then reads the pipeline being typed.
     analysis: Option<Task<()>>,
-    /// The id the next Block jake makes itself gets; it counts down from
-    /// the top, away from the engine's ids.
-    next_local_block: u64,
+    /// Where the Blocks jake makes itself get their ids.
+    local_ids: super::LocalIds,
     /// A result picked to compare, waiting for a second.
     comparing: Option<compare::Pick>,
+    /// The Entry picked to join, waiting for the one to join it with.
+    joining: Option<EntryId>,
+    /// A join applied that waits for the Entry that keeps its second
+    /// table in a variable.
+    pending_join: Option<join::PendingJoin>,
     /// Entries running again, one at a time.
     reruns: notebook::Reruns,
     /// The Entry whose source the prompt is editing.
     editing: Option<EntryId>,
     /// The open Scope Panel.
     scope: Option<scope_panel::OpenScope>,
+    /// The Sources Panel, while it is open.
+    sources: Option<sources_panel::OpenSources>,
     /// The open Command Search.
     command_search: Option<command_search::OpenSearch>,
     /// The menus, drawn in the title bar where the OS has no menu bar of
     /// its own to put them in.
     #[cfg(not(target_os = "macos"))]
     menu_bar: Entity<gpui::component::menu::AppMenuBar>,
+    /// Whether the Session started from another window's snapshot. Its
+    /// engine leaves text written straight to the process's stdout to the
+    /// first window's, even after a restart.
+    branched: bool,
+    /// Agents' calls waiting or running here.
+    agents: agents::Agents,
+    /// Forwards agents' calls, in the window they go to.
+    _agent_events: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -296,7 +373,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> std::io::Result<Self> {
-        let (engine, events) = engine::spawn(boot)?;
+        let (engine, events) = engine::spawn(boot, true)?;
+        let started = Started {
+            engine,
+            events,
+            branched: false,
+        };
+        Ok(Self::with_engine(settings, boot, started, window, cx))
+    }
+
+    /// A workspace on an engine thread already started, such as a branch's.
+    fn with_engine(
+        settings: Settings,
+        boot: BootOptions,
+        started: Started,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let Started {
+            engine,
+            events,
+            branched,
+        } = started;
         let editor = cx.new(|cx| PromptEditor::new(window, cx));
         let list = ListState::new(0, ListAlignment::Top, px(1200.));
         list.set_follow_mode(FollowMode::Tail);
@@ -306,7 +404,9 @@ impl Workspace {
                 window,
                 |this, _, event: &PromptEvent, window, cx| match event {
                     PromptEvent::Submit(source) => {
-                        if !this.submit_edit(source.clone(), window, cx) {
+                        if !this.submit_agent_edit(source, window, cx)
+                            && !this.submit_edit(source.clone(), window, cx)
+                        {
                             this.run(source.clone(), window, cx);
                         }
                     }
@@ -338,23 +438,34 @@ impl Workspace {
             grid: (0, 0),
             boot,
             live_stages: None,
+            prompt_has_effects: false,
+            prompt_effects: None,
             analysis: None,
-            next_local_block: u64::MAX,
+            local_ids: super::LocalIds::default(),
             comparing: None,
+            joining: None,
+            pending_join: None,
             reruns: notebook::Reruns::default(),
             editing: None,
             scope: None,
+            sources: None,
             command_search: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
+            branched,
+            agents: agents::Agents::default(),
+            _agent_events: Task::ready(()),
             _subscriptions: subscriptions,
         };
         workspace._events = workspace.pump(events, window, cx);
         workspace.apply_look(window, cx);
+        if !branched {
+            workspace.host_agents(window, cx);
+        }
         workspace
             .editor
             .update(cx, |editor, cx| editor.focus(window, cx));
-        Ok(workspace)
+        workspace
     }
 
     /// Forwards engine events to [`Self::on_event`] until the engine stops.
@@ -379,6 +490,7 @@ impl Workspace {
     fn on_event(&mut self, event: EngineEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             EngineEvent::Ready(ready) => self.on_ready(*ready, window, cx),
+            EngineEvent::Restored(restored) => self.on_restored(*restored, window, cx),
             EngineEvent::Block {
                 entry,
                 block,
@@ -448,15 +560,19 @@ impl Workspace {
                 self.close_asks(entry, window, cx);
                 self.on_finished(*finished, cx);
                 self.refresh_scope(cx);
+                self.refresh_sources(cx);
                 // Sent from here, where the Session it finished on is known
                 // and nothing is idle in between.
                 self.after_rerun(entry, status, window, cx);
+                self.after_agent_entry(entry, window, cx);
             }
             EngineEvent::Prompt(prompt) => {
                 self.prompt = *prompt;
                 cx.notify();
             }
             EngineEvent::Clear => self.clear_transcript(cx),
+            // `exit` in a branch closes its window and leaves the rest.
+            EngineEvent::Quit(_) if self.branched => window.remove_window(),
             EngineEvent::Quit(code) => {
                 cx.quit();
                 std::process::exit(code);
@@ -476,19 +592,29 @@ impl Workspace {
         self.phase = Phase::Idle;
         self.set_snapshot(ready.snapshot, window, cx);
         self.refresh_scope(cx);
+        self.refresh_sources(cx);
         let history = ready.history;
         self.editor
             .update(cx, |editor, _| editor.set_history(history));
+        self.next_agent_call(window, cx);
     }
 
     fn on_finished(&mut self, finished: Finished, cx: &mut Context<Self>) {
         if let Some(index) = self.position(finished.entry) {
+            // The engine runs one Entry at a time, so the Session it last
+            // sent is the one this Entry ran on, which may be newer than
+            // the one it was typed on, if it waited for another.
+            if self.snapshot.is_some() {
+                self.entries[index].snapshot = self.snapshot.clone();
+            }
             self.entries[index].state = EntryState::Done {
                 status: finished.status,
                 exit_code: finished.exit_code,
                 duration: finished.duration,
             };
             self.entries[index].result = finished.result;
+            self.entries[index].source_span = finished.source.clone();
+            self.entries[index].ran_in = Some(finished.snapshot.clone());
             let entry = &self.entries[index];
             // A program that had a terminal would get none when run again.
             // An Entry with no result, such as `cd`, is watched only when it
@@ -527,8 +653,19 @@ impl Workspace {
             if self.settings.open_stages && entry.pipeline.is_some() && entry.stages.is_none() {
                 self.toggle_stages(finished.entry, cx);
             }
+            let entry = &self.entries[index];
+            if entry.watch_when_done
+                && entry.watchable
+                && finished.status == Status::Done
+                && self.settings.reload_opened_files
+            {
+                self.start_live(finished.entry, Trigger::FilesChange, cx);
+            }
             self.list.remeasure_items(index..index + 1);
         }
+        let pending = self
+            .pending_join
+            .take_if(|pending| pending.prepare == Some(finished.entry));
         self.prompt = finished.prompt;
         self.cwd = finished.cwd.into();
         if !self.running() {
@@ -539,6 +676,10 @@ impl Workspace {
         self.snapshot = Some(snapshot.clone());
         self.editor
             .update(cx, |editor, cx| editor.set_snapshot(snapshot, cx));
+        // Written now, so the join is parsed where its variable exists.
+        if let Some(pending) = pending.filter(|_| finished.status == Status::Done) {
+            self.write_join(&pending, cx);
+        }
     }
 
     fn set_snapshot(&mut self, snapshot: Snapshot, _window: &mut Window, cx: &mut Context<Self>) {
@@ -842,10 +983,19 @@ impl Workspace {
         let request = table.request.clone();
         let chart = ChartRequest::from_metadata(table.metadata.as_deref());
         let explore = ExploreRequest::from_metadata(table.metadata.as_deref());
-        let drawn = cx.new(|_| TableView::new(id, table, value.clone(), abbreviated));
+        let snapshot = self.snapshot.clone();
+        let drawn = cx.new(|_| {
+            let mut drawn =
+                TableView::new(id, table, value.clone(), abbreviated).with_snapshot(snapshot);
+            if let Some(request) = explore {
+                drawn.explore(request.tail);
+            }
+            drawn
+        });
+        let nesting = self.entries[index].nesting;
+        drawn.update(cx, |drawn, cx| drawn.apply_nesting(nesting, cx));
         self.watch_table(&drawn, entry, cx);
-        if let Some(request) = explore {
-            drawn.update(cx, |drawn, _| drawn.explore(request.tail));
+        if explore.is_some() {
             return BlockView::Table(drawn);
         }
         if let Some(request) = chart {
@@ -907,8 +1057,7 @@ impl Workspace {
 
     /// A fresh id for a Block jake makes itself, such as a nested value.
     fn local_block_id(&mut self) -> BlockId {
-        self.next_local_block -= 1;
-        BlockId(self.next_local_block + 1)
+        self.local_ids.next()
     }
 
     /// The value of the Block that shows an Entry's result.
@@ -939,7 +1088,9 @@ impl Workspace {
         ) else {
             return;
         };
-        let strip = cx.new(|cx| StageStrip::new(&snapshot, pipeline, result, StripMode::Entry, cx));
+        let record = self.settings.preview_effects;
+        let strip =
+            cx.new(|cx| StageStrip::new(&snapshot, pipeline, result, StripMode::Entry, record, cx));
         cx.subscribe(&strip, move |this, _, event: &StripEvent, cx| match event {
             StripEvent::Show(shown) => this.show_stage_output(entry, shown.clone(), cx),
             StripEvent::Resized => this.remeasure(entry),
@@ -990,6 +1141,7 @@ impl Workspace {
         )
         .into();
         let value = output.value.clone();
+        let traceable = stage + 1 < pipeline.stages.len();
         // The metadata names the columns that hold paths, which LS_COLORS
         // colors, as it does in the result.
         let body = cx.background_spawn(async move {
@@ -1020,6 +1172,9 @@ impl Workspace {
                     Some(Body::Table(table)) => {
                         let view = this.table_block_view(entry, index, id, table, Some(value), cx);
                         this.set_refinable(&view, cx);
+                        if let BlockView::Table(table) = &view {
+                            table.update(cx, |table, _| table.set_traceable(traceable));
+                        }
                         view
                     }
                     Some(Body::Text(lines)) => BlockView::Text(
@@ -1112,6 +1267,18 @@ impl Workspace {
     /// Previews the Stages of the pipeline being typed.
     fn analyze_prompt(&mut self, cx: &mut Context<Self>) {
         let source = self.editor.read(cx).text(cx);
+        self.prompt_has_effects = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| stages::changer(&snapshot.engine_state, &source).is_some());
+        if self
+            .prompt_effects
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).source() != source)
+        {
+            self.prompt_effects = None;
+            cx.notify();
+        }
         let pipeline = self
             .snapshot
             .as_ref()
@@ -1124,12 +1291,96 @@ impl Workspace {
         if unchanged {
             return;
         }
+        let record = self.settings.preview_effects;
+        let earlier = self.live_stages.take();
         self.live_stages = match (pipeline, self.snapshot.clone()) {
             (Some(pipeline), Some(snapshot)) => Some(cx.new(|cx| {
-                StageStrip::new(&snapshot, Arc::new(pipeline), None, StripMode::Live, cx)
+                let pipeline = Arc::new(pipeline);
+                match earlier {
+                    Some(earlier) => StageStrip::after(&earlier, &snapshot, pipeline, record, cx),
+                    None => StageStrip::new(&snapshot, pipeline, None, StripMode::Live, record, cx),
+                }
             })),
             (None, _) | (_, None) => None,
         };
+        cx.notify();
+    }
+
+    /// Marks the code that made the value of a cell in an Entry's result, or
+    /// takes the mark away for `None`. A Stage's output was made by a Probe,
+    /// whose spans point elsewhere, so it is left out.
+    fn show_origin(
+        &mut self,
+        entry: EntryId,
+        block: BlockId,
+        span: Option<nu_protocol::Span>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        let asked = &self.entries[index];
+        let origin = match (span, asked.source_span.clone(), &asked.ran_in) {
+            (Some(span), Some(source), Some(snapshot))
+                if asked.result == Some(block) && asked.stage_output.is_none() =>
+            {
+                crate::origin::origin(&snapshot.engine_state, source, span)
+            }
+            _ => None,
+        };
+        if self.entries[index].origin != origin {
+            self.entries[index].origin = origin;
+            self.remeasure(entry);
+            cx.notify();
+        }
+    }
+
+    /// Opens a Row Trace under an Entry: what became of one row of the
+    /// Stage output a table shows in the Stages after it.
+    fn trace_row(
+        &mut self,
+        entry: EntryId,
+        table: &Entity<TableView>,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        let asked = &self.entries[index];
+        let table = table.read(cx);
+        let (Some(shown), Some(snapshot), Some(pipeline), Some(value)) = (
+            asked
+                .stage_output
+                .as_ref()
+                .filter(|shown| shown.block == table.id()),
+            asked.snapshot.clone(),
+            asked.pipeline.clone(),
+            table.value().cloned(),
+        ) else {
+            return;
+        };
+        let stage = shown.stage;
+        let request = TraceRequest {
+            snapshot,
+            pipeline,
+            from: stage,
+            output: value,
+            row,
+        };
+        let view = cx.new(|cx| TraceView::new(request, cx));
+        cx.subscribe(&view, move |this, _, event: &TraceEvent, cx| {
+            if let TraceEvent::Close = event
+                && let Some(index) = this.position(entry)
+            {
+                this.entries[index].trace = None;
+            }
+            this.remeasure(entry);
+            cx.notify();
+        })
+        .detach();
+        self.entries[index].trace = Some(view);
+        self.remeasure(entry);
         cx.notify();
     }
 
@@ -1194,6 +1445,13 @@ impl Workspace {
                 TableEvent::ShowChart => this.show_chart(entry, view.read(cx).id(), cx),
                 TableEvent::Refine(refinement) => {
                     this.refine(entry, view.read(cx).id(), refinement, cx)
+                }
+                TableEvent::TraceRow(row) => this.trace_row(entry, &view, *row, cx),
+                TableEvent::Origin(span) => this.show_origin(entry, view.read(cx).id(), *span, cx),
+                TableEvent::Nesting(shown) => {
+                    if let Some(index) = this.position(entry) {
+                        this.entries[index].nesting = Some(*shown);
+                    }
                 }
             },
         );
@@ -1427,8 +1685,13 @@ impl Workspace {
         }
         let abbreviated = cx.global::<Look>().abbreviated_rows;
         let id = self.local_block_id();
-        let view =
-            cx.new(|_| TableView::new(id, table, Some(value), abbreviated).with_title(title));
+        let view = cx.new(|_| {
+            TableView::new(id, table, Some(value), abbreviated)
+                .with_title(title)
+                .with_snapshot(Some(snapshot))
+        });
+        let nesting = self.entries[index].nesting;
+        view.update(cx, |view, cx| view.apply_nesting(nesting, cx));
         self.watch_table(&view, entry, cx);
         let blocks = &mut self.entries[index].blocks;
         let at = blocks
@@ -1466,40 +1729,73 @@ impl Workspace {
     /// * `source` - The pipeline.
     /// * `window` - The window.
     /// * `cx` - The view's context.
-    pub fn run(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// # Returns
+    ///
+    /// The new Entry, or `None` when `source` is blank.
+    pub fn run(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<EntryId> {
         if source.trim().is_empty() {
-            return;
+            return None;
         }
         // Every Entry, typed or started from a menu, is history, as the
         // engine's history file records it.
         self.editor
             .update(cx, |editor, _| editor.push_history(&source));
+        let id = self.push_entry(&source, false);
+        self.engine.eval(id, source);
+        self.start_ticker(window, cx);
+        cx.notify();
+        Some(id)
+    }
+
+    /// Adds a running Entry for `source` at the end of the Transcript.
+    fn push_entry(&mut self, source: &str, from_agent: bool) -> EntryId {
         let id = EntryId(self.next_entry);
         self.next_entry += 1;
         let lines = match &self.snapshot {
-            Some(snapshot) => highlight_lines(snapshot, &source),
-            None => crate::ansi::parse(&source),
+            Some(snapshot) => highlight_lines(snapshot, source),
+            None => crate::ansi::parse(source),
         };
         let mut entry = Entry::new(
             id,
             lines,
-            source.clone().into(),
+            source.to_string().into(),
             EntryState::Running(Instant::now()),
         );
+        entry.from_agent = from_agent;
         entry.prompt = self.prompt.clone();
         entry.pipeline = self
             .snapshot
             .as_ref()
-            .and_then(|snapshot| stages::split(&snapshot.engine_state, &source))
+            .and_then(|snapshot| stages::split(&snapshot.engine_state, source))
             .map(Arc::new);
+        entry.has_effects = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| stages::changer(&snapshot.engine_state, source).is_some());
         entry.snapshot = self.snapshot.clone();
         self.entries.push(entry);
         let count = self.entries.len();
         self.list.splice(count - 1..count - 1, 1);
         self.list.scroll_to_end();
-        self.engine.eval(id, source);
-        self.start_ticker(window, cx);
-        cx.notify();
+        id
+    }
+
+    /// Runs `source` as [`Workspace::run`] does, then, once it has run,
+    /// makes its Entry Live, watching its directory, when **Reload Opened
+    /// Files** is on. A file opened from outside jake runs this way.
+    pub fn run_watched(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .run(source, window, cx)
+            .and_then(|entry| self.position(entry))
+        {
+            self.entries[index].watch_when_done = true;
+        }
     }
 
     /// Redraws every tenth of a second while something runs, for the timer.
@@ -1544,11 +1840,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Empties the Transcript, forgetting a result picked to compare.
+    /// Empties the Transcript, forgetting a result picked to compare or
+    /// join.
     fn clear_transcript(&mut self, cx: &mut Context<Self>) {
         self.entries.clear();
         self.selected_table = None;
         self.comparing = None;
+        self.joining = None;
         self.drop_reruns();
         self.list.reset(0);
         cx.notify();
@@ -1564,10 +1862,12 @@ impl Workspace {
     /// * `cx` - The view's context.
     fn restart(&mut self, boot: BootOptions, window: &mut Window, cx: &mut Context<Self>) {
         self.comparing = None;
+        self.joining = None;
         self.drop_reruns();
+        self.abandon_agent_calls();
         self.engine.interrupt();
         self.engine.shutdown();
-        match engine::spawn(boot) {
+        match engine::spawn(boot, !self.branched) {
             Ok((engine, events)) => {
                 self.engine = engine;
                 self.boot = boot;
@@ -1624,6 +1924,7 @@ impl Workspace {
             self.settings.table_width,
             self.settings.table_view == TableViewChoice::Text,
         );
+        self.engine.set_always_trash(self.settings.rm_to_trash);
         let mono = MonoFonts::installed(&self.settings.mono_font, cx);
         let previous = cx.try_global::<Look>().cloned();
         let mut look = Look::new(&self.settings, dark, &mono);
@@ -1664,6 +1965,41 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens the pipeline being typed, or an empty canvas, in the Pipeline
+    /// Designer, whose Apply puts its pipeline back in the Prompt Editor.
+    fn open_designer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.snapshot.clone() else {
+            window.push_notification(
+                Notification::warning("Nushell is still starting; try again in a moment"),
+                cx,
+            );
+            return;
+        };
+        let source = self.editor.read(cx).text(cx);
+        let record = self.settings.preview_effects;
+        match crate::ui::designer::open(snapshot, source, record, cx) {
+            Ok(designer) => cx
+                .subscribe_in(&designer, window, |this, _, event, window, cx| {
+                    let crate::ui::designer::DesignerEvent::Apply(source) = event;
+                    this.set_prompt(source, window, cx);
+                    window.activate_window();
+                })
+                .detach(),
+            Err(err) => {
+                log::error!("could not open the Pipeline Designer: {err:#}");
+                window.push_notification(Notification::error(err.to_string()), cx);
+            }
+        }
+    }
+
+    /// Takes up the settings as saved, which another window may have
+    /// changed, so saving these doesn't undo that.
+    fn reload_settings(&mut self) {
+        if let Ok(saved) = Settings::load() {
+            self.settings = saved;
+        }
+    }
+
     fn change_settings(
         &mut self,
         window: &mut Window,
@@ -1671,15 +2007,20 @@ impl Workspace {
         change: impl FnOnce(&mut Settings),
     ) {
         let width = self.settings.table_width;
+        self.reload_settings();
         change(&mut self.settings);
         if let Err(err) = self.settings.save() {
             log::error!("{err}");
             window.push_notification(Notification::error(err.to_string()), cx);
         }
+        self.apply_agents(window, cx);
         self.apply_look(window, cx);
         if self.settings.table_width != width {
             self.refresh_table_text(cx);
         }
+        // A strip made under the old settings may run Stages differently.
+        self.live_stages = None;
+        self.analyze_prompt(cx);
     }
 
     /// Keeps the look's sizes and nushell's grid in step with the window.
@@ -1692,7 +2033,7 @@ impl Workspace {
         let viewport = if measured > px(0.) {
             measured
         } else {
-            size.height - px(TITLE_BAR_HEIGHT + STATUS_BAR_HEIGHT) - look.line_height() * 3.
+            size.height - px(super::TITLE_BAR_HEIGHT + STATUS_BAR_HEIGHT) - look.line_height() * 3.
         };
         let viewport = viewport.max(px(160.));
         let cap = (viewport * self.settings.block_max_height).max(look.line_height() * 4.);
@@ -1838,7 +2179,7 @@ impl Workspace {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let source = format!("open {}", nu_quote(&path));
+            let source = format!("open {}", crate::refine::nu_quote(&path));
             let _ = this.update_in(cx, |this, window, cx| this.run(source, window, cx));
         })
         .detach();
@@ -1872,7 +2213,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| this.save_png_to(path, window, cx));
                 return;
             }
-            let pipeline = format!("save --force {}", nu_quote(&path));
+            let pipeline = format!("save --force {}", crate::refine::nu_quote(&path));
             let saved = cx
                 .background_spawn(async move { copy::run_pipeline(&snapshot, value, &pipeline) })
                 .await;
@@ -1912,8 +2253,14 @@ impl Workspace {
         let mut out = String::new();
         for entry in &self.entries {
             if !entry.source_text.is_empty() {
-                if entry.kind == EntryKind::Pipeline {
-                    out.push_str(&plain_text(&[indicator(&entry.prompt)]));
+                match entry.kind {
+                    EntryKind::Pipeline => out.push_str(&plain_text(&[indicator(&entry.prompt)])),
+                    // Its label, such as `Rewound to before`, so its source
+                    // doesn't read as a pipeline that ran.
+                    EntryKind::Comparison | EntryKind::Rewind | EntryKind::Branch => {
+                        out.push_str(&plain_text(&entry.prompt.left));
+                        out.push('\n');
+                    }
                 }
                 out.push_str(&entry.source_text);
                 out.push('\n');
@@ -1980,17 +2327,7 @@ impl Workspace {
     }
 
     fn render_lines(&self, id: impl Into<SharedString>, lines: &[Line], look: &Look) -> AnyElement {
-        let id: SharedString = id.into();
-        div()
-            .flex()
-            .flex_col()
-            .children(lines.iter().enumerate().map(|(index, line)| {
-                let (text, highlights) = styled_line(line, look);
-                div()
-                    .whitespace_nowrap()
-                    .child(SelectableText::new((id.clone(), index), text).highlights(highlights))
-            }))
-            .into_any_element()
+        super::lines_element(id, lines, look)
     }
 
     fn render_entry(
@@ -2003,6 +2340,35 @@ impl Workspace {
         let palette = &look.palette;
         let Some(entry) = self.entries.get(index) else {
             return div().into_any_element();
+        };
+        // `Cow` borrows the source unless a Cell Origin marks part of it.
+        let (source, made_elsewhere): (std::borrow::Cow<[Line]>, _) = match &entry.origin {
+            Some(Origin::Here(range)) => {
+                (crate::origin::underline(&entry.source, range).into(), None)
+            }
+            Some(Origin::Elsewhere { file, code }) => (
+                entry.source.as_slice().into(),
+                Some(
+                    div()
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .flex()
+                        .items_baseline()
+                        .gap_2()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_size(look.font_size * 0.8)
+                        .text_color(palette.muted)
+                        .child(format!("Made in {file}:"))
+                        .child(
+                            div()
+                                .mono_text(&look)
+                                .text_color(palette.ink)
+                                .child(code.clone()),
+                        ),
+                ),
+            ),
+            None => (entry.source.as_slice().into(), None),
         };
         let (rail, chip): (_, AnyElement) = match entry.state {
             EntryState::Running(started) => (
@@ -2022,6 +2388,10 @@ impl Workspace {
                 duration,
             } => {
                 let (color, label) = match status {
+                    // A rewind or branch takes no time worth telling.
+                    Status::Done if matches!(entry.kind, EntryKind::Rewind | EntryKind::Branch) => {
+                        (palette.faint, String::new())
+                    }
                     Status::Done if exit_code == 0 => (palette.faint, format_duration(duration)),
                     Status::Done | Status::Failed => (
                         palette.danger,
@@ -2044,6 +2414,8 @@ impl Workspace {
         // again, says so in place of how long it took.
         let chip = Self::outdated_label(entry, &look).unwrap_or(chip);
         let notebook_buttons = self.notebook_buttons(entry, cx);
+        let rewind_button = self.rewind_button(entry, cx);
+        let branch_button = self.branch_button(entry, cx);
         let has_source = !entry.source_text.is_empty();
         let stages_button = (entry.pipeline.is_some()
             && matches!(entry.state, EntryState::Done { .. }))
@@ -2059,7 +2431,9 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_stages(id, cx)))
         });
         let live_button = self.live_button(entry.id, cx);
+        let effects_button = self.effects_button(entry.id, cx);
         let compare_button = self.compare_button(entry.id, cx);
+        let join_button = self.join_button(entry.id, cx);
         let live_bar = self.live_bar(entry.id, cx);
         let stage_output = entry.stage_output.as_ref();
         let blocks: Vec<AnyElement> = entry
@@ -2131,6 +2505,9 @@ impl Workspace {
                                             ))
                                         }),
                                 )
+                                // On this line, which is always there, so
+                                // the result doesn't move under the pointer.
+                                .children(made_elsewhere)
                                 .child(
                                     div()
                                         .flex_shrink_0()
@@ -2138,10 +2515,15 @@ impl Workspace {
                                         .items_center()
                                         .gap_2()
                                         .text_size(look.font_size * 0.8)
+                                        .children(Self::agent_badge(entry.from_agent, &look))
                                         .children(compare_button)
+                                        .children(join_button)
                                         .children(live_button)
+                                        .children(effects_button)
                                         .children(stages_button)
                                         .children(notebook_buttons)
+                                        .children(rewind_button)
+                                        .children(branch_button)
                                         .child(chip),
                                 ),
                         )
@@ -2164,15 +2546,14 @@ impl Workspace {
                                         ),
                                     )
                                 })
-                                .child(self.render_lines(
-                                    format!("s{entry_id}"),
-                                    &entry.source,
-                                    &look,
-                                )),
+                                .child(self.render_lines(format!("s{entry_id}"), &source, &look)),
                         )
                     })
                     .children(live_bar)
                     .children(entry.stages.clone())
+                    .children(entry.effects.clone())
+                    .children(entry.trace.clone())
+                    .children(entry.join.clone())
                     .children(blocks),
             )
             .into_any_element()
@@ -2191,7 +2572,7 @@ impl Workspace {
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         TitleBar::new()
-            .h(px(TITLE_BAR_HEIGHT))
+            .h(px(super::TITLE_BAR_HEIGHT))
             .child(
                 div()
                     .flex()
@@ -2281,6 +2662,27 @@ impl Workspace {
                             ),
                     )
                     .child(
+                        Button::new("sources")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::Database))
+                            .selected(self.sources.is_some())
+                            .tooltip("Show the data files, databases and dataframes at hand")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_sources(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("designer")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::Waypoints))
+                            .tooltip("Open the pipeline being typed in the Pipeline Designer")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_designer(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("theme")
                             .ghost()
                             .small()
@@ -2299,79 +2701,10 @@ impl Workspace {
                             .ghost()
                             .small()
                             .icon(Icon::new(gpui::assets::IconName::Settings2))
-                            .tooltip("Table style, view, width and copy format")
-                            .dropdown_menu({
-                                let settings = self.settings.clone();
-                                move |menu, _, _| {
-                                    let mut menu = menu.label("Table style");
-                                    for (style, action) in [
-                                        (
-                                            TableStyle::Card,
-                                            Box::new(actions::TableStyleCard)
-                                                as Box<dyn gpui::Action>,
-                                        ),
-                                        (TableStyle::Lines, Box::new(actions::TableStyleLines)),
-                                        (
-                                            TableStyle::CardMono,
-                                            Box::new(actions::TableStyleCardMono),
-                                        ),
-                                    ] {
-                                        menu = menu.menu_with_check(
-                                            style.label(),
-                                            settings.table_style == style,
-                                            action,
-                                        );
-                                    }
-                                    menu = menu.separator().label("Show tables");
-                                    for view in TableViewChoice::ALL {
-                                        menu = menu.menu_with_check(
-                                            view.label(),
-                                            settings.table_view == view,
-                                            actions::table_view_action(view),
-                                        );
-                                    }
-                                    menu = menu.separator().menu_with_check(
-                                        "Data bars",
-                                        settings.data_bars,
-                                        Box::new(actions::ToggleDataBars),
-                                    );
-                                    menu = menu.separator().label("Table width");
-                                    for width in TABLE_WIDTHS {
-                                        menu = menu.menu_with_check(
-                                            table_width_label(width),
-                                            settings.table_width == width,
-                                            actions::table_width_action(width),
-                                        );
-                                    }
-                                    menu = menu.separator().label("Copy table cells as");
-                                    for (format, action) in [
-                                        (
-                                            CopyFormat::Table,
-                                            Box::new(actions::CopyFormatTable)
-                                                as Box<dyn gpui::Action>,
-                                        ),
-                                        (CopyFormat::Aligned, Box::new(actions::CopyFormatAligned)),
-                                        (CopyFormat::Tsv, Box::new(actions::CopyFormatTsv)),
-                                    ] {
-                                        menu = menu.menu_with_check(
-                                            format.label(),
-                                            settings.copy_format == format,
-                                            action,
-                                        );
-                                    }
-                                    menu.separator()
-                                        .menu_with_check(
-                                            "Signature help",
-                                            settings.signature_help,
-                                            Box::new(actions::ToggleSignatureHelp),
-                                        )
-                                        .menu_with_check(
-                                            "Open Stages after running",
-                                            settings.open_stages,
-                                            Box::new(actions::ToggleOpenStages),
-                                        )
-                                }
-                            }),
+                            .tooltip("Settings")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                            ),
                     ),
             )
     }
@@ -2387,7 +2720,7 @@ impl Workspace {
         });
     }
 
-    fn render_prompt(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_prompt(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
         let palette = &look.palette;
         div().px(px(GUTTER)).pt_2().pb_3().child(
@@ -2398,9 +2731,12 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap_1()
+                .children(self.agent_card(window, cx))
                 .children(self.comparing_bar(cx))
+                .children(self.joining_bar(cx))
                 .children(self.editing_bar(cx))
                 .children(self.live_stages.clone())
+                .children(self.prompt_effects_row(window, cx))
                 .child(
                     div()
                         .flex()
@@ -2583,16 +2919,6 @@ fn format_duration(duration: Duration) -> String {
     }
 }
 
-/// A path as a nushell raw string literal, safe whatever it contains.
-fn nu_quote(path: &std::path::Path) -> String {
-    let text = path.to_string_lossy();
-    let mut hashes = String::from("#");
-    while text.contains(&format!("'{hashes}")) {
-        hashes.push('#');
-    }
-    format!("r{hashes}'{text}'{hashes}")
-}
-
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.track_viewport(window, cx);
@@ -2671,6 +2997,12 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &actions::ToggleScope, window, cx| {
                 this.toggle_scope(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::OpenDesigner, window, cx| {
+                this.open_designer(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::ToggleSources, window, cx| {
+                this.toggle_sources(window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &actions::SearchCommands, window, cx| {
@@ -2823,8 +3155,23 @@ impl Render for Workspace {
                 }),
             )
             .on_action(
+                cx.listener(|this, choice: &actions::SetNestedDoubleClick, window, cx| {
+                    let choice = choice.0;
+                    this.change_settings(window, cx, |s| s.nested_double_click = choice)
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &actions::ToggleOpenStages, window, cx| {
                     this.change_settings(window, cx, |s| s.open_stages = !s.open_stages)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, toggle: &actions::ToggleFeature, window, cx| {
+                    let feature = toggle.0;
+                    this.change_settings(window, cx, |s| {
+                        let on = feature.enabled(s);
+                        feature.set(s, !on);
+                    })
                 }),
             )
             .on_action(
@@ -2865,6 +3212,7 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &actions::OpenSettingsFile, window, cx| {
+                    this.reload_settings();
                     if let Err(err) = this.settings.save() {
                         window.push_notification(Notification::error(err.to_string()), cx);
                     }
@@ -2903,9 +3251,10 @@ impl Render for Workspace {
                                     )
                                     .child(Scrollbar::vertical(&self.list)),
                             )
-                            .child(self.render_prompt(cx)),
+                            .child(self.render_prompt(window, cx)),
                     )
-                    .children(self.scope.as_ref().map(scope_panel::OpenScope::panel)),
+                    .children(self.scope.as_ref().map(scope_panel::OpenScope::panel))
+                    .children(self.sources.as_ref().map(sources_panel::OpenSources::panel)),
             )
             .child(self.render_status(cx))
             .children(self.render_command_search(cx))
@@ -2946,18 +3295,6 @@ mod tests {
         assert_eq!(format_duration(Duration::from_millis(42)), "42ms");
         assert_eq!(format_duration(Duration::from_millis(1_520)), "1.5s");
         assert_eq!(format_duration(Duration::from_secs(125)), "2m 5s");
-    }
-
-    #[test]
-    fn paths_quote_as_raw_strings() {
-        assert_eq!(
-            nu_quote(std::path::Path::new("/tmp/a b.csv")),
-            "r#'/tmp/a b.csv'#"
-        );
-        assert_eq!(
-            nu_quote(std::path::Path::new("/tmp/x'#y")),
-            "r##'/tmp/x'#y'##"
-        );
     }
 
     #[test]

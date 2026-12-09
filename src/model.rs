@@ -27,6 +27,9 @@ pub enum Paint {
     /// The theme's surface color, where a program asked for its terminal's
     /// default background in the text slot (reverse video).
     Background,
+    /// The theme's soft accent, behind text jake marks, such as the code a
+    /// Cell Origin points at.
+    Mark,
     /// One of the 16 basic ANSI colors, 0 to 15.
     Ansi(u8),
     /// An exact color, from the 256-color table or true color.
@@ -499,6 +502,19 @@ pub struct Table {
     /// The pipeline metadata the value came with, which `table` reads to
     /// color paths, as for `ls`.
     pub metadata: Option<Arc<PipelineMetadata>>,
+    /// Items or fields of its value left out after the last row, which a
+    /// table drawn inside a cell shows as an "N more" line.
+    pub omitted: usize,
+}
+
+/// One step of a cell path, from the value a table draws to one of its
+/// cells.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PathStep {
+    /// A list item, by position.
+    Row(usize),
+    /// A record field, by name.
+    Field(String),
 }
 
 impl Table {
@@ -519,6 +535,46 @@ impl Table {
             // The text is of every row, which the head no longer shows.
             text: None,
             metadata: self.metadata.clone(),
+            omitted: self.omitted,
+        }
+    }
+
+    /// The line under a table cut short, such as `12 more rows`, or `None`
+    /// when nothing was left out.
+    pub fn omitted_line(&self) -> Option<String> {
+        let (one, many) = match self.kind {
+            TableKind::List => ("row", "rows"),
+            TableKind::Record => ("field", "fields"),
+        };
+        match self.omitted {
+            0 => None,
+            1 => Some(format!("1 more {one}")),
+            omitted => Some(format!("{omitted} more {many}")),
+        }
+    }
+
+    /// The step from this table's value to the value in a cell, such as
+    /// `[3].files` in a list, `[3]` in a list of plain values or `.name`
+    /// in a record.
+    ///
+    /// # Arguments
+    ///
+    /// * `row` - The data row.
+    /// * `column` - The data column, not counting the index.
+    pub fn cell_step(&self, row: usize, column: usize) -> String {
+        match self.kind {
+            TableKind::List => match self.columns.get(column).map(|c| c.name.as_ref()) {
+                None | Some("") => format!("[{row}]"),
+                Some(name) => format!("[{row}].{name}"),
+            },
+            TableKind::Record => {
+                let key = self
+                    .rows
+                    .get(row)
+                    .and_then(|r| r.cells.first())
+                    .map_or("", |cell| cell.text.as_ref());
+                format!(".{key}")
+            }
         }
     }
 
@@ -535,6 +591,54 @@ impl Table {
         }
         texts.extend(self.columns.iter().map(|column| column.name.as_ref()));
         texts
+    }
+
+    /// The value under a cell, and the cell path that reaches it from the
+    /// value this table draws. The index column, and the only column of a
+    /// list of plain values, stand for the whole item.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - The value this table draws.
+    /// * `row` - A data row; an abbreviated table skips some when drawn.
+    /// * `column` - A display column, counting the index.
+    ///
+    /// # Returns
+    ///
+    /// `None` for an empty cell, such as a column a row lacks, or when the
+    /// value isn't the list or record the table was drawn from.
+    pub fn cell_value<'v>(
+        &self,
+        value: &'v Value,
+        row: usize,
+        column: usize,
+    ) -> Option<(Vec<PathStep>, &'v Value)> {
+        match (self.kind, value) {
+            (TableKind::List, Value::List { vals, .. }) => {
+                let item = vals.get(row)?;
+                let name = column
+                    .checked_sub(usize::from(self.index))
+                    .and_then(|column| self.columns.get(column))
+                    .map_or("", |column| column.name.as_ref());
+                if name.is_empty() {
+                    return Some((vec![PathStep::Row(row)], item));
+                }
+                match item {
+                    Value::Record { val, .. } => val.get(name).map(|cell| {
+                        (
+                            vec![PathStep::Row(row), PathStep::Field(name.to_string())],
+                            cell,
+                        )
+                    }),
+                    _ => None,
+                }
+            }
+            (TableKind::Record, Value::Record { val, .. }) => val
+                .iter()
+                .nth(row)
+                .map(|(key, cell)| (vec![PathStep::Field(key.clone())], cell)),
+            (TableKind::List | TableKind::Record, _) => None,
+        }
     }
 
     /// A cell's text by display column, counting the index as column 0
@@ -775,6 +879,92 @@ pub struct Block {
 mod tests {
     use super::*;
 
+    fn drawn(kind: TableKind, index: bool, names: &[&str], rows: usize) -> Table {
+        Table {
+            kind,
+            columns: names
+                .iter()
+                .map(|name| Column {
+                    name: (*name).into(),
+                    align: Align::Left,
+                })
+                .collect(),
+            header: true,
+            index,
+            rows: (0..rows)
+                .map(|_| Row {
+                    index: None,
+                    cells: Vec::new(),
+                })
+                .collect(),
+            request: Arc::default(),
+            text: None,
+            metadata: None,
+            omitted: 0,
+        }
+    }
+
+    #[test]
+    fn a_cell_step_names_the_row_and_column_or_the_key() {
+        let list = drawn(TableKind::List, true, &["files"], 4);
+        let plain = drawn(TableKind::List, true, &[""], 4);
+        let mut record = drawn(TableKind::Record, false, &["key", "value"], 1);
+        record.rows[0].cells = vec![Cell {
+            text: "name".into(),
+            ..Cell::default()
+        }];
+
+        assert_eq!(list.cell_step(3, 0), "[3].files");
+        assert_eq!(plain.cell_step(3, 0), "[3]");
+        assert_eq!(record.cell_step(0, 1), ".name");
+    }
+
+    #[test]
+    fn a_cell_finds_its_value_and_path() {
+        let value = Value::test_list(vec![
+            Value::test_record(nu_protocol::record! { "name" => Value::test_string("a") }),
+            Value::test_record(nu_protocol::record! { "size" => Value::test_int(2) }),
+        ]);
+        let table = drawn(TableKind::List, true, &["name", "size"], 2);
+
+        let name = table.cell_value(&value, 0, 1);
+        let missing = table.cell_value(&value, 1, 1);
+        let size = table.cell_value(&value, 1, 2);
+        let index = table.cell_value(&value, 1, 0);
+
+        assert_eq!(
+            name,
+            Some((
+                vec![PathStep::Row(0), PathStep::Field("name".into())],
+                &Value::test_string("a")
+            ))
+        );
+        assert_eq!(missing, None, "row 1 has no name");
+        assert_eq!(size.map(|(path, _)| path.len()), Some(2));
+        assert_eq!(index.map(|(path, _)| path), Some(vec![PathStep::Row(1)]));
+    }
+
+    #[test]
+    fn plain_values_and_record_fields_are_whole_items() {
+        let list = Value::test_list(vec![Value::test_int(7), Value::test_int(8)]);
+        let record = Value::test_record(nu_protocol::record! {
+            "a" => Value::test_int(1),
+            "b c" => Value::test_int(2),
+        });
+        let plain = drawn(TableKind::List, false, &[""], 2);
+        let fields = drawn(TableKind::Record, false, &["", ""], 2);
+
+        assert_eq!(
+            plain.cell_value(&list, 1, 0),
+            Some((vec![PathStep::Row(1)], &Value::test_int(8)))
+        );
+        assert_eq!(
+            fields.cell_value(&record, 1, 1),
+            Some((vec![PathStep::Field("b c".into())], &Value::test_int(2)))
+        );
+        assert_eq!(fields.cell_value(&list, 0, 0), None, "not the value drawn");
+    }
+
     #[test]
     fn a_request_survives_pipeline_metadata() {
         let request = TableRequest {
@@ -897,6 +1087,7 @@ mod tests {
             request: Default::default(),
             text: None,
             metadata: None,
+            omitted: 0,
             rows: vec![Row {
                 index: Some("0".into()),
                 cells: vec![cell("Cargo.toml"), cell("1.2 kB")],

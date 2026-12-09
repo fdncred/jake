@@ -18,6 +18,11 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
 - [Programs in a terminal](terminals.md): `vim`, `htop`, `less` and progress
   bars inside the Transcript.
 - [Stages](stages.md): what each command of a pipeline passed on.
+- [The Pipeline Designer](designer.md): a pipeline as boxes on a canvas, to
+  build, reorder and run with the data moving between them, and a script's
+  pipelines to step through.
+- [Effects](effects.md): what a pipeline would write, delete or send,
+  without doing it.
 - [Live Entries](live-entries.md): a pipeline that reruns on a timer or when
   files change.
 - [Comparisons](comparisons.md): what differs between two results.
@@ -27,10 +32,14 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
   saving the Transcript.
 - [The Scope Panel](scope-panel.md): the Session's variables, modules and
   environment.
-- [Help while typing](help-while-typing.md): Signature Help, parse errors and
-  Command Search.
+- [The Sources Panel](sources-panel.md): data files, SQLite tables, `stor`
+  and dataframes, and the code that opens them.
+- [Help while typing](help-while-typing.md): Signature Help, Column Completion,
+  parse errors and Command Search.
 - [Copying and saving](copying-and-saving.md): the clipboard, Copy As,
   exports and Pictures.
+- [Agents](agents.md): a coding agent running Nushell in jake, with what
+  changes things waiting for you.
 - [Settings and keys](settings-and-keys.md).
 
 ## Inside jake

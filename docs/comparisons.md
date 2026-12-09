@@ -34,3 +34,29 @@ side has.
 Any other pair of results is compared line by line, a table as its aligned
 text. Lines only the first result has are marked `-` and lines only the
 second has `+`, with three lines of context around each change.
+
+## Comparing two files
+
+`compare` compares two values by structure, so the two files can be in any
+formats `open` reads, such as a YAML config and the JSON it renders to:
+
+```nu
+open config.yaml | compare (open config.json)
+```
+
+<img src="images/compare.png" width="800" alt="A YAML file compared with a JSON file, listing a changed version and two additions">
+
+Each difference is a row with `change`, `path`, `was` and `now`:
+
+- Records compare by key, whatever their order.
+- A list of records pairs its rows by a column that tells them apart, such
+  as `id`, and the path names the row by it, such as `[id=3].price`.
+- Other lists align their equal items, so an item inserted in the middle
+  shows as one addition.
+- Numbers compare by value, so a YAML `1` equals a JSON `1.0`.
+
+The result is an ordinary table, so it refines, exports, and can fail a
+script: `if (open a.csv | compare (open b.csv) | is-not-empty) { exit 1 }`.
+
+From a shell, `jake compare old.yaml new.json` starts jake with that
+comparison as its first Entry.

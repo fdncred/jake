@@ -139,6 +139,30 @@ impl CopyFormat {
     }
 }
 
+/// What a double-click on a nested list or record in a drawn table does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NestedDoubleClick {
+    /// Opens the Cell Inspector on it, as on any other cell.
+    #[default]
+    Inspect,
+    /// Opens it as its own Block.
+    Open,
+}
+
+impl NestedDoubleClick {
+    /// Both choices, in the order the Settings menu lists them.
+    pub const ALL: [Self; 2] = [Self::Inspect, Self::Open];
+
+    /// The name the Settings menu shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inspect => "Inspect it",
+            Self::Open => "Open it as its own Block",
+        }
+    }
+}
+
 /// What the Settings dialog changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -164,6 +188,8 @@ pub struct Settings {
     /// Whether drawn tables shade number, size and duration cells with a
     /// bar as long as the value.
     pub data_bars: bool,
+    /// What a double-click on a nested list or record does.
+    pub nested_double_click: NestedDoubleClick,
     /// Whether the Prompt Editor shows Signature Help and parse errors
     /// above the text being typed.
     pub signature_help: bool,
@@ -171,6 +197,113 @@ pub struct Settings {
     /// it finishes. Opening it runs the Safe Stages again, so it is off unless
     /// asked for.
     pub open_stages: bool,
+    /// Whether Probes run past commands that change things outside jake,
+    /// such as `save`, with those commands only recording what they would do.
+    pub preview_effects: bool,
+    /// Whether `rm` moves what it deletes to the Trash unless given
+    /// `--permanent`, as `$env.config.rm.always_trash = true` makes it.
+    pub rm_to_trash: bool,
+    /// Whether a result's headers show a funnel, which opens the column's
+    /// Value Checklist.
+    pub column_funnels: bool,
+    /// Whether Tab after a command such as `where` offers the columns of the
+    /// data reaching it, which it probes for.
+    pub column_completion: bool,
+    /// Whether alt-dragging a number, size, duration or date in the Prompt
+    /// Editor steps it.
+    pub scrub: bool,
+    /// Whether a file opened from a file manager or jake's command line
+    /// reloads when it changes, as a Live Entry.
+    pub reload_opened_files: bool,
+    /// Whether holding alt over a cell marks the code that made its value.
+    pub cell_origin: bool,
+    /// Whether coding agents can run pipelines in the first window's
+    /// Session, through `jake mcp`.
+    pub agents: bool,
+}
+
+/// A part of jake that acts without being asked, which the Settings menu
+/// can turn off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Feature {
+    /// Probes run past `save`, `rm` and other commands that change things,
+    /// which record what they would do instead.
+    PreviewEffects,
+    /// `rm` moves what it deletes to the Trash unless given `--permanent`.
+    RmToTrash,
+    /// A result's headers show a funnel on hover, which opens the column's
+    /// Value Checklist.
+    ColumnFunnels,
+    /// Tab after a command such as `where` offers the columns of the data
+    /// reaching it.
+    ColumnCompletion,
+    /// Alt-dragging a number, size, duration or date in the Prompt Editor
+    /// steps it.
+    Scrub,
+    /// A file opened from a file manager or the command line reloads when
+    /// it changes.
+    ReloadOpenedFiles,
+    /// Holding alt over a cell marks the code that made its value.
+    CellOrigin,
+    /// Coding agents run pipelines in the first window's Session, through
+    /// `jake mcp`. Off unless turned on, since it takes connections.
+    Agents,
+}
+
+impl Feature {
+    /// Every feature, in the order the menus list them.
+    pub const ALL: [Self; 8] = [
+        Self::PreviewEffects,
+        Self::RmToTrash,
+        Self::ColumnFunnels,
+        Self::ColumnCompletion,
+        Self::Scrub,
+        Self::ReloadOpenedFiles,
+        Self::CellOrigin,
+        Self::Agents,
+    ];
+
+    /// Its name in the menus.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PreviewEffects => "Preview Past Writes",
+            Self::RmToTrash => "rm Moves to Trash",
+            Self::ColumnFunnels => "Column Funnels",
+            Self::ColumnCompletion => "Column Completion",
+            Self::Scrub => "Scrub Literals",
+            Self::ReloadOpenedFiles => "Reload Opened Files",
+            Self::CellOrigin => "Cell Origin",
+            Self::Agents => "Agents",
+        }
+    }
+
+    /// Whether `settings` turn it on.
+    pub fn enabled(self, settings: &Settings) -> bool {
+        match self {
+            Self::PreviewEffects => settings.preview_effects,
+            Self::RmToTrash => settings.rm_to_trash,
+            Self::ColumnFunnels => settings.column_funnels,
+            Self::ColumnCompletion => settings.column_completion,
+            Self::Scrub => settings.scrub,
+            Self::ReloadOpenedFiles => settings.reload_opened_files,
+            Self::CellOrigin => settings.cell_origin,
+            Self::Agents => settings.agents,
+        }
+    }
+
+    /// Turns it on or off in `settings`.
+    pub fn set(self, settings: &mut Settings, on: bool) {
+        match self {
+            Self::PreviewEffects => settings.preview_effects = on,
+            Self::RmToTrash => settings.rm_to_trash = on,
+            Self::ColumnFunnels => settings.column_funnels = on,
+            Self::ColumnCompletion => settings.column_completion = on,
+            Self::Scrub => settings.scrub = on,
+            Self::ReloadOpenedFiles => settings.reload_opened_files = on,
+            Self::CellOrigin => settings.cell_origin = on,
+            Self::Agents => settings.agents = on,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -185,8 +318,17 @@ impl Default for Settings {
             mono_font: String::new(),
             block_max_height: 0.65,
             data_bars: false,
+            nested_double_click: NestedDoubleClick::Inspect,
             signature_help: true,
             open_stages: false,
+            preview_effects: true,
+            rm_to_trash: true,
+            column_funnels: true,
+            column_completion: true,
+            scrub: true,
+            reload_opened_files: true,
+            cell_origin: true,
+            agents: false,
         }
     }
 }
@@ -317,10 +459,42 @@ mod tests {
     }
 
     #[test]
+    fn nested_double_click_inspects_unless_set() {
+        let unset = Settings::from_json("{}").expect("valid json");
+        let set = Settings::from_json(r#"{"nested_double_click": "open"}"#).expect("valid json");
+
+        assert_eq!(unset.nested_double_click, NestedDoubleClick::Inspect);
+        assert_eq!(set.nested_double_click, NestedDoubleClick::Open);
+    }
+
+    #[test]
     fn open_stages_read_from_json() {
         let settings = Settings::from_json(r#"{"open_stages": true}"#).expect("valid json");
 
         assert!(settings.open_stages);
+    }
+
+    #[test]
+    fn features_read_and_toggle() {
+        let mut settings =
+            Settings::from_json(r#"{"preview_effects": false}"#).expect("valid json");
+
+        let before = Feature::PreviewEffects.enabled(&settings);
+        Feature::PreviewEffects.set(&mut settings, true);
+
+        assert!(!before);
+        assert!(Feature::PreviewEffects.enabled(&settings));
+        assert!(
+            Feature::ALL
+                .iter()
+                .filter(|feature| **feature != Feature::Agents)
+                .all(|feature| feature.enabled(&Settings::default())),
+            "on unless set"
+        );
+        assert!(
+            !Feature::Agents.enabled(&Settings::default()),
+            "off unless set"
+        );
     }
 
     #[test]

@@ -28,6 +28,15 @@ cmd-shift-c copies it as table text.
 
 - **File > Open Data File** (cmd-o) runs `open` on a file you pick, as an
   Entry like any other.
+- `jake orders.csv` from a shell, or **Open With > jake** in a file manager,
+  starts jake on a data file. It moves to the file's folder with `cd`, runs
+  `open` on the file, and makes that Entry [Live](live-entries.md), so the
+  table reloads and marks what changed when the file does.
+  **Settings > Features > Reload Opened Files** leaves it as a plain Entry.
+  On Linux, jake's desktop entry offers it for CSV, TSV, JSON, YAML, TOML,
+  XML, spreadsheets and SQLite. On macOS this needs jake installed as an
+  app, which it isn't yet; a file dropped on a bundled jake opens the same
+  way. `jake --help` lists what the command line takes.
 - **File > Export Result As** (cmd-e) writes the Result with `save`, in the
   format the file's extension names. A `.png` name saves a Picture instead.
 - **File > Save Transcript As** (cmd-s) writes the whole Transcript as text.

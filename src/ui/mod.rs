@@ -3,15 +3,22 @@
 pub mod actions;
 mod ask;
 mod chart;
+mod chips;
 mod command_search;
 mod editor;
+mod effects;
 mod inspector;
+mod join;
 pub mod palette;
 mod picture;
 mod scope;
+mod script_debugger;
+mod script_graph;
+mod sources;
 mod table;
 mod terminal;
 mod text;
+mod trace;
 mod workspace;
 
 use std::cell::Cell;
@@ -29,12 +36,97 @@ use gpui::{
 };
 use nu_protocol::TableMode;
 
+pub mod designer;
 pub use palette::Palette;
 pub use terminal::TERMINAL_CONTEXT;
 pub use workspace::Workspace;
 
-use crate::model::BlockId;
-use crate::settings::{Settings, TableStyle};
+/// Height of the title bar that holds the toolbar.
+pub(crate) const TITLE_BAR_HEIGHT: f32 = 44.;
+
+/// How big a new window opens.
+const WINDOW_SIZE: (f32, f32) = (1180., 780.);
+
+/// The options every jake window opens with.
+///
+/// # Arguments
+///
+/// * `bounds` - Where it opens, or `None` for the middle of the screen.
+/// * `focus` - Whether it takes the keyboard when it opens.
+/// * `cx` - The app.
+///
+/// # Returns
+///
+/// The window's options: size, title bar and app id.
+pub fn window_options(
+    bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    focus: bool,
+    cx: &gpui::App,
+) -> gpui::WindowOptions {
+    let (width, height) = WINDOW_SIZE;
+    let bounds = bounds.map_or_else(
+        || gpui::WindowBounds::centered(None, gpui::size(px(width), px(height)), cx),
+        gpui::WindowBounds::Windowed,
+    );
+    gpui::WindowOptions {
+        focus,
+        window_bounds: Some(bounds),
+        window_min_size: Some(gpui::size(px(560.), px(360.))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("jake".into()),
+            traffic_light_position: Some(gpui::point(px(12.), px(14.))),
+            ..gpui::component::TitleBar::title_bar_options()
+        }),
+        app_id: Some(crate::icon::APP_ID.into()),
+        #[cfg(target_os = "linux")]
+        icon: crate::icon::window_icon(),
+        ..gpui::component::TitleBar::window_options()
+    }
+}
+
+use crate::model::{BlockId, Line};
+use crate::settings::{NestedDoubleClick, Settings, TableStyle};
+
+/// Hands out ids for the Blocks jake makes itself, such as a nested value or
+/// a comparison. They count down from the top, away from the engine's ids,
+/// and every view that makes Blocks shares one counter.
+#[derive(Clone, Debug)]
+pub(crate) struct LocalIds(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl Default for LocalIds {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+            u64::MAX,
+        )))
+    }
+}
+
+impl LocalIds {
+    /// A fresh id.
+    pub(crate) fn next(&self) -> BlockId {
+        BlockId(self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// Lines of styled text, one selectable line each, whose element ids start
+/// with `id`.
+pub(crate) fn lines_element(
+    id: impl Into<SharedString>,
+    lines: &[Line],
+    look: &Look,
+) -> gpui::AnyElement {
+    let id: SharedString = id.into();
+    gpui::div()
+        .flex()
+        .flex_col()
+        .children(lines.iter().enumerate().map(|(index, line)| {
+            let (text, highlights) = text::styled_line(line, look);
+            gpui::div().whitespace_nowrap().child(
+                gpui::base::SelectableText::new((id.clone(), index), text).highlights(highlights),
+            )
+        }))
+        .into_any_element()
+}
 
 /// The button under a capped block that grows it to the viewport, or
 /// shrinks it back.
@@ -579,6 +671,16 @@ pub struct Look {
     pub abbreviated_rows: Option<usize>,
     /// Whether number cells get data bars.
     pub data_bars: bool,
+    /// What a double-click on a nested list or record does.
+    pub nested_double_click: NestedDoubleClick,
+    /// Whether a result's headers show a funnel for the Value Checklist.
+    pub column_funnels: bool,
+    /// Whether Tab offers the columns of the data reaching the caret.
+    pub column_completion: bool,
+    /// Whether alt-dragging a literal in the Prompt Editor steps it.
+    pub scrub: bool,
+    /// Whether alt over a cell marks the code that made its value.
+    pub cell_origin: bool,
     /// Whether the Prompt Editor shows Signature Help.
     pub signature_help: bool,
     /// The tallest an output block grows before it scrolls on its own.
@@ -611,6 +713,11 @@ impl Look {
             table_lines: TableLines::from_mode(TableMode::Rounded),
             abbreviated_rows: None,
             data_bars: settings.data_bars,
+            nested_double_click: settings.nested_double_click,
+            column_funnels: settings.column_funnels,
+            column_completion: settings.column_completion,
+            scrub: settings.scrub,
+            cell_origin: settings.cell_origin,
             signature_help: settings.signature_help,
             block_max_height: px(480.),
             viewport_height: px(720.),

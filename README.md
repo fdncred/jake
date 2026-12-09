@@ -26,6 +26,10 @@ Copying always gives you text.
   [terminal inside their Entry](docs/terminals.md).
 - The [Stage Strip](docs/stages.md) shows what each command of a pipeline
   passed on.
+- The [Pipeline Designer](docs/designer.md) draws a pipeline as boxes on a
+  canvas, to add, edit and reorder Stages, and runs it with the data moving
+  from box to box. It also steps through a whole script, element by
+  element.
 - [Live Entries](docs/live-entries.md) rerun on a timer or when files change,
   and mark the cells that changed.
 - [Comparisons](docs/comparisons.md) show what differs between two results,
@@ -36,9 +40,15 @@ Copying always gives you text.
   [notebook](docs/notebooks.md).
 - The [Scope Panel](docs/scope-panel.md) lists variables, modules and `$env`,
   marking what the last Entry changed.
+- The [Sources Panel](docs/sources-panel.md) lists the data files, SQLite
+  tables, `stor` tables and dataframes at hand, and writes the code that opens
+  one.
 - [Signature Help](docs/help-while-typing.md) shows the signature and
   examples of the command you are typing, and Command Search finds any
   command by name.
+- [Agents](docs/agents.md) such as Claude Code can run Nushell in jake through
+  `jake mcp`. Their calls show as Entries, and anything that changes files
+  waits for you on a card that shows what it would change.
 - Results [copy and export](docs/copying-and-saving.md) as JSON, NUON, CSV,
   TSV or Markdown, and most Blocks save as PNG pictures.
 

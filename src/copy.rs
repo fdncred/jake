@@ -3,8 +3,8 @@
 
 use nu_parser::parse;
 use nu_protocol::debugger::WithoutDebug;
-use nu_protocol::engine::StateWorkingSet;
-use nu_protocol::{PipelineData, PipelineMetadata, Record, Value};
+use nu_protocol::engine::{EngineState, Stack, StateWorkingSet};
+use nu_protocol::{PipelineData, PipelineExecutionData, PipelineMetadata, Record, Span, Value};
 use thiserror::Error;
 use unicode_width::UnicodeWidthStr;
 
@@ -183,6 +183,38 @@ pub fn run_pipeline(
     value: Value,
     pipeline: &str,
 ) -> Result<String, CopyError> {
+    let (output, stack, engine_state) = run(snapshot, value, pipeline)?;
+    let text = output
+        .body
+        .collect_string("\n", &stack.get_config(&engine_state))?;
+    Ok(text.trim_end_matches('\n').to_string())
+}
+
+/// Runs `pipeline` on `value` in a copy of the session and collects its
+/// value.
+///
+/// # Arguments
+///
+/// * `snapshot` - The session as of the last Entry.
+/// * `value` - The pipeline's input.
+/// * `pipeline` - Nushell source that reads `$in`.
+///
+/// # Errors
+///
+/// Returns an error when the pipeline does not parse or fails.
+pub fn eval_value(snapshot: &Snapshot, value: Value, pipeline: &str) -> Result<Value, CopyError> {
+    let (output, ..) = run(snapshot, value, pipeline)?;
+    Ok(output.body.into_value(Span::unknown())?)
+}
+
+/// Runs `pipeline` on `value` in a copy of the session, returning its
+/// output with the stack and state it ran in, which reading the output may
+/// need.
+fn run(
+    snapshot: &Snapshot,
+    value: Value,
+    pipeline: &str,
+) -> Result<(PipelineExecutionData, Stack, EngineState), CopyError> {
     let mut engine_state = snapshot.engine_state.as_ref().clone();
     // Captured, so nothing in the pipeline counts as reaching the screen.
     let mut stack = snapshot.stack.as_ref().clone().capture_all();
@@ -201,10 +233,7 @@ pub fn run_pipeline(
         &block,
         PipelineData::value(value, None),
     )?;
-    let text = output
-        .body
-        .collect_string("\n", &stack.get_config(&engine_state))?;
-    Ok(text.trim_end_matches('\n').to_string())
+    Ok((output, stack, engine_state))
 }
 
 /// The part of a table's value a cell range covers: those rows, and those
@@ -384,6 +413,7 @@ mod tests {
             request: Default::default(),
             text: None,
             metadata: None,
+            omitted: 0,
             rows: vec![
                 Row {
                     index: Some("0".into()),

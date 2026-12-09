@@ -24,6 +24,7 @@ impl Workspace {
     /// Shows the Scope Panel, or hides it.
     pub(super) fn toggle_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scope.take().is_none() {
+            self.sources = None;
             let panel = cx.new(|cx| ScopePanel::new(window, cx));
             let subscription =
                 cx.subscribe_in(&panel, window, |this, _, event: &ScopeEvent, window, cx| {
@@ -58,7 +59,8 @@ impl Workspace {
             .entries
             .iter()
             .rev()
-            .filter(|entry| entry.kind == EntryKind::Pipeline)
+            // A rewind changes the Session as an Entry does.
+            .filter(|entry| matches!(entry.kind, EntryKind::Pipeline | EntryKind::Rewind))
             .find(|entry| matches!(entry.state, EntryState::Done { .. }))
             .and_then(|entry| entry.snapshot.clone());
         let Some(open) = self.scope.as_mut() else {

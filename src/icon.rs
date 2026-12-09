@@ -151,6 +151,15 @@ mod desktop {
         Ok(written)
     }
 
+    /// The data formats jake offers to open from a file manager, which pass
+    /// the file as its argument.
+    const DATA_TYPES: &str = "text/csv;text/tab-separated-values;application/json;\
+                              application/x-ndjson;application/yaml;application/x-yaml;\
+                              application/toml;application/xml;text/xml;\
+                              application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;\
+                              application/vnd.oasis.opendocument.spreadsheet;\
+                              application/vnd.sqlite3;application/x-sqlite3;";
+
     /// The desktop entry that runs `exe`, or `None` if the path is not UTF-8
     /// or holds control characters, which an entry cannot carry.
     fn entry(exe: &Path) -> Option<String> {
@@ -181,10 +190,11 @@ mod desktop {
              Name=jake\n\
              GenericName=Nushell REPL\n\
              Comment=A graphical Nushell REPL\n\
-             Exec={quoted}\n\
+             Exec={quoted} %f\n\
              Icon={APP_ID}\n\
              Terminal=false\n\
              Categories=Development;Utility;\n\
+             MimeType={DATA_TYPES}\n\
              StartupWMClass={APP_ID}\n"
         ))
     }
@@ -216,7 +226,8 @@ mod desktop {
             let entry = entry(Path::new("/home/me/.cargo/bin/jake")).expect("a plain path");
 
             assert!(entry.starts_with("[Desktop Entry]\n"));
-            assert!(entry.contains("\nExec=\"/home/me/.cargo/bin/jake\"\n"));
+            assert!(entry.contains("\nExec=\"/home/me/.cargo/bin/jake\" %f\n"));
+            assert!(entry.contains("\nMimeType=text/csv;"));
             assert!(entry.contains("\nIcon=jake\n"));
             assert!(entry.contains("\nStartupWMClass=jake\n"));
         }
@@ -231,7 +242,7 @@ mod desktop {
                 .expect("Exec");
             assert_eq!(
                 exec,
-                r#"Exec="/opt/my \\"apps\\"/\\$jake\\`s/100%%\\\\jake""#
+                r#"Exec="/opt/my \\"apps\\"/\\$jake\\`s/100%%\\\\jake" %f"#
             );
         }
 
@@ -264,7 +275,7 @@ mod desktop {
 
             assert_eq!(rewritten, 1);
             let entry = fs::read_to_string(dir.join(ENTRY_PATH)).expect("entry");
-            assert!(entry.contains("\nExec=\"/opt/jake/jake\"\n"));
+            assert!(entry.contains("\nExec=\"/opt/jake/jake\" %f\n"));
             let _ = fs::remove_dir_all(&dir);
         }
     }

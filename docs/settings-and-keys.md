@@ -13,8 +13,38 @@ The **Settings** menu sets:
 - whether drawn tables show Data Bars;
 - the Table Width;
 - the Copy Format for table cells;
+- what a double-click on a nested list or record does: inspect it, as any
+  other cell, or open it as its own Block;
 - whether the Prompt Editor shows Signature Help and parse errors;
 - whether an Entry opens its [Stages](stages.md) when it finishes.
+
+The settings button at the end of the toolbar opens the same settings, all
+but the appearance and the Font, side by side in a dialog. Each change is
+saved as you make it; Escape or the close button closes the dialog.
+
+**Settings > Features** turns off the parts of jake that act without being
+asked:
+
+- **Preview Past Writes**: Stages that write, delete or send run anyway,
+  recording what they would change, as an [Effect Probe](effects.md) does.
+- **rm Moves to Trash**: `rm` moves what it deletes to the Trash unless
+  given `--permanent`, as `$env.config.rm.always_trash = true` makes it.
+  Turned off, your config decides.
+- **Column Funnels**: a result's headers show a funnel on hover, which opens
+  the column's [Value Checklist](tables.md#value-checklists).
+- **Column Completion**: Tab after `where`, `select` and other commands that
+  take columns offers the columns of the data reaching them, which jake
+  runs a Probe to find. See
+  [Column Completion](help-while-typing.md#column-completion).
+- **Scrub Literals**: alt-drag a number, size, duration or date in the
+  Prompt Editor to step it. See [Scrubbing a literal](stages.md#scrubbing-a-literal).
+- **Reload Opened Files**: a file jake opens from a file manager or its
+  command line reloads when it changes. See
+  [Files](copying-and-saving.md#files).
+- **Cell Origin**: holding alt over a cell marks the code that made its
+  value. See [Where a value came from](tables.md#where-a-value-came-from).
+- **Agents**: a coding agent can run Nushell in the first window through
+  `jake mcp`. Off until you turn it on. See [Agents](agents.md).
 
 It also opens jake's own settings file. **Session > Edit config.nu** and
 **Edit env.nu** open your Nushell config, the same files `nu` loads.
@@ -38,7 +68,16 @@ The settings file is `settings.json` in jake's configuration directory:
   "mono_font": "",
   "block_max_height": 0.65,
   "data_bars": false,
-  "signature_help": true
+  "nested_double_click": "inspect",
+  "signature_help": true,
+  "open_stages": false,
+  "preview_effects": true,
+  "rm_to_trash": true,
+  "column_funnels": true,
+  "column_completion": true,
+  "scrub": true,
+  "reload_opened_files": true,
+  "cell_origin": true
 }
 ```
 
@@ -81,8 +120,10 @@ Editor.
 | cmd-shift-x | Expand or collapse the last Block |
 | cmd-shift-t | Show the last table Drawn or as Text |
 | cmd-shift-e | Show or hide the Scope Panel |
+| cmd-shift-b | Show or hide the Sources Panel |
+| cmd-shift-g | Open the Pipeline Designer |
 | cmd-shift-p | Search commands |
-| Esc | Close the completion menu, or hide Signature Help |
+| Esc | Close the completion menu, or else clear the prompt (cmd-z brings it back) |
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
 | cmd-l (ctrl-shift-l off macOS) | Focus the Prompt Editor |
@@ -90,3 +131,8 @@ Editor.
 
 While a Terminal Block has focus, keys go to its program instead. See
 [Programs in a terminal](terminals.md#while-it-runs).
+
+While the Pipeline Designer debugs a script, F5 debugs or continues, F10
+steps over, F11 steps, shift-F11 steps out and shift-F5 stops. F9 sets or
+clears a breakpoint on the pipeline of the picked box. See
+[Debugging a script](designer.md#debugging-a-script).

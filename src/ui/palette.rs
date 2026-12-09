@@ -158,6 +158,7 @@ impl Palette {
         match paint {
             Paint::Foreground => self.ink,
             Paint::Background => self.surface,
+            Paint::Mark => self.accent_soft,
             Paint::Ansi(index) => self.ansi[usize::from(index & 0x0f)],
             Paint::Rgb(r, g, b) => hex(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)),
         }

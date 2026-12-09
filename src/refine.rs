@@ -8,7 +8,66 @@ use nu_protocol::engine::EngineState;
 use nu_protocol::{ShellError, Value};
 use nuon::{ToNuonConfig, ToStyle};
 
+use crate::join::Join;
+use crate::model::PathStep;
+use crate::pivot::{self, Pivot};
 use crate::stages::Pipeline;
+
+/// A path as a command's argument, quoted no more than it must be, as
+/// nushell's own completions write one, safe whatever it contains. At the
+/// head of a pipeline a bare path would run as a program, so a path used as
+/// a value goes through [`nu_string`] instead.
+///
+/// # Arguments
+///
+/// * `path` - The path to write; one that isn't UTF-8 is read lossily.
+///
+/// # Returns
+///
+/// The path bare, such as `/tmp/orders.csv`. In backticks when a bare word
+/// would end or read as something else, such as `` `/tmp/a b.csv` `` or
+/// `` `true` ``. Quoted as [`nu_string`] writes it only when it has what a
+/// backtick string still expands or can't hold: a glob character, a leading
+/// `~`, a backtick or a control character, such as `'/tmp/a[1].csv'`.
+pub fn nu_quote(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    let literal =
+        path.contains(LITERAL_ONLY) || path.starts_with('~') || path.contains(char::is_control);
+    if literal {
+        return nu_string(&path);
+    }
+    let backticks = path.is_empty()
+        || path.contains(char::is_whitespace)
+        || path.contains(ENDS_A_BARE_WORD)
+        || path.starts_with(['-', '$'])
+        || matches!(path.as_ref(), "true" | "false" | "null")
+        || path.parse::<f64>().is_ok();
+    match backticks {
+        true => format!("`{path}`"),
+        false => path.into_owned(),
+    }
+}
+
+/// What a path in backticks would still expand as a glob or can't hold.
+/// Braces count, since a glob may expand them as alternatives.
+const LITERAL_ONLY: [char; 5] = ['*', '?', '[', '{', '`'];
+
+/// What ends a bare word or makes it read as other code.
+const ENDS_A_BARE_WORD: [char; 9] = ['\'', '"', '#', '(', ')', '}', ']', '|', ';'];
+
+/// Text as a nushell string literal: single-quoted, which takes every
+/// character but `'` as itself, or else a raw string such as `r#'it's'#`,
+/// with as many `#` as it takes that the text's own quotes can't end it.
+pub fn nu_string(text: &str) -> String {
+    if !text.contains('\'') {
+        return format!("'{text}'");
+    }
+    let mut hashes = String::from("#");
+    while text.contains(&format!("'{hashes}")) {
+        hashes.push('#');
+    }
+    format!("r{hashes}'{text}'{hashes}")
+}
 
 /// How a `where` compares a column with a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +118,50 @@ pub enum Refinement {
         /// The column or field.
         column: String,
     },
+    /// `get 3.name`: one cell's value.
+    GetCell {
+        /// The cell path from the result to the cell.
+        path: Vec<PathStep>,
+    },
+    /// `update 3.name <literal>`: the result with one cell set.
+    SetCell {
+        /// The cell path from the result to the cell.
+        path: Vec<PathStep>,
+        /// The new value, as nushell code.
+        literal: String,
+    },
+    /// `where column in [..]`, or `not-in` when that names fewer values:
+    /// keeps the rows whose value is checked in a Value Checklist.
+    Among {
+        /// The column, or `None` for the values themselves.
+        column: Option<String>,
+        /// Whether some rows lack the column, so it is read as `column?`.
+        optional: bool,
+        /// The values, as nushell code.
+        literals: Vec<String>,
+        /// `in` when true, `not-in` when false.
+        keep: bool,
+    },
+    /// `where column >= low and column <= high`, either end left open.
+    Between {
+        /// The column, or `None` for the values themselves.
+        column: Option<String>,
+        /// Whether some rows lack the column, so it is read as `column?`.
+        optional: bool,
+        /// The lowest value kept, as nushell code.
+        low: Option<String>,
+        /// The highest value kept, as nushell code.
+        high: Option<String>,
+    },
+    /// `histogram column`: each value of a column with its count and share.
+    Frequency {
+        /// The column, or `None` for the values themselves.
+        column: Option<String>,
+    },
+    /// Rows grouped, counted and measured, built in the Pivot Builder.
+    Pivot(Pivot),
+    /// Rows paired with another Entry's, built in the Join Builder.
+    Join(Join),
     /// `where column <op> value`, or `where $it <op> value` for a list of
     /// plain values.
     Where {
@@ -88,6 +191,49 @@ impl Refinement {
             Self::Hide { column } => format!("Hide {column}"),
             Self::Keep { column } => format!("Keep only {column}"),
             Self::Get { column } => format!("Get {column}"),
+            Self::GetCell { path } => format!("Get {}", cell_path(path)),
+            Self::SetCell { path, literal } => {
+                format!("Set {} to {}", cell_path(path), shorten(literal))
+            }
+            Self::Among {
+                column,
+                literals,
+                keep,
+                ..
+            } => format!(
+                "{} {} {} {}",
+                if *keep {
+                    "Keep rows whose"
+                } else {
+                    "Drop rows whose"
+                },
+                column.as_deref().unwrap_or("value"),
+                if literals.len() == 1 {
+                    "is"
+                } else {
+                    "is one of"
+                },
+                match literals.as_slice() {
+                    [only] => shorten(only),
+                    many => format!("{} values", many.len()),
+                },
+            ),
+            Self::Between {
+                column, low, high, ..
+            } => {
+                let column = column.as_deref().unwrap_or("values");
+                match (low, high) {
+                    (Some(low), Some(high)) => format!("Keep {column} from {low} to {high}"),
+                    (Some(low), None) => format!("Keep {column} from {low} up"),
+                    (None, Some(high)) => format!("Keep {column} up to {high}"),
+                    (None, None) => format!("Keep every {column}"),
+                }
+            }
+            Self::Frequency { column } => {
+                format!("Frequency of {}", column.as_deref().unwrap_or("values"))
+            }
+            Self::Pivot(pivot) => pivot.label(),
+            Self::Join(join) => join.label(),
             Self::Where {
                 comparison, shown, ..
             } => {
@@ -124,26 +270,67 @@ impl Refinement {
             Self::Hide { column } => format!("reject {}", member(column)),
             Self::Keep { column } => format!("select {}", member(column)),
             Self::Get { column } => format!("get {}", member(column)),
+            Self::GetCell { path } => format!("get {}", cell_path(path)),
+            Self::SetCell { path, literal } => format!("update {} {literal}", cell_path(path)),
+            Self::Among {
+                column,
+                optional,
+                literals,
+                keep,
+            } => format!(
+                "where {} {} [{}]",
+                subject(column.as_deref(), *optional),
+                if *keep { "in" } else { "not-in" },
+                literals.join(" ")
+            ),
+            Self::Between {
+                column,
+                optional,
+                low,
+                high,
+            } => {
+                let subject = subject(column.as_deref(), *optional);
+                let bounds: Vec<String> = [(low, ">="), (high, "<=")]
+                    .into_iter()
+                    .filter_map(|(bound, operator)| {
+                        bound
+                            .as_ref()
+                            .map(|bound| format!("{subject} {operator} {bound}"))
+                    })
+                    .collect();
+                match bounds.as_slice() {
+                    [] => "where true".to_string(),
+                    _ => format!("where {}", bounds.join(" and ")),
+                }
+            }
+            Self::Frequency { column } => pivot::frequency(column.as_deref()),
+            Self::Pivot(pivot) => pivot.code(has_aggregate(engine_state)),
+            Self::Join(join) => join.code(),
             Self::Where {
                 column,
                 comparison,
                 value,
                 ..
-            } => {
-                let subject = match column {
-                    Some(column) if is_bare(column) => column.clone(),
-                    Some(column) => format!("$it.{}", member(column)),
-                    None => "$it".to_string(),
-                };
-                let literal = nuon::to_nuon(
-                    engine_state,
-                    value,
-                    ToNuonConfig::default().style(ToStyle::Raw),
-                )?;
-                format!("where {subject} {} {literal}", comparison.operator())
-            }
+            } => format!(
+                "where {} {} {}",
+                subject(column.as_deref(), false),
+                comparison.operator(),
+                literal(value, engine_state)?
+            ),
         })
     }
+}
+
+/// Whether std-rfc's `aggregate` is in scope, as `use std-rfc/tables
+/// aggregate` brings it: a command by that name with an `--ops` flag.
+fn has_aggregate(engine_state: &EngineState) -> bool {
+    engine_state.find_decl(b"aggregate", &[]).is_some_and(|id| {
+        engine_state
+            .get_decl(id)
+            .signature()
+            .get_long_flag("ops")
+            .is_some()
+    })
 }
 
 /// What a column's header offers.
@@ -285,15 +472,104 @@ pub fn compose(editor: &str, base: &str, code: &str) -> String {
     format!("{start} | {code}")
 }
 
-/// Whether `name` can stand bare as a column in nushell: a word that is not
-/// a literal such as `true` or a number.
-fn is_bare(name: &str) -> bool {
+/// Whether `name` can stand bare as a column in nushell, or as a string in
+/// a list: a word that is not a literal such as `true` or a number.
+pub(crate) fn is_bare(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         && !matches!(name, "true" | "false" | "null")
+        // Nushell reads these as floats in any case.
+        && !name.eq_ignore_ascii_case("inf")
+        && !name.eq_ignore_ascii_case("nan")
+}
+
+/// What a `where` compares: a column, bare when it can be, `$it` for a
+/// list's plain values, and with `?` when some rows lack the column.
+pub(crate) fn subject(column: Option<&str>, optional: bool) -> String {
+    let mark = if optional { "?" } else { "" };
+    match column {
+        Some(column) if is_bare(column) => format!("{column}{mark}"),
+        Some(column) => format!("$it.{}{mark}", member(column)),
+        None => "$it".to_string(),
+    }
+}
+
+/// Sizes by the unit, largest first: decimal, then binary.
+const SIZE_UNITS: [(&str, i64); 12] = [
+    ("eb", 1_000_000_000_000_000_000),
+    ("pb", 1_000_000_000_000_000),
+    ("tb", 1_000_000_000_000),
+    ("gb", 1_000_000_000),
+    ("mb", 1_000_000),
+    ("kb", 1_000),
+    ("eib", 1 << 60),
+    ("pib", 1 << 50),
+    ("tib", 1 << 40),
+    ("gib", 1 << 30),
+    ("mib", 1 << 20),
+    ("kib", 1 << 10),
+];
+
+/// Durations by the unit, largest first, in nanoseconds.
+const DURATION_UNITS: [(&str, i64); 7] = [
+    ("wk", 604_800_000_000_000),
+    ("day", 86_400_000_000_000),
+    ("hr", 3_600_000_000_000),
+    ("min", 60_000_000_000),
+    ("sec", 1_000_000_000),
+    ("ms", 1_000_000),
+    ("us", 1_000),
+];
+
+/// `amount` in the first of `units` that holds it whole, or in `base`.
+fn scaled(amount: i64, units: &[(&str, i64)], base: &str) -> String {
+    units
+        .iter()
+        .find(|(_, size)| amount != 0 && amount % size == 0)
+        .map_or_else(
+            || format!("{amount}{base}"),
+            |(unit, size)| format!("{}{unit}", amount / size),
+        )
+}
+
+/// A value as nushell code: a size or duration in the largest unit that
+/// holds it whole, such as `1kb`, `1kib` or `90sec`, and anything else as
+/// NUON.
+///
+/// # Arguments
+///
+/// * `value` - The value.
+/// * `engine_state` - For NUON, which needs one only for closures.
+///
+/// # Errors
+///
+/// Returns an error when the value has no NUON form, as a closure has none.
+pub fn literal(value: &Value, engine_state: &EngineState) -> Result<String, ShellError> {
+    match value {
+        Value::Filesize { val, .. } => Ok(scaled(val.get(), &SIZE_UNITS, "b")),
+        Value::Duration { val, .. } => Ok(scaled(*val, &DURATION_UNITS, "ns")),
+        _ => nuon::to_nuon(
+            engine_state,
+            value,
+            ToNuonConfig::default().style(ToStyle::Raw),
+        ),
+    }
+}
+
+/// A cell path as nushell writes it, such as `3.name`. A field whose name
+/// is a number is quoted, so it isn't taken for a row.
+pub fn cell_path(steps: &[PathStep]) -> String {
+    steps
+        .iter()
+        .map(|step| match step {
+            PathStep::Row(row) => row.to_string(),
+            PathStep::Field(name) => member(name),
+        })
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// A column name as one member of a cell path: bare when it can be, else a
@@ -365,6 +641,47 @@ mod tests {
     }
 
     #[test]
+    fn pivots_and_frequencies_run_on_awkward_column_names() {
+        let column = |name: &str| pivot::Column {
+            name: name.into(),
+            optional: false,
+            numeric: true,
+        };
+        let pivot = Pivot {
+            keys: vec![column("a.b")],
+            measures: vec![column("size"), column("a b")],
+            ops: vec![pivot::Op::Sum, pivot::Op::Max],
+            ..Pivot::default()
+        };
+        let plain = Refinement::Pivot(pivot.clone());
+        let frequency = Refinement::Frequency {
+            column: Some("a.b".into()),
+        };
+
+        let grouped = run(&plain, "");
+        let (with_aggregate, _) =
+            crate::engine::test_snapshots_after(&["use std-rfc/tables aggregate"]);
+        let code = plain
+            .code(&with_aggregate.engine_state)
+            .expect("a pivot's code");
+        let aggregated =
+            crate::copy::run_pipeline(&with_aggregate, rows(), &format!("{code} | to nuon"))
+                .unwrap_or_else(|err| panic!("`{code}` failed: {err}"));
+
+        assert_eq!(
+            grouped,
+            "[[\"a.b\", count, size_sum, size_max, \"a b_sum\", \"a b_max\"]; \
+             [x, 2, 300b, 200b, 4, 3], [y, 1, 300b, 300b, 2, 2]]"
+        );
+        assert!(code.contains("| aggregate size \"a b\" --ops"), "{code}");
+        assert_eq!(aggregated, grouped, "aggregate and the plain form agree");
+        assert_eq!(
+            run(&frequency, "| select \"a.b\" count"),
+            "[[\"a.b\", count]; [x, 2], [y, 1]]"
+        );
+    }
+
+    #[test]
     fn cell_refinements_keep_the_rows_they_say() {
         let names = |column: &str, value: Value, pick: usize| {
             run(&for_cell(Some(column), &value, "")[pick], "| get name")
@@ -398,6 +715,197 @@ mod tests {
         assert_eq!(code, "where $it > 2");
         assert_eq!(kept, "[3]");
         assert_eq!(refinement.label(), "Keep rows above 2");
+    }
+
+    #[test]
+    fn words_that_read_as_literals_are_not_bare() {
+        assert!(is_bare("file-1"));
+        assert!(!is_bare("null"));
+        assert!(!is_bare("NaN"));
+        assert!(!is_bare("inf"));
+        assert!(!is_bare("2x"));
+    }
+
+    #[test]
+    fn sizes_and_durations_read_in_whole_units() {
+        let engine_state = &test_snapshot().engine_state;
+        let size = |bytes: i64| {
+            literal(&Value::test_filesize(bytes), engine_state).expect("a size has a literal")
+        };
+        let duration = |nanos: i64| {
+            literal(&Value::test_duration(nanos), engine_state).expect("a duration has one")
+        };
+
+        assert_eq!(size(1_000), "1kb");
+        assert_eq!(size(1_024), "1kib");
+        assert_eq!(size(1_500), "1500b");
+        assert_eq!(size(0), "0b");
+        assert_eq!(size(2_000_000_000), "2gb");
+        assert_eq!(duration(90_000_000_000), "90sec");
+        assert_eq!(duration(3_600_000_000_000), "1hr");
+        assert_eq!(duration(-1_500_000), "-1500us");
+        assert_eq!(
+            literal(&Value::test_string("a b"), engine_state).ok(),
+            Some("\"a b\"".into())
+        );
+    }
+
+    #[test]
+    fn checked_values_keep_or_drop_rows() {
+        let engine_state = &test_snapshot().engine_state;
+        let among = |column: Option<&str>, optional: bool, keep: bool| {
+            Refinement::Among {
+                column: column.map(str::to_string),
+                optional,
+                literals: vec!["file".into(), "symlink".into()],
+                keep,
+            }
+            .code(engine_state)
+            .ok()
+        };
+        let between = Refinement::Between {
+            column: Some("size".into()),
+            optional: false,
+            low: Some("1kb".into()),
+            high: Some("10kb".into()),
+        };
+        let floor = Refinement::Between {
+            column: Some("file size".into()),
+            optional: true,
+            low: Some("1kb".into()),
+            high: None,
+        };
+
+        assert_eq!(
+            among(Some("type"), false, true).as_deref(),
+            Some("where type in [file symlink]")
+        );
+        assert_eq!(
+            among(Some("type"), true, false).as_deref(),
+            Some("where type? not-in [file symlink]")
+        );
+        assert_eq!(
+            among(None, false, true).as_deref(),
+            Some("where $it in [file symlink]")
+        );
+        assert_eq!(
+            between.code(engine_state).ok().as_deref(),
+            Some("where size >= 1kb and size <= 10kb")
+        );
+        assert_eq!(
+            floor.code(engine_state).ok().as_deref(),
+            Some("where $it.\"file size\"? >= 1kb")
+        );
+        assert_eq!(between.label(), "Keep size from 1kb to 10kb");
+    }
+
+    #[test]
+    fn cells_are_got_and_set_by_their_path() {
+        let snapshot = test_snapshot();
+        let path = vec![PathStep::Row(3), PathStep::Field("file name".into())];
+        let numbered = vec![PathStep::Field("3".into())];
+
+        let get = Refinement::GetCell { path: path.clone() };
+        let set = Refinement::SetCell {
+            path,
+            literal: "\"x\"".into(),
+        };
+
+        assert_eq!(
+            get.code(&snapshot.engine_state).ok(),
+            Some("get 3.\"file name\"".into())
+        );
+        assert_eq!(
+            set.code(&snapshot.engine_state).ok(),
+            Some("update 3.\"file name\" \"x\"".into())
+        );
+        assert_eq!(cell_path(&numbered), "\"3\"");
+        assert_eq!(set.label(), "Set 3.\"file name\" to \"x\"");
+    }
+
+    #[test]
+    fn paths_are_bare_unless_a_bare_word_would_misread_them() {
+        let quote = |path: &str| nu_quote(std::path::Path::new(path));
+
+        assert_eq!(quote("settings.nuon"), "settings.nuon");
+        assert_eq!(
+            quote("/tmp/data-2024/a=b,c@d.csv"),
+            "/tmp/data-2024/a=b,c@d.csv"
+        );
+        assert_eq!(quote("1kb"), "1kb");
+        assert_eq!(quote("/tmp/a b.csv"), "`/tmp/a b.csv`");
+        assert_eq!(quote("/tmp/x'#y"), "`/tmp/x'#y`");
+        assert_eq!(quote("-x.csv"), "`-x.csv`");
+        assert_eq!(quote("$x.csv"), "`$x.csv`");
+        assert_eq!(quote("2024"), "`2024`");
+        assert_eq!(quote("null"), "`null`");
+        assert_eq!(quote(""), "``");
+    }
+
+    #[test]
+    fn paths_a_backtick_string_would_expand_are_quoted() {
+        let quote = |path: &str| nu_quote(std::path::Path::new(path));
+
+        assert_eq!(quote("/tmp/a[1].csv"), "'/tmp/a[1].csv'");
+        assert_eq!(quote("a*b.csv"), "'a*b.csv'");
+        assert_eq!(quote("{a,b}.csv"), "'{a,b}.csv'");
+        assert_eq!(quote("~notes.csv"), "'~notes.csv'");
+        assert_eq!(quote("a`b.csv"), "'a`b.csv'");
+        assert_eq!(quote("it's [1].csv"), "r#'it's [1].csv'#");
+        assert_eq!(quote("a\nb"), "'a\nb'");
+    }
+
+    #[test]
+    fn quoted_paths_open_the_file_they_name() {
+        let dir = std::env::temp_dir().join(format!("jake quote [{}]", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch folder");
+        // Windows file names can't hold these.
+        let names = [
+            "plain.csv",
+            "a b.csv",
+            "it's.csv",
+            "a#b.csv",
+            "(x).csv",
+            "x}.csv",
+            "true",
+            "null",
+            "2024",
+            "-x.csv",
+            "$x.csv",
+            "~t.csv",
+            "a[1].csv",
+            "{a,b}.csv",
+            "a`b.csv",
+            "it's [1].csv",
+            "a*b.csv",
+            "a|b.csv",
+            "say \"hi\".csv",
+        ]
+        .into_iter()
+        .filter(|name| !cfg!(windows) || !name.contains(['*', '|', '"']));
+        let snapshot = crate::engine::test_snapshot();
+
+        for name in names {
+            std::fs::write(dir.join(name), name).expect("scratch file");
+            let code = format!(
+                "cd {}; open --raw {} | decode",
+                nu_quote(&dir),
+                nu_quote(std::path::Path::new(name))
+            );
+            let read = crate::copy::run_pipeline(&snapshot, Value::test_nothing(), &code);
+
+            assert_eq!(read.as_deref().ok(), Some(name), "{code}: {read:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn text_with_quotes_becomes_a_raw_string() {
+        assert_eq!(nu_string("it's"), "r#'it's'#");
+        assert_eq!(
+            nu_string(r#"select "a" from "b""#),
+            r#"'select "a" from "b"'"#
+        );
     }
 
     #[test]
