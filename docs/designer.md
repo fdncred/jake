@@ -26,6 +26,9 @@ own, on the Session as it was when you opened it.
   boxes follow.
 - **Remove** a box with its close button.
 
+Drag the borders between the palette, the canvas and the output below to
+resize them.
+
 Statements before the pipeline, such as `let x = 1;`, stay as they were.
 
 ## Running it
@@ -53,15 +56,27 @@ that opened the designer, where Enter runs it.
 **Open Script...** in the toolbar opens a Nushell script to step through,
 in place of the canvas; **Pipeline** goes back. Opening the designer while
 the Prompt Editor holds a script, such as `nu build.nu --release`, opens
-that script with those arguments.
+that script with those arguments. The `examples` folder of jake's
+repository has scripts to try it on.
 
-![The script debugger waiting before an each: rows of boxes for each pipeline of the script, indented under def main, with row counts under the boxes that ran, the table that reached the each in the Data pane, and the script's variables beside it](images/script-debugger.png)
+![The script debugger waiting inside a custom command, before its where: the frames of two defs with their boxes and the closures below them, the where box picked and its condition in the inspector on the right, the seven rows that reached it in the Data pane, and the command's variables beside them](images/script-debugger.png)
 
-Each pipeline of the script is a row of boxes, one for each element, with
-the line it starts on at the left. Rows sit indented under the `def`,
-`for`, `if` or closure that holds them, and a `let` shows its name before
-the boxes of the pipeline it binds. The dots between boxes are junctions,
-where the debugger sees what passes.
+The script is drawn as a graph. Each pipeline is a row of boxes, one for
+each element, joined from left to right through dots. The dots are
+junctions, where the debugger sees what passes. A box's colored stripe
+says what it runs: a command, a custom command, an external program or an
+expression.
+
+- A `def`, and each branch of an `if`, `for`, `while` or `try`, draws the
+  pipelines inside it in a frame titled with its first line.
+- A closure's frame sits below the box that runs it, such as an `each`,
+  with a dotted arrow down to it.
+- A `let` or `mut` ends its pipeline in a tag with the variable's name,
+  wired to each box that reads the variable.
+- A box that calls a custom command has a dashed wire to that command's
+  `def`.
+
+The wires of the picked box are bright, and the others faint.
 
 **Debug** runs the script for real, as `nu` runs it, on a copy of the
 Session: the script, then its `main` with the arguments in the field
@@ -79,19 +94,41 @@ first junction it reaches.
 - **Stop** (shift-F5) ends the run, and **Restart** starts it again.
 
 Debug and Restart read the script again, so changes made in an editor
-since show in the run.
+since show in the run, unless it was changed in the debugger.
 
-Click the dot beside a row's line number to set a breakpoint there:
-Continue then waits each time that pipeline starts. Breakpoints last from
-one run to the next, until the script changes.
+**Pause each time this pipeline starts** in the inspector, or F9, sets a
+breakpoint on the picked box's pipeline, and its first dot turns red:
+Continue then waits each time that pipeline starts, as on every pass of a
+loop. Breakpoints last from one run to the next, until a change adds or
+removes a pipeline.
 
 While the run waits, the box about to run is highlighted and the **Data**
-pane shows what reached it. Click a junction, or a box to pick the junction
-after it, to see the last data that passed there. Each box says how much
-it passed on, and how many times when a closure ran it more than once.
-**Variables** lists the script's variables where the run waits; click one
-to see its value. **Output** has what the script printed, its errors and
-its result.
+pane shows what reached it. Click a dot, or a box to pick the dot after
+it, to see the last data that passed there. A dot fills in once data has
+passed it, and each box says how much it passed on, and how many times
+when a closure ran it more than once. **Variables** lists the script's
+variables where the run waits; click one to see its value. **Output** has
+what the script printed, its errors and its result.
+
+Drag the borders between the graph, the inspector and the three panes
+below to resize them.
+
+### Inspecting and changing a box
+
+Click a box to see it in the inspector on the right: the kind of element
+it is, its line, what reached it and what it passed on, its arguments and
+flags under the names its command gives them, such as `rows` for the `2`
+of `first 2`, and its source.
+
+Change an argument or the source and press Enter, or click elsewhere, to
+take the edit in. The graph is drawn again from the changed script and the
+toolbar marks it **edited**; Debug then runs it as changed. **Save** writes
+it over the script's file, and nothing else does. An edit that doesn't
+parse stays in its field with the parser's error under it. The script
+can't change while it runs, so Stop first.
+
+A flag that takes no value, such as `--reverse`, and an argument that
+spans lines show without a field: change those in the source.
 
 A junction keeps a copy of the first 1,000 rows of a list, or the first
 megabyte of a stream, and passes everything on as it comes. Where the run
@@ -100,8 +137,8 @@ before it can run its closure for up to 1,000 rows where the script would
 have needed fewer, as with a `first 3` after it. Elsewhere it copies them
 as they pass, and the script runs as it does in `nu`.
 
-A hollow dot is a junction that never waits, because watching there would
-change what the script does: after an external program, after a
+A dot that stays dim and empty is a junction that never waits, because
+watching there would change what the script does: after an external program, after a
 redirection such as `o> out.txt`, and before `complete` and the other
 commands that take a program's output. An `if` condition runs without
 junctions.

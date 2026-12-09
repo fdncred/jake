@@ -122,5 +122,6 @@ While a Terminal Block has focus, keys go to its program instead. See
 [Programs in a terminal](terminals.md#while-it-runs).
 
 While the Pipeline Designer debugs a script, F5 debugs or continues, F10
-steps over, F11 steps, shift-F11 steps out and shift-F5 stops. See
+steps over, F11 steps, shift-F11 steps out and shift-F5 stops. F9 sets or
+clears a breakpoint on the pipeline of the picked box. See
 [Debugging a script](designer.md#debugging-a-script).

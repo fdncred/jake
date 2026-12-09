@@ -1,40 +1,48 @@
-//! The Pipeline Designer's script mode: a Nushell script's pipelines as rows
-//! of boxes, each row indented under the `def`, `for` or `if` that holds it,
-//! and a debugger that runs the script and waits at the junctions between
-//! the boxes.
+//! The Pipeline Designer's script mode: a Nushell script as a graph of
+//! cards, each pipeline's from left to right, each body in a frame, with
+//! wires from variables to what reads them and from calls to their `def`s;
+//! an inspector for the card picked, whose arguments can be changed; and a
+//! debugger that runs the script and waits at the junctions between cards.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::base::input::InputEvent;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputState};
+use gpui::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui::component::tooltip::Tooltip;
 use gpui::component::{Disableable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ListHorizontalSizingBehavior,
-    ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Task, UniformListScrollHandle, Window, div, px, relative, uniform_list,
+    AnyElement, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    Window, canvas, div, point, px,
 };
 use nu_protocol::Value;
 
 use super::designer::{self, Preview};
+use super::script_graph::{
+    self, CARD_HEIGHT, Card, DETAIL_SCALE, DOT_RADIUS, Dot, FRAME_TITLE, FrameBox, Graph,
+    NAME_SCALE, Note, Pill, Rect, Wire,
+};
 use super::table::TableView;
 use super::{Look, MonoText as _};
 use crate::engine::{Ending, EngineEvent, Snapshot};
 use crate::model::{BlockId, Body, plain_text};
-use crate::script::{self, Action, Controller, Element, Point, Row, Script, Status};
+use crate::script::{self, Action, Controller, Element, Kind, Point, Script, Status};
 use crate::stages::{Output, summarize};
 
-const ROW_HEIGHT: f32 = 48.;
-const INDENT: f32 = 22.;
-const BOX_MAX_WIDTH: f32 = 260.;
 /// How often the view looks at a running script.
 const POLL: Duration = Duration::from_millis(50);
+/// How far past the canvas's edges the graph is still built, so that a
+/// card's shadow at the edge doesn't pop in as it scrolls into view.
+const VIEW_MARGIN: f32 = 16.;
 /// The id the Data pane's table goes by.
 const DATA_TABLE: BlockId = BlockId(u64::MAX - 1);
 
@@ -75,12 +83,27 @@ impl Shown {
     }
 }
 
-/// A script, drawn, and its runs under the debugger.
+/// One of the inspector's fields, which changes the script's text at
+/// `range` when its edit is taken in.
+struct Field {
+    /// Which of the element's properties it is; `None` for its whole text.
+    property: Option<usize>,
+    range: Range<usize>,
+    input: Entity<InputState>,
+    /// Why the edit wasn't taken in, when the script no longer parses.
+    error: Option<SharedString>,
+    _changed: Subscription,
+}
+
+/// A script, drawn as a graph, and its runs under the debugger.
 pub struct ScriptDebugger {
     snapshot: Snapshot,
     path: PathBuf,
+    /// The script, as edited when `edited`.
     source: String,
     script: Script,
+    /// Whether `source` holds edits not saved to the file.
+    edited: bool,
     /// Why the script can't run, when it doesn't parse or can't start.
     problem: Option<SharedString>,
     /// What follows `main` on the command line.
@@ -96,7 +119,12 @@ pub struct ScriptDebugger {
     picked: Option<Picked>,
     preview: Option<Preview>,
     shown: Vec<Shown>,
-    scroll: UniformListScrollHandle,
+    /// The graph, and the font size it was laid out for.
+    graph: Option<(f32, Rc<Graph>)>,
+    /// The card in the inspector: its pipeline and element.
+    selected: Option<(usize, usize)>,
+    fields: Vec<Field>,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     _poll: Task<()>,
     _enter: Subscription,
@@ -150,6 +178,7 @@ impl ScriptDebugger {
             path,
             source,
             script,
+            edited: false,
             problem,
             arguments,
             controller: None,
@@ -160,20 +189,25 @@ impl ScriptDebugger {
             picked: None,
             preview: None,
             shown: Vec::new(),
-            scroll: UniformListScrollHandle::new(),
+            graph: None,
+            selected: None,
+            fields: Vec::new(),
+            scroll: ScrollHandle::new(),
             focus,
             _poll: Task::ready(()),
             _enter: enter,
         }
     }
 
-    /// Runs the script from the start, as it is on disk now, ending a run
-    /// still going. Breakpoints clear when the script changed.
+    /// Runs the script from the start, ending a run still going: as edited,
+    /// or else as it is on disk now. Breakpoints clear when the file
+    /// changed.
     fn debug(&mut self, cx: &mut Context<Self>) {
         if let Some(controller) = self.controller.take() {
             controller.act(Action::Stop);
         }
-        if let Ok(source) = std::fs::read_to_string(&self.path)
+        if !self.edited
+            && let Ok(source) = std::fs::read_to_string(&self.path)
             && source != self.source
         {
             self.source = source;
@@ -184,7 +218,7 @@ impl ScriptDebugger {
             Ok(run) => run,
             Err(error) => {
                 self.problem = Some(plain(&error));
-                self.script = Script::default();
+                self.set_script(Script::default());
                 self.status = None;
                 cx.notify();
                 return;
@@ -193,17 +227,42 @@ impl ScriptDebugger {
         for pipeline in &self.breakpoints {
             run.controller.toggle_breakpoint(*pipeline);
         }
-        self.script = run.script;
+        if run.script != self.script {
+            self.set_script(run.script);
+        }
         self.problem = None;
+        self.forget_run();
         self.status = Some(Status::Running);
-        self.summaries.clear();
-        self.variables.clear();
-        self.picked = None;
-        self.preview = None;
         self.shown.clear();
         self.controller = Some(run.controller.clone());
         self._poll = Self::poll(run.controller, run.events, cx);
         cx.notify();
+    }
+
+    fn set_script(&mut self, script: Script) {
+        if script.pipelines.len() != self.script.pipelines.len() {
+            self.breakpoints.clear();
+        }
+        let valid = |(pipeline, element): (usize, usize)| {
+            script
+                .pipelines
+                .get(pipeline)
+                .is_some_and(|pipeline| element < pipeline.elements.len())
+        };
+        self.selected = self.selected.filter(|selected| valid(*selected));
+        self.fields.clear();
+        self.script = script;
+        self.graph = None;
+    }
+
+    /// Lets go of what the last run recorded.
+    fn forget_run(&mut self) {
+        self.status = None;
+        self.controller = None;
+        self.summaries.clear();
+        self.variables.clear();
+        self.picked = None;
+        self.preview = None;
     }
 
     /// Looks at the run every [`POLL`] until it ends and everything it
@@ -250,16 +309,37 @@ impl ScriptDebugger {
         self.variables = controller.variables();
         if moved && let Status::Paused(point) = status {
             self.picked = Some(Picked::Junction(point));
-            let row = self.script.rows.iter().position(
-                |row| matches!(row, Row::Pipeline { pipeline, .. } if *pipeline == point.pipeline),
-            );
-            if let Some(row) = row {
-                self.scroll.scroll_to_item(row, ScrollStrategy::Center);
-            }
+            self.reveal(point);
         }
         if moved || self.paused() {
             self.show(cx);
         }
+    }
+
+    /// Scrolls the graph to junction `point`, unless it is in view.
+    fn reveal(&self, junction: Point) {
+        let Some(dot) = self
+            .graph
+            .as_ref()
+            .and_then(|(_, graph)| graph.dot(junction))
+        else {
+            return;
+        };
+        let view = self.scroll.bounds().size;
+        let offset = self.scroll.offset();
+        let (x, y) = (px(dot.at.0), px(dot.at.1));
+        let margin = px(60.);
+        let seen_x = x + offset.x > margin && x + offset.x < view.width - margin;
+        let seen_y = y + offset.y > margin && y + offset.y < view.height - margin;
+        if seen_x && seen_y {
+            return;
+        }
+        let most = self.scroll.max_offset();
+        let at = |target: Pixels, most: Pixels| -target.clamp(px(0.), most.max(px(0.)));
+        self.scroll.set_offset(point(
+            at(x - view.width / 2., most.x),
+            at(y - view.height / 2., most.y),
+        ));
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -290,6 +370,91 @@ impl ScriptDebugger {
     fn pick(&mut self, picked: Picked, cx: &mut Context<Self>) {
         self.picked = Some(picked);
         self.show(cx);
+        cx.notify();
+    }
+
+    fn element(&self, (pipeline, element): (usize, usize)) -> Option<&Element> {
+        self.script.pipelines.get(pipeline)?.elements.get(element)
+    }
+
+    /// Puts a card in the inspector, with a field for each property that
+    /// can be changed and one for its whole text, when each is on one line.
+    fn select(&mut self, selected: (usize, usize), window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = Some(selected);
+        self.fields.clear();
+        let Some(element) = self.element(selected) else {
+            return;
+        };
+        let wanted: Vec<(Option<usize>, Range<usize>)> = element
+            .properties
+            .iter()
+            .enumerate()
+            .filter_map(|(index, property)| Some((Some(index), property.range.clone()?)))
+            .chain(element.range.clone().map(|range| (None, range)))
+            .filter(|(_, range)| !self.source[range.clone()].contains('\n'))
+            .collect();
+        for (property, range) in wanted {
+            let value = self.source[range.clone()].to_string();
+            let input = cx.new(|cx| {
+                let mut state = InputState::new(window, cx);
+                state.set_value(value, window, cx);
+                state
+            });
+            let changed = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.change(input, window, cx);
+                }
+            });
+            self.fields.push(Field {
+                property,
+                range,
+                input,
+                error: None,
+                _changed: changed,
+            });
+        }
+    }
+
+    /// Takes in the edit in `input`'s field, when the script still parses
+    /// with it; the run before it is forgotten, since it ran other code.
+    fn change(&mut self, input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.fields.iter().position(|field| &field.input == input) else {
+            return;
+        };
+        let text = input.read(cx).value().to_string();
+        let range = self.fields[index].range.clone();
+        if self.running() || self.source.get(range.clone()) == Some(text.as_str()) {
+            return;
+        }
+        let mut source = self.source.clone();
+        source.replace_range(range, &text);
+        match script::outline(&self.snapshot.engine_state, &self.path, &source) {
+            Ok(script) => {
+                self.source = source;
+                self.edited = true;
+                self.set_script(script);
+                self.forget_run();
+                if let Some(selected) = self.selected {
+                    self.select(selected, window, cx);
+                }
+            }
+            Err(error) => self.fields[index].error = Some(plain(&error)),
+        }
+        cx.notify();
+    }
+
+    /// Writes the edited script to its file.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        match std::fs::write(&self.path, &self.source) {
+            Ok(()) => {
+                self.edited = false;
+                self.problem = None;
+            }
+            Err(err) => {
+                let problem = format!("Could not save {}: {err}", self.path.display());
+                self.problem = Some(problem.into());
+            }
+        }
         cx.notify();
     }
 
@@ -424,7 +589,7 @@ impl ScriptDebugger {
     }
 
     /// F5 debugs or continues, F10 steps over, F11 steps, shift-F11 steps
-    /// out and shift-F5 stops, as in most debuggers.
+    /// out, shift-F5 stops and F9 sets a breakpoint, as in most debuggers.
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let shift = event.keystroke.modifiers.shift;
         let action = match (event.keystroke.key.as_str(), shift) {
@@ -432,6 +597,13 @@ impl ScriptDebugger {
             ("f5", false) => {
                 if !self.running() {
                     self.debug(cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            ("f9", false) => {
+                if let Some((pipeline, _)) = self.selected {
+                    self.toggle_breakpoint(pipeline, cx);
                 }
                 cx.stop_propagation();
                 return;
@@ -448,6 +620,7 @@ impl ScriptDebugger {
 
     fn status_text(&self) -> String {
         match self.status {
+            None if self.edited => "Edited: Debug runs it as edited, Save writes it".into(),
             None => "Debug runs the script for real, on a copy of the Session".into(),
             Some(Status::Running) => "Running".into(),
             Some(Status::Paused(point)) => {
@@ -517,6 +690,9 @@ impl ScriptDebugger {
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(SharedString::from(name)),
             )
+            .when(self.edited, |this| {
+                this.child(div().text_color(palette.changed).child("edited"))
+            })
             .when(self.script.has_main, |this| {
                 this.child(
                     div()
@@ -572,6 +748,14 @@ impl ScriptDebugger {
                     .on_click(cx.listener(|this, _, _, cx| this.act(Action::Stop, cx))),
             )
             .child(
+                Button::new("script-save")
+                    .small()
+                    .label("Save")
+                    .tooltip("Write the edited script to its file")
+                    .disabled(!self.edited)
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            )
+            .child(
                 div()
                     .flex_1()
                     .min_w(px(120.))
@@ -585,143 +769,259 @@ impl ScriptDebugger {
             )
     }
 
-    fn render_rows(
+    /// The graph's canvas, which scrolls both ways.
+    fn render_canvas(
         &self,
-        range: std::ops::Range<usize>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let look = cx.global::<Look>().clone();
-        range
-            .map(|index| self.render_row(index, &self.script.rows[index], &look, cx))
-            .collect()
-    }
-
-    fn render_row(
-        &self,
-        index: usize,
-        row: &Row,
+        graph: &Graph,
         look: &Look,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = &look.palette;
-        let base = div()
-            .id(("script-row", index))
-            .h(px(ROW_HEIGHT))
-            .flex()
-            .items_center()
-            .whitespace_nowrap();
-        match row {
-            Row::Header { depth, text } => base
-                .child(div().w(px(56.)).flex_none())
-                .child(
-                    div()
-                        .pl(px(INDENT * *depth as f32))
-                        .mono_text(look)
-                        .text_color(palette.muted)
-                        .child(SharedString::from(text.clone())),
+        // Only what is in view is built: a big script has a thousand cards,
+        // and building them all takes most of a second each frame. The
+        // canvas's bounds are empty until it is first laid out, and the
+        // window holds it, so the window stands in until then.
+        let (offset, bounds) = (self.scroll.offset(), self.scroll.bounds());
+        let size = if bounds.size.width > px(0.) {
+            bounds.size
+        } else {
+            window.viewport_size()
+        };
+        // The offset is how far the graph has moved: negative once scrolled.
+        let view = Rect {
+            x: -f32::from(offset.x) - VIEW_MARGIN,
+            y: -f32::from(offset.y) - VIEW_MARGIN,
+            w: f32::from(size.width) + 2. * VIEW_MARGIN,
+            h: f32::from(size.height) + 2. * VIEW_MARGIN,
+        };
+        // A wire across the graph is faint unless it touches the card picked.
+        let edges: Vec<(script_graph::Edge, bool)> = graph
+            .edges
+            .iter()
+            .filter(|edge| view.overlaps(&Rect::around(&edge.points)))
+            .map(|edge| {
+                (
+                    edge.clone(),
+                    edge.card.is_some() && edge.card == self.selected,
                 )
-                .into_any_element(),
-            Row::Pipeline {
-                depth,
-                label,
-                pipeline,
-            } => {
-                let paused_here = matches!(self.status, Some(Status::Paused(point)) if point.pipeline == *pipeline);
-                base.when(paused_here, |this| {
-                    this.bg(palette.accent_soft.opacity(0.35))
-                })
-                .child(self.render_gutter(*pipeline, look, cx))
-                .child(
-                    div()
-                        .pl(px(INDENT * *depth as f32))
-                        .flex()
-                        .items_center()
-                        .children(label.as_ref().map(|label| {
-                            div()
-                                .mr_2()
-                                .mono_text(look)
-                                .text_color(palette.muted)
-                                .child(SharedString::from(label.clone()))
-                        }))
-                        .children(self.render_pipeline(*pipeline, look, cx)),
-                )
-                .into_any_element()
-            }
-        }
-    }
-
-    /// The line the pipeline starts on, and its breakpoint.
-    fn render_gutter(&self, pipeline: usize, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let palette = &look.palette;
-        let line = self.script.pipelines[pipeline].elements[0].line;
-        let set = self.breakpoints.contains(&pipeline);
-        div()
-            .id(("script-gutter", pipeline))
-            .w(px(56.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap_1()
-            .pr_2()
-            .cursor_pointer()
-            .tooltip(move |window, cx| {
-                Tooltip::new(if set {
-                    "Clear the breakpoint"
-                } else {
-                    "Wait here each time this pipeline starts"
-                })
-                .build(window, cx)
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_breakpoint(pipeline, cx)))
+            .collect();
+        let colors = WireColors {
+            pipe: palette.faint,
+            variable: palette.success,
+            call: palette.accent,
+        };
+        let wires = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| paint_wires(&edges, bounds.origin, colors, window),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        div()
+            .id("script-canvas")
+            .size_full()
+            .overflow_scroll()
+            .track_scroll(&self.scroll)
             .child(
                 div()
-                    .text_size(look.font_size * 0.75)
-                    .text_color(palette.faint)
-                    .child(SharedString::from(line.to_string())),
-            )
-            .child(
-                div()
-                    .size(px(10.))
-                    .rounded_full()
-                    .when(set, |this| this.bg(palette.danger))
-                    .when(!set, |this| this.border_1().border_color(palette.border)),
+                    .relative()
+                    .w(px(graph.width))
+                    .h(px(graph.height))
+                    .children(
+                        graph
+                            .frames
+                            .iter()
+                            .filter(|frame| view.overlaps(&frame.rect))
+                            .map(|frame| render_frame(frame, look)),
+                    )
+                    .child(wires)
+                    .children(
+                        graph
+                            .notes
+                            .iter()
+                            .filter(|note| view.overlaps(&note.rect))
+                            .map(|note| render_note(note, look)),
+                    )
+                    .children(
+                        graph
+                            .cards
+                            .iter()
+                            .filter(|card| view.overlaps(&card.rect))
+                            .map(|card| self.render_card(card, look, cx)),
+                    )
+                    .children(
+                        graph
+                            .pills
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, pill)| view.overlaps(&pill.rect))
+                            .map(|(index, pill)| self.render_pill(index, pill, look, cx)),
+                    )
+                    .children(
+                        graph
+                            .dots
+                            .iter()
+                            .filter(|dot| view.overlaps(&Rect::around(&[dot.at])))
+                            .map(|dot| self.render_dot(dot, look, cx)),
+                    ),
             )
             .into_any_element()
     }
 
-    /// The junctions and boxes of a pipeline, from left to right.
-    fn render_pipeline(
-        &self,
-        pipeline: usize,
-        look: &Look,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let elements = &self.script.pipelines[pipeline].elements;
-        let tapped = &self.script.pipelines[pipeline].tapped;
-        let mut parts = Vec::with_capacity(elements.len() * 4 + 1);
-        for (position, tapped) in tapped.iter().enumerate() {
-            let point = Point { pipeline, position };
-            parts.push(self.render_junction(point, *tapped, look, cx));
-            if let Some(element) = elements.get(position) {
-                parts.push(connector(look));
-                parts.push(self.render_box(point, element, look, cx));
-                parts.push(connector(look));
-            }
-        }
-        parts
+    /// One element's card: its kind's stripe, its name, the rest of its
+    /// text, and what it last passed on.
+    fn render_card(&self, card: &Card, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let palette = &look.palette;
+        let element = &self.script.pipelines[card.pipeline].elements[card.element];
+        let selection = (card.pipeline, card.element);
+        let before = Point {
+            pipeline: card.pipeline,
+            position: card.element,
+        };
+        let after = Point {
+            position: card.element + 1,
+            ..before
+        };
+        let next = self.status == Some(Status::Paused(before));
+        let selected = self.selected == Some(selection);
+        let border = if next {
+            palette.accent
+        } else if selected {
+            palette.ink
+        } else if element.changes {
+            palette.changed
+        } else {
+            palette.border
+        };
+        let summary = self.summaries.get(&after).cloned().unwrap_or_default();
+        let tip = SharedString::from(match element.changes {
+            true => format!(
+                "{} (line {}). It changes things outside jake",
+                element.label, element.line
+            ),
+            false => format!("{} (line {})", element.label, element.line),
+        });
+        let rect = card.rect;
+        div()
+            .id(point_id("card", after))
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.w))
+            .h(px(CARD_HEIGHT))
+            .flex()
+            .rounded(px(8.))
+            .border_1()
+            .when(selected || next, |this| this.border_2())
+            .border_color(border)
+            .bg(palette.surface)
+            .shadow_sm()
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select(selection, window, cx);
+                this.pick(Picked::Junction(after), cx);
+            }))
+            .child(
+                div()
+                    .w(px(4.))
+                    .h_full()
+                    .flex_none()
+                    .rounded_l(px(7.))
+                    .bg(kind_color(element.kind, look)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div()
+                            .truncate()
+                            .mono_text(look)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_size(look.font_size * NAME_SCALE)
+                            .text_color(if next { palette.accent } else { palette.ink })
+                            .child(SharedString::from(element.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .mono_text(look)
+                            .text_size(look.font_size * DETAIL_SCALE)
+                            .text_color(palette.muted)
+                            .child(SharedString::from(element.detail.clone())),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(look.font_size * DETAIL_SCALE)
+                            .text_color(palette.accent)
+                            .child(SharedString::from(summary)),
+                    ),
+            )
+            .into_any_element()
     }
 
-    fn render_junction(
+    /// A variable's pill: picking it shows the variable's value.
+    fn render_pill(
         &self,
-        point: Point,
-        tapped: bool,
+        index: usize,
+        pill: &Pill,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = &look.palette;
+        let rect = pill.rect;
+        let picked = match pill.value {
+            Some(point) => Picked::Junction(point),
+            None => Picked::Variable(pill.binding.name.clone()),
+        };
+        let chosen = self.picked.as_ref() == Some(&picked);
+        let tip = SharedString::from(pill.binding.text.clone());
+        div()
+            .id(("script-pill", index))
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.w))
+            .h(px(rect.h))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_1()
+            .when(chosen, |this| this.border_2())
+            .border_color(palette.success)
+            .bg(palette.surface)
+            .mono_text(look)
+            .text_size(look.font_size * DETAIL_SCALE)
+            .text_color(palette.ink)
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), cx)))
+            .child(SharedString::from(format!("${}", pill.binding.name)))
+            .into_any_element()
+    }
+
+    /// A junction's dot: hollow until data passes it, filled once some has,
+    /// red at a breakpoint, and large where the run waits.
+    fn render_dot(&self, dot: &Dot, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let palette = &look.palette;
+        let point = dot.point;
+        let pipeline = &self.script.pipelines[point.pipeline];
+        let tapped = pipeline.tapped[point.position];
         let paused = self.status == Some(Status::Paused(point));
         let picked = self.picked == Some(Picked::Junction(point));
+        let breakpoint = self.breakpoints.contains(&point.pipeline)
+            && pipeline.tapped.iter().position(|tapped| *tapped) == Some(point.position);
         let summary = self.summaries.get(&point).cloned();
         let reached = summary.is_some();
         let tip: SharedString = match (tapped, summary) {
@@ -729,19 +1029,33 @@ impl ScriptDebugger {
             (true, Some(summary)) => summary.into(),
             (true, None) => "Nothing has passed here yet".into(),
         };
-        let size = if paused { 14. } else { 10. };
+        let radius = if paused { DOT_RADIUS + 3. } else { DOT_RADIUS };
+        let fill = if paused {
+            palette.accent
+        } else if breakpoint {
+            palette.danger
+        } else if reached {
+            palette.muted
+        } else {
+            palette.canvas
+        };
+        let border = if picked {
+            palette.ink
+        } else if tapped {
+            palette.faint
+        } else {
+            palette.border
+        };
         div()
             .id(point_id("junction", point))
-            .size(px(size))
-            .flex_none()
+            .absolute()
+            .left(px(dot.at.0 - radius))
+            .top(px(dot.at.1 - radius))
+            .size(px(radius * 2.))
             .rounded_full()
-            .when(!tapped, |this| this.border_1().border_color(palette.border))
-            .when(tapped && !reached, |this| {
-                this.border_2().border_color(palette.faint)
-            })
-            .when(tapped && reached, |this| this.bg(palette.muted))
-            .when(picked, |this| this.border_2().border_color(palette.ink))
-            .when(paused, |this| this.bg(palette.accent))
+            .bg(fill)
+            .border_2()
+            .border_color(border)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .when(tapped, |this| {
                 this.cursor_pointer()
@@ -752,71 +1066,184 @@ impl ScriptDebugger {
             .into_any_element()
     }
 
-    /// One element's box. Picking it picks the junction after it, where
-    /// what it passed on is.
-    fn render_box(
-        &self,
-        before: Point,
-        element: &Element,
-        look: &Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The card picked: what it is, what passed in and out of it, and its
+    /// properties, which can be changed while no run is going.
+    fn render_inspector(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let palette = &look.palette;
+        let Some(((pipeline, position), element)) = self
+            .selected
+            .and_then(|selected| Some((selected, self.element(selected)?)))
+        else {
+            return div()
+                .p_3()
+                .text_color(palette.faint)
+                .child("Pick a box to see its properties, or a dot to see the data that passed it")
+                .into_any_element();
+        };
+        let running = self.running();
+        let heading = |text: &'static str| {
+            div()
+                .pt_2()
+                .text_size(look.font_size * 0.8)
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(palette.muted)
+                .child(text)
+        };
+        let data = |label: &'static str, point: Point| {
+            let tapped = self.script.pipelines[point.pipeline].tapped[point.position];
+            let summary = match (tapped, self.summaries.get(&point)) {
+                (false, _) => "not watched".to_string(),
+                (true, Some(summary)) => summary.clone(),
+                (true, None) => "nothing yet".to_string(),
+            };
+            div()
+                .id(point_id(label, point))
+                .flex()
+                .gap_2()
+                .px_1()
+                .rounded(px(4.))
+                .when(tapped, |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.bg(palette.accent_soft))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pick(Picked::Junction(point), cx);
+                        }))
+                })
+                .child(div().w(px(36.)).text_color(palette.muted).child(label))
+                .child(div().text_color(palette.ink).child(summary))
+        };
+        let before = Point { pipeline, position };
         let after = Point {
-            position: before.position + 1,
+            position: position + 1,
             ..before
         };
-        let next = self.status == Some(Status::Paused(before));
-        let border = match (next, element.changes) {
-            (true, _) => palette.accent,
-            (false, true) => palette.changed,
-            (false, false) => palette.border,
+        let (data_in, data_out) = (data("In", before), data("Out", after));
+        let field_view = |field: &Field| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .mono_text(look)
+                        .child(Input::new(&field.input).small().disabled(running)),
+                )
+                .children(field.error.clone().map(|error| {
+                    div()
+                        .mono_text(look)
+                        .text_size(look.font_size * DETAIL_SCALE)
+                        .text_color(palette.danger)
+                        .child(error)
+                }))
         };
-        let summary = self.summaries.get(&after).cloned().unwrap_or_default();
-        let tip = SharedString::from(if element.changes {
-            format!(
-                "Line {}. It changes things outside jake, and runs for real",
-                element.line
-            )
-        } else {
-            format!("Line {}", element.line)
-        });
+        let properties = element
+            .properties
+            .iter()
+            .enumerate()
+            .map(|(index, property)| {
+                let field = self
+                    .fields
+                    .iter()
+                    .find(|field| field.property == Some(index));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .mono_text(look)
+                            .text_size(look.font_size * DETAIL_SCALE)
+                            .text_color(palette.muted)
+                            .child(SharedString::from(property.name.clone())),
+                    )
+                    .child(match field {
+                        Some(field) => field_view(field).into_any_element(),
+                        None => div()
+                            .mono_text(look)
+                            .text_color(palette.ink)
+                            .child(SharedString::from(property.value.clone()))
+                            .into_any_element(),
+                    })
+            });
+        let source = self.fields.iter().find(|field| field.property.is_none());
+        let breakpoint = self.breakpoints.contains(&pipeline);
+        let kind = match element.kind {
+            Kind::Command => "command",
+            Kind::Custom => "custom command",
+            Kind::External => "program",
+            Kind::Expression => "expression",
+        };
         div()
-            .id(point_id("box", after))
-            .flex_none()
-            .max_w(px(BOX_MAX_WIDTH))
+            .id("script-inspector")
+            .size_full()
+            .overflow_y_scroll()
+            .p_3()
             .flex()
             .flex_col()
-            .px_2()
-            .py_0p5()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(border)
-            .bg(if next {
-                palette.accent_soft
-            } else {
-                palette.surface
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .text_size(look.font_size * DETAIL_SCALE)
+                            .text_color(palette.canvas)
+                            .bg(kind_color(element.kind, look))
+                            .child(kind),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .mono_text(look)
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(palette.ink)
+                            .child(SharedString::from(element.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_size(look.font_size * DETAIL_SCALE)
+                            .text_color(palette.faint)
+                            .child(SharedString::from(format!("line {}", element.line))),
+                    ),
+            )
+            .when(element.changes, |this| {
+                this.child(
+                    div()
+                        .text_color(palette.changed)
+                        .child("Changes things outside jake: it runs for real"),
+                )
             })
-            .cursor_pointer()
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.pick(Picked::Junction(after), cx);
+            .child(heading("Data"))
+            .child(data_in)
+            .child(data_out)
+            .when(!element.properties.is_empty(), |this| {
+                this.child(heading("Properties")).children(properties)
+            })
+            .when_some(source, |this, source| {
+                this.child(heading("Source")).child(field_view(source))
+            })
+            .child(div().pt_2().text_color(palette.faint).child(if running {
+                "Stop the run to change the script"
+            } else {
+                "Enter takes an edit in; Save writes the file"
             }))
             .child(
-                div()
-                    .truncate()
-                    .mono_text(look)
-                    .text_size(look.font_size * 0.86)
-                    .text_color(palette.ink)
-                    .child(SharedString::from(element.label.clone())),
-            )
-            .child(
-                div()
-                    .h(look.font_size)
-                    .truncate()
-                    .text_size(look.font_size * 0.7)
-                    .text_color(palette.faint)
-                    .child(SharedString::from(summary)),
+                Button::new("script-breakpoint")
+                    .small()
+                    .label(if breakpoint {
+                        "Clear the breakpoint (F9)"
+                    } else {
+                        "Pause each time this pipeline starts (F9)"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_breakpoint(pipeline, cx);
+                    })),
             )
             .into_any_element()
     }
@@ -891,9 +1318,140 @@ impl ScriptDebugger {
             }))
             .into_any_element()
     }
+
+    /// The graph, laid out again only when the script or the font size
+    /// changed.
+    fn graph(&mut self, font_size: f32) -> Rc<Graph> {
+        match &self.graph {
+            Some((size, graph)) if *size == font_size => graph.clone(),
+            _ => {
+                let graph = Rc::new(script_graph::layout(&self.script, font_size));
+                self.graph = Some((font_size, graph.clone()));
+                graph
+            }
+        }
+    }
 }
 
-/// The id of a junction's dot, or of the box before it.
+/// The colors of the wires.
+#[derive(Clone, Copy)]
+struct WireColors {
+    pipe: Hsla,
+    variable: Hsla,
+    call: Hsla,
+}
+
+/// Draws the wires: pipes and variables solid, calls and closures dashed,
+/// and an arrow where each but a pipe ends. A variable's or a call's wire
+/// is bright when `lit`, and faint otherwise.
+fn paint_wires(
+    edges: &[(script_graph::Edge, bool)],
+    origin: gpui::Point<Pixels>,
+    colors: WireColors,
+    window: &mut Window,
+) {
+    let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
+    for (edge, lit) in edges {
+        let (strength, width) = if *lit { (1., 2.5) } else { (0.35, 1.5) };
+        let (width, color, dashes): (f32, Hsla, &[Pixels]) = match edge.wire {
+            Wire::Pipe => (2., colors.pipe, &[]),
+            Wire::Variable => (width, colors.variable.opacity(strength), &[]),
+            Wire::Call => (width, colors.call.opacity(strength), &[px(6.), px(4.)]),
+            Wire::Body => (1.5, colors.pipe, &[px(3.), px(3.)]),
+        };
+        let [from, first, second, to] = edge.points;
+        let mut path = PathBuilder::stroke(px(width)).dash_array(dashes);
+        path.move_to(at(from));
+        path.cubic_bezier_to(at(to), at(first), at(second));
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+        if edge.wire == Wire::Pipe {
+            continue;
+        }
+        // An arrowhead, along the curve's last stretch.
+        let (dx, dy) = (to.0 - second.0, to.1 - second.1);
+        let length = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
+        let (ux, uy) = (dx / length, dy / length);
+        let base = (to.0 - ux * 8., to.1 - uy * 8.);
+        let mut head = PathBuilder::fill();
+        head.add_polygon(
+            &[
+                at(to),
+                at((base.0 - uy * 4., base.1 + ux * 4.)),
+                at((base.0 + uy * 4., base.1 - ux * 4.)),
+            ],
+            true,
+        );
+        if let Ok(head) = head.build() {
+            window.paint_path(head, color);
+        }
+    }
+}
+
+/// A frame round a body of the script, with its title in its top band.
+fn render_frame(frame: &FrameBox, look: &Look) -> AnyElement {
+    let palette = &look.palette;
+    let rect = frame.rect;
+    div()
+        .absolute()
+        .left(px(rect.x))
+        .top(px(rect.y))
+        .w(px(rect.w))
+        .h(px(rect.h))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.surface.opacity(0.35))
+        .child(
+            div()
+                .h(px(FRAME_TITLE))
+                .px_3()
+                .flex()
+                .items_center()
+                .truncate()
+                .mono_text(look)
+                .text_size(look.font_size * DETAIL_SCALE)
+                .text_color(palette.muted)
+                .child(SharedString::from(frame.title.clone())),
+        )
+        .into_any_element()
+}
+
+/// A declaration, such as `use std/log`.
+fn render_note(note: &Note, look: &Look) -> AnyElement {
+    let rect = note.rect;
+    div()
+        .absolute()
+        .left(px(rect.x))
+        .top(px(rect.y))
+        .w(px(rect.w))
+        .h(px(rect.h))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(look.palette.border)
+        .mono_text(look)
+        .text_size(look.font_size * DETAIL_SCALE)
+        .text_color(look.palette.muted)
+        .child(SharedString::from(note.text.clone()))
+        .into_any_element()
+}
+
+/// The color of a card's stripe, by what it runs.
+fn kind_color(kind: Kind, look: &Look) -> Hsla {
+    let palette = &look.palette;
+    match kind {
+        Kind::Command => palette.accent,
+        Kind::Custom => palette.success,
+        Kind::External => palette.changed,
+        Kind::Expression => palette.faint,
+    }
+}
+
+/// The id of a junction's dot, or of the card before it.
 fn point_id(kind: &str, point: Point) -> ElementId {
     ElementId::from(SharedString::from(format!(
         "{kind}-{}-{}",
@@ -901,30 +1459,17 @@ fn point_id(kind: &str, point: Point) -> ElementId {
     )))
 }
 
-/// The short line between a junction and a box.
-fn connector(look: &Look) -> AnyElement {
-    div()
-        .w(px(10.))
-        .h(px(2.))
-        .flex_none()
-        .bg(look.palette.faint)
-        .into_any_element()
-}
-
 /// `nu`'s report, colors and all, as plain text.
 fn plain(report: &str) -> SharedString {
     plain_text(&crate::ansi::parse(report.trim_end())).into()
 }
 
-/// A pane below the diagram: a title over what scrolls.
+/// A pane below the graph: a title over what scrolls.
 fn pane(id: &'static str, title: &'static str, body: AnyElement, look: &Look) -> AnyElement {
     div()
-        .flex_1()
-        .min_w_0()
+        .size_full()
         .flex()
         .flex_col()
-        .border_r_1()
-        .border_color(look.palette.border)
         .child(
             div()
                 .px_3()
@@ -973,11 +1518,12 @@ pub fn script_in(text: &str, cwd: &Path) -> Option<(PathBuf, String)> {
 }
 
 impl Render for ScriptDebugger {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
         let palette = &look.palette;
+        let graph = self.graph(f32::from(look.font_size));
         let diagram = match &self.problem {
-            Some(problem) if self.script.rows.is_empty() => div()
+            Some(problem) if self.script.items.is_empty() => div()
                 .id("script-problem")
                 .size_full()
                 .overflow_y_scroll()
@@ -986,24 +1532,35 @@ impl Render for ScriptDebugger {
                 .text_color(palette.danger)
                 .child(problem.clone())
                 .into_any_element(),
-            _ => uniform_list(
-                "script-rows",
-                self.script.rows.len(),
-                cx.processor(|this: &mut Self, range, _window, cx| this.render_rows(range, cx)),
-            )
-            .track_scroll(&self.scroll)
-            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-            .size_full()
-            .py_2()
-            .into_any_element(),
+            _ => self.render_canvas(&graph, &look, window, cx),
         };
+        let inspector = self.render_inspector(&look, cx);
         let data = designer::render_preview(
             self.preview.as_ref(),
-            "Pick a junction or a box to see what passed it, or a variable",
+            "Pick a dot, a box or a variable to see the data that passed it",
             &look,
         );
         let variables = self.render_variables(&look, cx);
         let output = self.render_output(&look);
+        let top = h_resizable("script-debugger-top")
+            .child(resizable_panel().child(diagram))
+            .child(
+                resizable_panel()
+                    .size(px(340.))
+                    .size_range(px(220.)..px(720.))
+                    .fixed()
+                    .child(
+                        div()
+                            .size_full()
+                            .border_l_1()
+                            .border_color(palette.border)
+                            .child(inspector),
+                    ),
+            );
+        let panes = h_resizable("script-debugger-panes")
+            .child(pane("script-data", "Data", data, &look))
+            .child(pane("script-variables", "Variables", variables, &look))
+            .child(pane("script-output", "Output", output, &look));
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -1011,17 +1568,23 @@ impl Render for ScriptDebugger {
             .flex()
             .flex_col()
             .child(self.render_toolbar(cx))
-            .child(div().flex_1().min_h_0().child(diagram))
             .child(
-                div()
-                    .h(relative(0.4))
-                    .flex_none()
-                    .flex()
-                    .border_t_1()
-                    .border_color(palette.border)
-                    .child(pane("script-data", "Data", data, &look))
-                    .child(pane("script-variables", "Variables", variables, &look))
-                    .child(pane("script-output", "Output", output, &look)),
+                div().flex_1().min_h_0().child(
+                    v_resizable("script-debugger-split")
+                        .child(resizable_panel().size(px(520.)).child(top))
+                        .child(
+                            resizable_panel()
+                                .size(px(220.))
+                                .size_range(px(80.)..px(2000.))
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .border_t_1()
+                                        .border_color(palette.border)
+                                        .child(panes),
+                                ),
+                        ),
+                ),
             )
     }
 }

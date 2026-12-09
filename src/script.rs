@@ -1,4 +1,4 @@
-//! Script debugging: a Nushell script's pipelines as rows of boxes, and a
+//! Script debugging: a Nushell script's pipelines as a graph of cards, and a
 //! run of the script that can stop between any two elements of a pipeline.
 //!
 //! [`outline`] parses a script and finds its pipelines, in `def` bodies,
@@ -20,7 +20,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use nu_engine::CallExt as _;
 use nu_parser::parse_fresh;
-use nu_protocol::ast::{self, Argument, Block, Expr, Expression, PipelineElement, Traverse as _};
+use nu_protocol::ast::{
+    self, Argument, Block, Expr, Expression, ExternalArgument, PipelineElement, Traverse as _,
+};
 use nu_protocol::engine::{
     Call, Command, CommandType, EngineState, Stack, StateDelta, StateWorkingSet,
 };
@@ -65,6 +67,30 @@ const DECLARES: &[&str] = &[
     "plugin use",
 ];
 
+/// What an element of a pipeline runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A command of nushell's or a plugin's, or a keyword.
+    Command,
+    /// A command a `def` defines.
+    Custom,
+    /// A program outside nushell.
+    External,
+    /// A value or an expression, such as `$files` or `$x * 2`.
+    Expression,
+}
+
+/// One setting of an element: an argument or a flag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Property {
+    /// What the command calls it, such as `--top` or `condition`.
+    pub name: String,
+    /// Its text as the script has it.
+    pub value: String,
+    /// Where `value` is in the script, when it can be changed there.
+    pub range: Option<Range<usize>>,
+}
+
 /// One element of a script's pipeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Element {
@@ -74,6 +100,21 @@ pub struct Element {
     pub line: usize,
     /// Whether it writes files, sends data or runs a program when it runs.
     pub changes: bool,
+    /// What it runs.
+    pub kind: Kind,
+    /// The command's name as the script calls it, or an expression's text.
+    pub name: String,
+    /// The rest of its text, after the command's name.
+    pub detail: String,
+    /// Its arguments and flags, in order.
+    pub properties: Vec<Property>,
+    /// Where its whole text is in the script, when it can be changed there.
+    pub range: Option<Range<usize>>,
+    /// The script's variables it reads, by id, as [`Binding::var`] has them.
+    pub reads: Vec<usize>,
+    /// The command it calls, when a `def` of the script's defines it, by id,
+    /// as [`Frame::defines`] has it.
+    pub calls: Option<usize>,
 }
 
 /// One pipeline of a script.
@@ -97,27 +138,51 @@ pub struct Point {
     pub position: usize,
 }
 
-/// One row of a script's diagram.
+/// A variable a statement gives a value to, as `let files = ls` does.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Row {
-    /// Text that holds the rows indented below it, such as `def main []`,
-    /// `for x in $xs` or `else`, or a statement with nothing to step
-    /// through, such as `use std/log`.
-    Header {
-        /// How far it is indented.
-        depth: usize,
-        /// What it says.
-        text: String,
-    },
-    /// A pipeline's boxes.
-    Pipeline {
-        /// How far it is indented.
-        depth: usize,
-        /// What comes before the boxes, such as `let files =`.
-        label: Option<String>,
+pub struct Binding {
+    /// How the script declares it, such as `let files`.
+    pub text: String,
+    /// Its name, without `$`.
+    pub name: String,
+    /// Its id.
+    pub var: usize,
+}
+
+/// A body of the script: what a `def`, a branch of an `if`, a loop or a
+/// closure runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// What heads it, such as `def size-of [ext: string]`, `else` or
+    /// `each |f|`.
+    pub title: String,
+    /// The command whose body it is, for a `def`'s, by id.
+    pub defines: Option<usize>,
+    /// What it holds, in the order the script reads.
+    pub items: Vec<Item>,
+}
+
+/// Part of a script's graph, in the order the script reads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    /// A pipeline's elements, joined from left to right.
+    Flow {
         /// Which of the script's pipelines.
         pipeline: usize,
+        /// The variable its result goes to.
+        binds: Option<Binding>,
+        /// The bodies its elements hold, such as an `each`'s closure, with
+        /// the position of the element holding each.
+        inner: Vec<(usize, Frame)>,
     },
+    /// One body a statement holds, such as `def main []`'s, or an `if`'s
+    /// and then its `else`'s.
+    Frame(Frame),
+    /// A variable whose value comes from the bodies before it rather than
+    /// a pipeline, as with `let x = if ...`.
+    Variable(Binding),
+    /// A declaration with nothing to step through, such as `use std/log`.
+    Note(String),
 }
 
 /// A script's pipelines and how to draw them.
@@ -125,8 +190,8 @@ pub enum Row {
 pub struct Script {
     /// Its pipelines, in the order they appear.
     pub pipelines: Vec<ScriptPipeline>,
-    /// Its diagram, from the top.
-    pub rows: Vec<Row>,
+    /// Its graph, from the top.
+    pub items: Vec<Item>,
     /// Whether it defines `main`, which runs after the rest, as `nu` runs
     /// a script.
     pub has_main: bool,
@@ -223,10 +288,17 @@ fn parse_script(
         let name = working_set.get_decl(DeclId::new(decl)).name();
         name == "main" || name.starts_with("main ")
     });
+    let bodies = (first_decl..working_set.num_decls())
+        .filter_map(|decl| {
+            let body = working_set.get_decl(DeclId::new(decl)).block_id()?;
+            Some((body, decl))
+        })
+        .collect();
     let mut walker = Walker {
         working_set,
         source,
         first_block,
+        bodies,
         lines: std::iter::once(0)
             .chain(source.match_indices('\n').map(|(at, _)| at + 1))
             .collect(),
@@ -241,14 +313,14 @@ fn parse_script(
             bounds: Span::new(start, start + source.len()),
         },
     };
-    walker.walk(&block, None, 0, None);
+    walker.walked.script.items = walker.walk(&block, None);
     Ok((block, walker.walked))
 }
 
 /// How a pipeline of a block shows in the diagram.
 enum Statement {
-    /// `let x = ...`: the name, then the value's pipeline.
-    Binding { label: String, value: BlockId },
+    /// `let x = ...`: the variable, then the value's pipeline.
+    Binding { binding: Binding, value: BlockId },
     /// A statement that holds blocks, such as `for` or `def`, with the
     /// text before the first.
     Holder {
@@ -261,49 +333,49 @@ enum Statement {
     Steps,
 }
 
-/// Walks a parse, in the order the script reads, building its diagram.
+/// Where `pipeline`'s first element starts among the parse's spans.
+fn element_start(pipeline: &ast::Pipeline) -> usize {
+    pipeline
+        .elements
+        .first()
+        .map_or(0, |element| element.expr.span.start)
+}
+
+/// Walks a parse, in the order the script reads, building its graph.
 struct Walker<'a, 'b> {
     working_set: &'a StateWorkingSet<'b>,
     source: &'a str,
     /// Blocks from this one on are this parse's.
     first_block: usize,
+    /// The commands the parse defines, by the block of each one's body.
+    bodies: HashMap<BlockId, usize>,
     /// The byte offset each line of the script starts at.
     lines: Vec<usize>,
     walked: Walked,
 }
 
 impl Walker<'_, '_> {
-    /// Walks `block`, `id` in the parse, whose rows sit at `depth`.
-    /// `label` goes before its first pipeline's boxes.
-    fn walk(
-        &mut self,
-        block: &Block,
-        id: Option<BlockId>,
-        depth: usize,
-        mut label: Option<String>,
-    ) {
+    /// Walks `block`, `id` in the parse, into the graph's items.
+    fn walk(&mut self, block: &Block, id: Option<BlockId>) -> Vec<Item> {
+        let mut items = Vec::new();
         for (index, pipeline) in block.pipelines.iter().enumerate() {
             if pipeline.elements.is_empty() {
                 continue;
             }
             match self.statement(pipeline) {
-                Statement::Binding { label, value } => {
-                    self.walk_child(value, depth, Some(label));
+                Statement::Binding { binding, value } => {
+                    let mut value = self.walk_child(value);
+                    // The value is what the value's last pipeline gives.
+                    match value.last_mut() {
+                        Some(Item::Flow { binds, .. }) => *binds = Some(binding),
+                        _ => value.push(Item::Variable(binding)),
+                    }
+                    items.extend(value);
                 }
                 Statement::Holder { text, children } => {
-                    self.walked.script.rows.push(Row::Header { depth, text });
-                    let mut after = None;
-                    for child in children {
-                        if let Some(text) = after.and_then(|end| self.between(end, child)) {
-                            self.walked.script.rows.push(Row::Header { depth, text });
-                        }
-                        after = self.block_span(child).map(|span| span.end);
-                        self.walk_child(child, depth + 1, None);
-                    }
+                    items.extend(self.frames(text, element_start(pipeline), children));
                 }
-                Statement::Note(text) => {
-                    self.walked.script.rows.push(Row::Header { depth, text });
-                }
+                Statement::Note(text) => items.push(Item::Note(text)),
                 Statement::Steps => {
                     let site = Site {
                         block: id,
@@ -311,32 +383,67 @@ impl Walker<'_, '_> {
                         pipeline: self.walked.script.pipelines.len(),
                     };
                     self.steps(pipeline, site);
-                    self.walked.script.rows.push(Row::Pipeline {
-                        depth,
-                        label: label.take(),
-                        pipeline: site.pipeline,
-                    });
-                    for element in &pipeline.elements {
+                    let mut inner = Vec::new();
+                    for (position, element) in pipeline.elements.iter().enumerate() {
                         let children = self.children(&element.expr, true);
-                        if children.is_empty() {
-                            continue;
-                        }
-                        self.walked.script.rows.push(Row::Header {
-                            depth: depth + 1,
-                            text: stages::label(self.text(element.expr.span)),
-                        });
-                        for child in children {
-                            self.walk_child(child, depth + 1, None);
-                        }
+                        let frames = self.frames(String::new(), element.expr.span.start, children);
+                        inner.extend(frames.into_iter().filter_map(|item| match item {
+                            Item::Frame(frame) => Some((position, frame)),
+                            _ => None,
+                        }));
                     }
+                    items.push(Item::Flow {
+                        pipeline: site.pipeline,
+                        binds: None,
+                        inner,
+                    });
                 }
             }
         }
+        items
     }
 
-    fn walk_child(&mut self, id: BlockId, depth: usize, label: Option<String>) {
+    fn walk_child(&mut self, id: BlockId) -> Vec<Item> {
         let block = self.working_set.get_block(id).clone();
-        self.walk(&block, Some(id), depth, label);
+        self.walk(&block, Some(id))
+    }
+
+    /// A frame for each of `children`, the blocks a statement or an element
+    /// starting at `start` holds. Each is titled by the words before it,
+    /// such as `else`, and the first by `title` when it has one; a closure
+    /// adds its parameters, as in `each |f|`.
+    fn frames(&mut self, title: String, start: usize, children: Vec<BlockId>) -> Vec<Item> {
+        let mut title = title;
+        let mut after = start;
+        let mut items = Vec::with_capacity(children.len());
+        for child in children {
+            if let Some(words) = self.between(after, child) {
+                title = words;
+            }
+            let block = self.working_set.get_block(child);
+            let parameters = block
+                .span
+                .zip(
+                    block
+                        .pipelines
+                        .iter()
+                        .find_map(|pipeline| pipeline.elements.first()),
+                )
+                .map(|(span, first)| self.text(Span::new(span.start, first.expr.span.start)))
+                .map(|text| text.trim_start_matches('{').trim().to_string())
+                .unwrap_or_default();
+            after = block.span.map_or(after, |span| span.end);
+            let defines = self.bodies.get(&child).copied();
+            items.push(Item::Frame(Frame {
+                title: match parameters.is_empty() {
+                    true => title.clone(),
+                    false => stages::label(&format!("{title} {parameters}")),
+                },
+                defines,
+                items: self.walk_child(child),
+            }));
+        }
+        items
     }
 
     /// Adds `pipeline` as one of the script's, with its taps.
@@ -367,12 +474,139 @@ impl Walker<'_, '_> {
     }
 
     fn element(&self, element: &PipelineElement) -> Element {
-        let range = self.range(element.expr.span);
+        let expression = &element.expr;
+        let range = self.range(expression.span);
+        let (kind, head, properties, calls) = match &expression.expr {
+            Expr::Call(call) => {
+                let command = self.working_set.get_decl(call.decl_id);
+                let kind = match command.command_type() {
+                    CommandType::Custom => Kind::Custom,
+                    CommandType::External => Kind::External,
+                    _ => Kind::Command,
+                };
+                let calls = command.block_id().and_then(|body| self.bodies.get(&body));
+                let properties = self.arguments(call, &command.signature(), expression.span);
+                (kind, Some(call.head), properties, calls.copied())
+            }
+            Expr::ExternalCall(head, arguments) => {
+                let properties = arguments
+                    .iter()
+                    .enumerate()
+                    .map(|(index, argument)| {
+                        let (ExternalArgument::Regular(value) | ExternalArgument::Spread(value)) =
+                            argument;
+                        let name = format!("argument {}", index + 1);
+                        self.property(name, value.span, expression.span)
+                    })
+                    .collect();
+                (Kind::External, Some(head.span), properties, None)
+            }
+            _ => (Kind::Expression, None, Vec::new(), None),
+        };
+        let (name, detail) = match head {
+            Some(head) => (
+                stages::label(self.text(head)),
+                stages::label(self.text(Span::new(head.end, expression.span.end.max(head.end)))),
+            ),
+            None => (stages::label(self.text(expression.span)), String::new()),
+        };
         Element {
             line: self.lines.partition_point(|start| *start <= range.start),
             label: stages::label(self.source.get(range).unwrap_or_default()),
-            changes: stages::changes_outside(self.working_set, &element.expr),
+            changes: stages::changes_outside(self.working_set, expression),
+            kind,
+            name,
+            detail,
+            properties,
+            range: self.editable(expression.span, expression.span),
+            reads: self.reads(expression),
+            calls,
         }
+    }
+
+    /// A call's arguments and flags, named as its command's signature names
+    /// them, for the element at `within`.
+    fn arguments(&self, call: &ast::Call, signature: &Signature, within: Span) -> Vec<Property> {
+        let mut positional = signature
+            .required_positional
+            .iter()
+            .chain(&signature.optional_positional)
+            .map(|argument| argument.name.as_str());
+        let rest = signature.rest_positional.as_ref();
+        call.arguments
+            .iter()
+            .map(|argument| match argument {
+                Argument::Positional(value) | Argument::Unknown(value) => {
+                    let name = positional
+                        .next()
+                        .or(rest.map(|rest| rest.name.as_str()))
+                        .unwrap_or("argument");
+                    self.property(name.to_string(), value.span, within)
+                }
+                Argument::Named((long, short, value)) => {
+                    let name = match short {
+                        Some(short) if long.item.is_empty() => format!("-{}", short.item),
+                        _ => format!("--{}", long.item),
+                    };
+                    match value {
+                        Some(value) => self.property(name, value.span, within),
+                        None => Property {
+                            name,
+                            value: "on".into(),
+                            range: None,
+                        },
+                    }
+                }
+                Argument::Spread(value) => self.property("...".into(), value.span, within),
+            })
+            .collect()
+    }
+
+    /// The property `name` whose text is at `span`, of the element at
+    /// `within`: all of it when it can be changed there, or its label when
+    /// it can't.
+    fn property(&self, name: String, span: Span, within: Span) -> Property {
+        let range = self.editable(span, within);
+        let value = match &range {
+            Some(range) => self.source[range.clone()].to_string(),
+            None => stages::label(self.text(span)),
+        };
+        Property { name, value, range }
+    }
+
+    /// Where `span` is in the script, when it is all there and inside the
+    /// element at `within`. A span the parser made up, or one in an alias's
+    /// definition rather than at the call of the alias, gets no range to
+    /// change.
+    fn editable(&self, span: Span, within: Span) -> Option<Range<usize>> {
+        let range = self.range(span);
+        let whole = self.walked.bounds.contains_span(within)
+            && within.contains_span(span)
+            && !range.is_empty();
+        (whole && self.source.get(range.clone()).is_some()).then_some(range)
+    }
+
+    /// The script's variables `expression` reads, not counting those the
+    /// bodies it holds read: their own elements read those.
+    fn reads(&self, expression: &Expression) -> Vec<usize> {
+        let found = RefCell::new(Vec::new());
+        expression.find_map::<(), _>(self.working_set, &|inner: &Expression| {
+            match &inner.expr {
+                Expr::Var(id) if id.get() >= self.walked.first_var => {
+                    found.borrow_mut().push(id.get());
+                }
+                Expr::Block(_) | Expr::Closure(_) => return ControlFlow::Break(None),
+                Expr::Subexpression(id) if !self.is_value(*id) => {
+                    return ControlFlow::Break(None);
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        let mut reads = found.into_inner();
+        reads.sort_unstable();
+        reads.dedup();
+        reads
     }
 
     /// Which junctions of `elements` get a tap. None goes after a program,
@@ -428,11 +662,27 @@ impl Walker<'_, '_> {
                     Expr::Block(id) => Some(id),
                     _ => None,
                 })
+            && let Some((var, declared)) =
+                call.positional_iter()
+                    .find_map(|argument| match argument.expr {
+                        Expr::VarDecl(id) => Some((id.get(), argument.span)),
+                        _ => None,
+                    })
             && self.owns(value)
             && let Some(span) = self.block_span(value)
         {
+            let text = self.text(Span::new(start, span.start.max(start)));
             return Statement::Binding {
-                label: stages::label(self.text(Span::new(start, span.start.max(start)))),
+                binding: Binding {
+                    text: stages::label(text.trim_end_matches('=').trim_end()),
+                    name: self
+                        .text(declared)
+                        .split(':')
+                        .next()
+                        .unwrap_or_default()
+                        .into(),
+                    var,
+                },
                 value,
             };
         }
@@ -1511,38 +1761,67 @@ mod tests {
         Point { pipeline, position }
     }
 
+    /// The tree of `items`, a line each, indented by how deep it is.
+    fn sketch(items: &[Item], depth: usize, lines: &mut Vec<String>) {
+        let indent = "  ".repeat(depth);
+        for item in items {
+            match item {
+                Item::Flow {
+                    pipeline,
+                    binds,
+                    inner,
+                } => {
+                    let binds = binds
+                        .as_ref()
+                        .map(|binding| format!(" -> ${}", binding.name))
+                        .unwrap_or_default();
+                    lines.push(format!("{indent}flow {pipeline}{binds}"));
+                    for (element, frame) in inner {
+                        lines.push(format!("{indent}  {element}: {}", frame.title));
+                        sketch(&frame.items, depth + 2, lines);
+                    }
+                }
+                Item::Frame(frame) => {
+                    lines.push(format!("{indent}frame {}", frame.title));
+                    sketch(&frame.items, depth + 1, lines);
+                }
+                Item::Variable(binding) => lines.push(format!("{indent}${}", binding.name)),
+                Item::Note(text) => lines.push(format!("{indent}note {text}")),
+            }
+        }
+    }
+
     #[test]
-    fn the_outline_draws_headers_bindings_and_nested_pipelines() {
+    fn the_outline_nests_bodies_in_frames_and_binds_variables() {
         let snapshot = crate::engine::test_snapshot();
         let source = "use std/log\n\
             def main [] {\n\
             \x20   let files = [a b] | each { |f| $f | str upcase }\n\
             \x20   if ($files | is-empty) { print none } else { $files | length }\n\
+            \x20   let picked = if true { 1 } else { 2 }\n\
             }\n";
 
         let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
 
-        let header = |depth: usize, text: &str| Row::Header {
-            depth,
-            text: text.into(),
-        };
-        let steps = |depth: usize, label: Option<&str>, pipeline: usize| Row::Pipeline {
-            depth,
-            label: label.map(String::from),
-            pipeline,
-        };
+        let mut lines = Vec::new();
+        sketch(&script.items, 0, &mut lines);
         assert_eq!(
-            script.rows,
-            vec![
-                header(0, "use std/log"),
-                header(0, "def main []"),
-                steps(1, Some("let files ="), 0),
-                header(2, "each { |f| $f | str upcase }"),
-                steps(2, None, 1),
-                header(1, "if ($files | is-empty)"),
-                steps(2, None, 2),
-                header(1, "else"),
-                steps(2, None, 3),
+            lines,
+            [
+                "note use std/log",
+                "frame def main []",
+                "  flow 0 -> $files",
+                "    1: each |f|",
+                "      flow 1",
+                "  frame if ($files | is-empty)",
+                "    flow 2",
+                "  frame else",
+                "    flow 3",
+                "  frame if true",
+                "    flow 4",
+                "  frame else",
+                "    flow 5",
+                "  $picked",
             ]
         );
         let labels: Vec<&str> = script.pipelines[0]
@@ -1552,7 +1831,80 @@ mod tests {
             .collect();
         assert_eq!(labels, ["[a b]", "each { |f| $f | str upcase }"]);
         assert_eq!(script.pipelines[0].elements[0].line, 3);
+        let Some(Item::Frame(main)) = script.items.get(1) else {
+            panic!("main's frame");
+        };
+        assert!(main.defines.is_some());
+        let Some(Item::Flow {
+            binds: Some(files), ..
+        }) = main.items.first()
+        else {
+            panic!("the flow binding $files");
+        };
+        assert_eq!(files.text, "let files");
+        assert_eq!(script.pipelines[3].elements[0].reads, [files.var]);
         assert!(script.has_main);
+    }
+
+    #[test]
+    fn an_element_has_its_arguments_and_flags_as_properties() {
+        let snapshot = crate::engine::test_snapshot();
+        let source = "def twice [n: int] { $n * 2 }\n\
+            ls | where size > 1kb | sort-by name -r | first 2\n\
+            ^echo hi there\n\
+            twice 4";
+
+        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+
+        let element =
+            |pipeline: usize, element: usize| &script.pipelines[pipeline].elements[element];
+        let named = |element: &Element| -> Vec<(String, String)> {
+            element
+                .properties
+                .iter()
+                .map(|property| (property.name.clone(), property.value.clone()))
+                .collect()
+        };
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        let (r#where, sort, first) = (element(1, 1), element(1, 2), element(1, 3));
+        assert_eq!(
+            (r#where.kind, r#where.name.as_str()),
+            (Kind::Command, "where")
+        );
+        assert_eq!(r#where.detail, "size > 1kb");
+        assert_eq!(named(r#where), [pair("condition", "size > 1kb")]);
+        assert!(
+            named(sort).contains(&pair("--reverse", "on")),
+            "{:?}",
+            named(sort)
+        );
+        assert_eq!(named(first), [pair("rows", "2")]);
+        let echo = element(2, 0);
+        assert_eq!(echo.kind, Kind::External);
+        assert_eq!(
+            named(echo),
+            [pair("argument 1", "hi"), pair("argument 2", "there")]
+        );
+        let call = element(3, 0);
+        assert_eq!(call.kind, Kind::Custom);
+        let Some(Item::Frame(twice)) = script.items.first() else {
+            panic!("twice's frame");
+        };
+        assert_eq!(call.calls, twice.defines);
+        assert!(call.calls.is_some());
+        assert_eq!(element(0, 0).kind, Kind::Expression);
+        for pipeline in &script.pipelines {
+            for element in &pipeline.elements {
+                let whole = element.range.clone().expect("each element can be changed");
+                for property in &element.properties {
+                    let Some(range) = &property.range else {
+                        continue;
+                    };
+                    assert_eq!(source[range.clone()], property.value);
+                    assert!(whole.start <= range.start && range.end <= whole.end);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1861,12 +2213,6 @@ mod tests {
         let shown = shown(&run.events);
         assert_eq!(shown.len(), 1, "{shown:?}");
         assert!(shown[0].contains("HELLO JAKE"), "{shown:?}");
-        assert_eq!(
-            run.script.rows[0],
-            Row::Header {
-                depth: 0,
-                text: "use ./helpers.nu".into(),
-            }
-        );
+        assert_eq!(run.script.items[0], Item::Note("use ./helpers.nu".into()));
     }
 }

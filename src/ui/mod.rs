@@ -13,6 +13,7 @@ pub mod palette;
 mod picture;
 mod scope;
 mod script_debugger;
+mod script_graph;
 mod sources;
 mod table;
 mod terminal;

@@ -16,6 +16,7 @@ use gpui::assets::IconName;
 use gpui::base::input::InputEvent;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputState};
+use gpui::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui::component::{Icon, Sizable as _};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
@@ -809,8 +810,7 @@ impl DesignerView {
         let palette = &look.palette;
         div()
             .id("designer-palette")
-            .w(px(150.))
-            .flex_shrink_0()
+            .size_full()
             .flex()
             .flex_col()
             .gap_1()
@@ -932,11 +932,8 @@ impl DesignerView {
             .collect::<Vec<_>>();
         div()
             .id("designer-canvas")
-            .h(px(CANVAS_HEIGHT + MARGIN))
-            .flex_shrink_0()
+            .size_full()
             .overflow_scroll()
-            .border_b_1()
-            .border_color(palette.border)
             .child(
                 div()
                     .relative()
@@ -1161,51 +1158,67 @@ impl DesignerView {
             .flex_col()
             .child(self.render_toolbar(cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_palette(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(self.render_canvas(cx))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .px_3()
-                                    .py_2()
-                                    .border_b_1()
-                                    .border_color(palette.border)
+                div().flex_1().min_h_0().child(
+                    h_resizable("designer-columns")
+                        .child(
+                            resizable_panel()
+                                .size(px(150.))
+                                .size_range(px(100.)..px(400.))
+                                .fixed()
+                                .child(self.render_palette(cx)),
+                        )
+                        .child(
+                            resizable_panel().child(
+                                v_resizable("designer-rows")
                                     .child(
-                                        div()
-                                            .w(px(64.))
-                                            .text_size(look.font_size * 0.8)
-                                            .text_color(palette.muted)
-                                            .child(editing.unwrap_or_default()),
+                                        resizable_panel()
+                                            .size(px(CANVAS_HEIGHT + MARGIN))
+                                            .child(self.render_canvas(cx)),
                                     )
                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .mono_text(look)
-                                            .child(Input::new(&self.input).small()),
+                                        resizable_panel().size(px(300.)).child(
+                                            div()
+                                                .size_full()
+                                                .flex()
+                                                .flex_col()
+                                                .border_t_1()
+                                                .border_color(palette.border)
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .px_3()
+                                                        .py_2()
+                                                        .border_b_1()
+                                                        .border_color(palette.border)
+                                                        .child(
+                                                            div()
+                                                                .w(px(64.))
+                                                                .text_size(look.font_size * 0.8)
+                                                                .text_color(palette.muted)
+                                                                .child(editing.unwrap_or_default()),
+                                                        )
+                                                        .child(
+                                                            div().flex_1().mono_text(look).child(
+                                                                Input::new(&self.input).small(),
+                                                            ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("designer-preview")
+                                                        .flex_1()
+                                                        .min_h_0()
+                                                        .overflow_y_scroll()
+                                                        .p_3()
+                                                        .child(preview),
+                                                ),
+                                        ),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .id("designer-preview")
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .p_3()
-                                    .child(preview),
                             ),
-                    ),
+                        ),
+                ),
             )
             .into_any_element()
     }
