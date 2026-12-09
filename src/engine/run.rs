@@ -832,19 +832,12 @@ impl Detached {
         }
     }
 
-    /// Shows an error, unless Stop caused it.
-    pub(crate) fn report(&self, error: &ShellError) {
-        if !matches!(error, ShellError::Interrupted { .. }) {
-            self.session.report(error);
-        }
-    }
-
     fn ending(&self, result: Result<(), ShellError>) -> Ending {
         match result {
             Ok(()) => Ending::Done,
             Err(ShellError::Interrupted { .. }) => Ending::Stopped,
             Err(err) => {
-                self.report(&err);
+                self.session.report(&err);
                 Ending::Failed
             }
         }

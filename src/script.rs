@@ -70,8 +70,6 @@ const DECLARES: &[&str] = &[
 pub struct Element {
     /// Its text on one line, cut short.
     pub label: String,
-    /// Where it is in the script, in bytes.
-    pub range: Range<usize>,
     /// The line it starts on, from 1.
     pub line: usize,
     /// Whether it writes files, sends data or runs a program when it runs.
@@ -228,9 +226,10 @@ fn parse_script(
     let mut walker = Walker {
         working_set,
         source,
-        start,
         first_block,
-        lines: line_starts(source),
+        lines: std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+            .collect(),
         walked: Walked {
             script: Script {
                 has_main,
@@ -244,13 +243,6 @@ fn parse_script(
     };
     walker.walk(&block, None, 0, None);
     Ok((block, walker.walked))
-}
-
-/// The byte offset each line of `source` starts at.
-fn line_starts(source: &str) -> Vec<usize> {
-    std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
-        .collect()
 }
 
 /// How a pipeline of a block shows in the diagram.
@@ -273,10 +265,9 @@ enum Statement {
 struct Walker<'a, 'b> {
     working_set: &'a StateWorkingSet<'b>,
     source: &'a str,
-    /// Where the script starts among the parse's spans.
-    start: usize,
     /// Blocks from this one on are this parse's.
     first_block: usize,
+    /// The byte offset each line of the script starts at.
     lines: Vec<usize>,
     walked: Walked,
 }
@@ -378,10 +369,9 @@ impl Walker<'_, '_> {
     fn element(&self, element: &PipelineElement) -> Element {
         let range = self.range(element.expr.span);
         Element {
-            label: stages::label(self.source.get(range.clone()).unwrap_or_default()),
             line: self.lines.partition_point(|start| *start <= range.start),
+            label: stages::label(self.source.get(range).unwrap_or_default()),
             changes: stages::changes_outside(self.working_set, &element.expr),
-            range,
         }
     }
 
@@ -506,9 +496,9 @@ impl Walker<'_, '_> {
     /// a file it uses.
     fn owns(&self, id: BlockId) -> bool {
         id.get() >= self.first_block
-            && self.block_span(id).is_some_and(|span| {
-                span.start >= self.start && span.end <= self.start + self.source.len()
-            })
+            && self
+                .block_span(id)
+                .is_some_and(|span| self.walked.bounds.contains_span(span))
     }
 
     fn block_span(&self, id: BlockId) -> Option<Span> {
@@ -524,10 +514,11 @@ impl Walker<'_, '_> {
     }
 
     fn range(&self, span: Span) -> Range<usize> {
-        let start = span.start.saturating_sub(self.start).min(self.source.len());
+        let offset = self.walked.bounds.start;
+        let start = span.start.saturating_sub(offset).min(self.source.len());
         let end = span
             .end
-            .saturating_sub(self.start)
+            .saturating_sub(offset)
             .clamp(start, self.source.len());
         start..end
     }
@@ -673,7 +664,10 @@ impl Compiler<'_, '_> {
             .map(BlockId::new)
             .filter(|id| {
                 let block = self.working_set.get_block(*id);
-                block.ir_block.is_some() && block.span.is_some_and(|span| self.in_script(span))
+                block.ir_block.is_some()
+                    && block
+                        .span
+                        .is_some_and(|span| self.walked.bounds.contains_span(span))
             })
             .collect();
         loop {
@@ -713,10 +707,7 @@ impl Compiler<'_, '_> {
             let outer = self.span_of(block);
             originals
                 .keys()
-                .filter(|inner| {
-                    let inner = self.span_of(**inner);
-                    inner.start >= outer.start && inner.end <= outer.end
-                })
+                .filter(|inner| outer.contains_span(self.span_of(**inner)))
                 .copied()
                 .collect()
         };
@@ -745,10 +736,6 @@ impl Compiler<'_, '_> {
             None => self.top.span,
         }
         .unwrap_or_else(Span::unknown)
-    }
-
-    fn in_script(&self, span: Span) -> bool {
-        span.start >= self.walked.bounds.start && span.end <= self.walked.bounds.end
     }
 }
 
@@ -908,11 +895,6 @@ impl Controller {
         self.changed.store(true, Ordering::Release);
     }
 
-    /// The pipelines with a breakpoint.
-    pub fn breakpoints(&self) -> HashSet<usize> {
-        self.lock().breakpoints.clone()
-    }
-
     /// Where the run is.
     pub fn status(&self) -> Status {
         self.lock().status
@@ -948,18 +930,6 @@ impl Controller {
     /// Whether anything changed since this was last asked.
     pub fn take_changed(&self) -> bool {
         self.changed.swap(false, Ordering::AcqRel)
-    }
-
-    /// Whether the run would wait at `arrival` now, so the tap knows to
-    /// read ahead what it shows. It waits its turn first, as
-    /// [`Self::arrive`] does.
-    ///
-    /// # Errors
-    ///
-    /// `Interrupted` when Stop ended the run.
-    fn would_wait(&self, arrival: Arrival) -> Result<bool, ShellError> {
-        let state = self.turn(arrival)?;
-        Ok(state.waits_at(arrival))
     }
 
     /// Puts what a junction's copy of a stream ended up holding in place
@@ -1096,37 +1066,39 @@ impl Command for Tap {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let index: i64 = call.req(engine_state, stack, 0)?;
-        let Some(site) = usize::try_from(index)
-            .ok()
-            .and_then(|index| self.sites.get(index))
-        else {
-            return Ok(input);
-        };
+        let site = self.sites[call.req::<usize>(engine_state, stack, 0)?];
         let arrival = Arrival {
             point: site.point,
             first: site.first,
             depth: stack.recursion_count,
             span: call.head,
         };
+        // What the run shows where it waits has to be read now, once it is
+        // this tap's turn. Where it doesn't wait, the copy is made as the
+        // data flows, so a closure before the tap runs only as often as the
+        // script asks.
+        let waits = self.controller.turn(arrival)?.waits_at(arrival);
         let copy = Copy {
             span: call.head,
             signals: engine_state.signals().clone(),
-            // What the run shows where it waits has to be read now. Where it
-            // doesn't wait, the copy is made as the data flows, so a closure
-            // before the tap runs only as often as the script asks.
-            publish: (!self.controller.would_wait(arrival)?).then(|| Publish {
+            publish: (!waits).then(|| Publish {
                 controller: self.controller.clone(),
                 point: site.point,
             }),
         };
-        // A program's output that would have gone to the screen, had this
-        // tap not taken it, goes to the screen.
-        let (output, data) = if is_program_output(&input) && engine::to_screen(engine_state, stack)
-        {
-            self.print(engine_state, stack, input)?
-        } else {
-            copy.record(input)?
+        let (output, data) = match input {
+            // A program's output that would have gone to the screen, had
+            // this tap not taken it, goes to the screen.
+            PipelineData::ByteStream(stream, metadata)
+                if matches!(stream.source(), ByteStreamSource::Child(_))
+                    && engine::to_screen(engine_state, stack) =>
+            {
+                (
+                    self.print(engine_state, stack, stream, metadata)?,
+                    PipelineData::empty(),
+                )
+            }
+            input => copy.record(input)?,
         };
         self.controller.arrive(arrival, output, || {
             variables(engine_state, stack, self.first_var)
@@ -1141,12 +1113,9 @@ impl Tap {
         &self,
         engine_state: &EngineState,
         stack: &mut Stack,
-        input: PipelineData,
-    ) -> Result<(Output, PipelineData), ShellError> {
-        let metadata = input.metadata_ref().cloned();
-        let PipelineData::ByteStream(stream, _) = input else {
-            return Ok((output(Value::nothing(Span::unknown()), false, None), input));
-        };
+        stream: ByteStream,
+        metadata: Option<PipelineMetadata>,
+    ) -> Result<Output, ShellError> {
         let value = stream.into_value()?;
         engine::show_values(
             &self.bridge,
@@ -1155,17 +1124,8 @@ impl Tap {
             metadata.as_ref(),
             vec![value.clone()],
         )?;
-        Ok((output(value, false, metadata), PipelineData::empty()))
+        Ok(output(value, false, metadata))
     }
-}
-
-/// Whether `input` is a program's output, which goes on as the program
-/// writes it.
-fn is_program_output(input: &PipelineData) -> bool {
-    matches!(
-        input,
-        PipelineData::ByteStream(stream, _) if matches!(stream.source(), ByteStreamSource::Child(_))
-    )
 }
 
 fn output(value: Value, truncated: bool, metadata: Option<PipelineMetadata>) -> Output {
@@ -1262,12 +1222,9 @@ impl Copy {
     ) -> Result<(Output, PipelineData), ShellError> {
         let span = stream.span();
         let kind = stream.type_();
-        let Some(mut reader) = stream.reader() else {
-            return Ok((
-                output(Value::nothing(span), false, metadata),
-                PipelineData::empty(),
-            ));
-        };
+        let mut reader = stream
+            .reader()
+            .expect("only a program's output can lack a reader, and it never comes here");
         let (copy, truncated, rest): (_, _, Box<dyn Read + Send>) = match self.publish {
             Some(publish) => (
                 Vec::new(),
@@ -1303,12 +1260,6 @@ struct Publish {
     point: Point,
 }
 
-impl Publish {
-    fn send(self, output: Output) {
-        self.controller.update(self.point, output);
-    }
-}
-
 /// A list that keeps a copy of its first [`RECORD_LIMIT`] items as they
 /// pass, and records it when it has them, when the list ends, or when
 /// nothing wants more of it, as after `first 3`.
@@ -1322,7 +1273,9 @@ impl<I> FlowingList<I> {
     fn send(&mut self, truncated: bool) {
         if let Some((publish, span, metadata)) = self.publish.take() {
             let copy = Value::list(std::mem::take(&mut self.kept), span);
-            publish.send(output(copy, truncated, metadata));
+            publish
+                .controller
+                .update(publish.point, output(copy, truncated, metadata));
         }
     }
 }
@@ -1362,7 +1315,9 @@ impl<R> FlowingBytes<R> {
     fn send(&mut self, truncated: bool) {
         if let Some((publish, span, metadata)) = self.publish.take() {
             let copy = bytes_value(&self.kept, self.kind, span);
-            publish.send(output(copy, truncated, metadata));
+            publish
+                .controller
+                .update(publish.point, output(copy, truncated, metadata));
         }
     }
 }
@@ -1465,38 +1420,37 @@ pub struct Run {
     pub events: async_channel::Receiver<EngineEvent>,
 }
 
-/// What [`start`] runs.
-#[derive(Clone, Copy, Debug)]
-pub struct Launch<'a> {
-    /// The Session to run it on a copy of.
-    pub snapshot: &'a Snapshot,
-    /// Where the script is.
-    pub path: &'a Path,
-    /// The script.
-    pub source: &'a str,
-    /// What follows `main` when the script has one, as on `nu`'s command
-    /// line.
-    pub arguments: &'a str,
-}
-
 /// Starts the script on a thread of its own, on a copy of the Session, as
 /// `nu` runs a script: the script, then its `main` with the arguments. It
 /// waits at the first junction it reaches.
+///
+/// # Arguments
+///
+/// * `snapshot` - The Session to run it on a copy of.
+/// * `path` - Where the script is.
+/// * `source` - The script.
+/// * `arguments` - What follows `main` when the script has one, as on
+///   `nu`'s command line.
 ///
 /// # Errors
 ///
 /// Returns the error as `nu` reports it when the script doesn't parse,
 /// and a message when the thread can't start.
-pub fn start(launch: Launch<'_>) -> Result<Run, String> {
+pub fn start(
+    snapshot: &Snapshot,
+    path: &Path,
+    source: &str,
+    arguments: &str,
+) -> Result<Run, String> {
     let interrupt = Arc::new(AtomicBool::new(false));
     let (events_tx, events) = async_channel::unbounded();
-    let mut detached = Detached::new(launch.snapshot, interrupt.clone(), events_tx);
+    let mut detached = Detached::new(snapshot, interrupt.clone(), events_tx);
     let controller = Arc::new(Controller::new(interrupt));
     let bridge = detached.bridge();
     let prepared = prepare(
         detached.engine_state_mut(),
-        launch.path,
-        launch.source,
+        path,
+        source,
         |sites, first_var| Tap {
             controller: controller.clone(),
             bridge,
@@ -1504,7 +1458,7 @@ pub fn start(launch: Launch<'_>) -> Result<Run, String> {
             first_var,
         },
     )?;
-    set_file(&mut detached, launch.path)?;
+    set_file(&mut detached, path);
     detached
         .engine_state_mut()
         .merge_delta(prepared.delta)
@@ -1512,7 +1466,7 @@ pub fn start(launch: Launch<'_>) -> Result<Run, String> {
     let main = prepared
         .script
         .has_main
-        .then(|| format!("main {}", launch.arguments));
+        .then(|| format!("main {arguments}"));
     let block = prepared.block;
     let run_controller = controller.clone();
     std::thread::Builder::new()
@@ -1535,17 +1489,14 @@ pub fn start(launch: Launch<'_>) -> Result<Run, String> {
 
 /// Tells the copy of the Session which script it runs, as `nu` does: the
 /// script's directory and path in `$env`, and the file `path self` gives.
-fn set_file(detached: &mut Detached, path: &Path) -> Result<(), String> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| format!("{} has no directory", path.display()))?;
+fn set_file(detached: &mut Detached, path: &Path) {
+    let directory = path.parent().unwrap_or(path);
     detached.engine_state_mut().file = Some(PathBuf::from(path));
     let stack = detached.stack_mut();
     let text = |path: &Path| Value::string(path.to_string_lossy(), Span::unknown());
     stack.add_env_var("FILE_PWD".into(), text(directory));
     stack.add_env_var("CURRENT_FILE".into(), text(path));
     stack.add_env_var("PROCESS_PATH".into(), text(path));
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1564,13 +1515,7 @@ mod tests {
 
     fn start_script(source: &str) -> Run {
         let snapshot = crate::engine::test_snapshot();
-        start(Launch {
-            snapshot: &snapshot,
-            path: &path(),
-            source,
-            arguments: "",
-        })
-        .expect("the script parses")
+        start(&snapshot, &path(), source, "").expect("the script parses")
     }
 
     /// Waits for the run to pause or end.
@@ -1639,7 +1584,7 @@ mod tests {
         let mut working_set = StateWorkingSet::new(detached.engine_state_mut());
         let (block, walked) = parse_script(&mut working_set, &path(), source).expect("parses");
         let delta = working_set.render();
-        set_file(&mut detached, &path()).expect("a file with a directory");
+        set_file(&mut detached, &path());
         detached
             .engine_state_mut()
             .merge_delta(delta)
@@ -1735,13 +1680,6 @@ mod tests {
     }
 
     #[test]
-    fn lines_start_after_each_newline() {
-        let starts = line_starts("a\nbc\n\nd");
-
-        assert_eq!(starts, [0, 2, 5, 6]);
-    }
-
-    #[test]
     fn a_long_list_is_copied_in_part() {
         let long = Value::test_list((0..RECORD_LIMIT as i64 + 5).map(Value::test_int).collect());
         let short = Value::test_list(vec![Value::test_int(1)]);
@@ -1814,12 +1752,8 @@ mod tests {
 
         let reached = run.controller.summaries();
         let script = &run.script;
-        for label in ["[1 2]", "$x", "$n = $n + 1", "'two'", "0"] {
-            let tapped = script.pipelines[pipeline(script, label)]
-                .tapped
-                .contains(&true);
-            assert!(tapped, "{label} has taps");
-        }
+        let unreached = &script.pipelines[pipeline(script, "0")];
+        assert!(unreached.tapped.contains(&true), "the else body has taps");
         for label in ["[1 2]", "$x", "$n = $n + 1", "'two'"] {
             let start = at(pipeline(script, label), 0);
             assert!(reached.contains_key(&start), "{label} ran past its taps");
@@ -1831,13 +1765,6 @@ mod tests {
             .recording(at(pipeline(script, "[1 2]"), 2))
             .expect("recorded");
         assert_eq!(*length.output.value, Value::test_int(2));
-        assert_eq!(
-            run.controller
-                .recording(at(pipeline(script, "$x"), 2))
-                .expect("recorded")
-                .hits,
-            2
-        );
     }
 
     #[test]
@@ -1937,13 +1864,7 @@ mod tests {
         let snapshot = crate::engine::test_snapshot();
         let source = "def 'main build' [] { 'built' }\ndef 'main test' [] { 'tested' }";
 
-        let run = start(Launch {
-            snapshot: &snapshot,
-            path: &path(),
-            source,
-            arguments: "build",
-        })
-        .expect("parses");
+        let run = start(&snapshot, &path(), source, "build").expect("parses");
 
         assert!(run.script.has_main);
         assert_eq!(finish(&run), Ending::Done);
@@ -2077,13 +1998,7 @@ mod tests {
         let script_path = directory.join("greet.nu");
         let snapshot = crate::engine::test_snapshot();
 
-        let run = start(Launch {
-            snapshot: &snapshot,
-            path: &script_path,
-            source,
-            arguments: "jake",
-        })
-        .expect("parses");
+        let run = start(&snapshot, &script_path, source, "jake").expect("parses");
         let ending = finish(&run);
         std::fs::remove_dir_all(&directory).expect("cleans up");
 

@@ -27,7 +27,7 @@ use super::table::TableView;
 use super::{Look, MonoText as _};
 use crate::engine::{Ending, EngineEvent, Snapshot};
 use crate::model::{BlockId, Body, plain_text};
-use crate::script::{self, Action, Controller, Element, Launch, Point, Row, Script, Status};
+use crate::script::{self, Action, Controller, Element, Point, Row, Script, Status};
 use crate::stages::{Output, summarize};
 
 const ROW_HEIGHT: f32 = 48.;
@@ -133,10 +133,9 @@ impl ScriptDebugger {
             Ok(script) => (script, None),
             Err(error) => (Script::default(), Some(plain(&error))),
         };
-        let arguments = arguments.to_string();
         let arguments = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("arguments");
-            state.set_value(arguments, window, cx);
+            state.set_value(arguments.to_string(), window, cx);
             state
         });
         let enter = cx.subscribe(&arguments, |this: &mut Self, _, event, cx| {
@@ -181,12 +180,7 @@ impl ScriptDebugger {
             self.breakpoints.clear();
         }
         let arguments = self.arguments.read(cx).value().to_string();
-        let run = match script::start(Launch {
-            snapshot: &self.snapshot,
-            path: &self.path,
-            source: &self.source,
-            arguments: &arguments,
-        }) {
+        let run = match script::start(&self.snapshot, &self.path, &self.source, &arguments) {
             Ok(run) => run,
             Err(error) => {
                 self.problem = Some(plain(&error));
@@ -254,15 +248,16 @@ impl ScriptDebugger {
         self.status = Some(status);
         self.summaries = controller.summaries();
         self.variables = controller.variables();
-        if let Status::Paused(point) = status {
-            if moved {
-                self.picked = Some(Picked::Junction(point));
-                if let Some(row) = self.row_of(point.pipeline) {
-                    self.scroll.scroll_to_item(row, ScrollStrategy::Center);
-                }
+        if moved && let Status::Paused(point) = status {
+            self.picked = Some(Picked::Junction(point));
+            let row = self.script.rows.iter().position(
+                |row| matches!(row, Row::Pipeline { pipeline, .. } if *pipeline == point.pipeline),
+            );
+            if let Some(row) = row {
+                self.scroll.scroll_to_item(row, ScrollStrategy::Center);
             }
-            self.show(cx);
-        } else if moved {
+        }
+        if moved || self.paused() {
             self.show(cx);
         }
     }
@@ -334,13 +329,6 @@ impl ScriptDebugger {
                 }
             },
         );
-    }
-
-    fn row_of(&self, pipeline: usize) -> Option<usize> {
-        self.script
-            .rows
-            .iter()
-            .position(|row| matches!(row, Row::Pipeline { pipeline: p, .. } if *p == pipeline))
     }
 
     /// Adds what the script showed to the Output pane.
@@ -604,10 +592,7 @@ impl ScriptDebugger {
     ) -> Vec<AnyElement> {
         let look = cx.global::<Look>().clone();
         range
-            .filter_map(|index| {
-                let row = self.script.rows.get(index)?;
-                Some(self.render_row(index, row, &look, cx))
-            })
+            .map(|index| self.render_row(index, &self.script.rows[index], &look, cx))
             .collect()
     }
 
@@ -668,11 +653,7 @@ impl ScriptDebugger {
     /// The line the pipeline starts on, and its breakpoint.
     fn render_gutter(&self, pipeline: usize, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let palette = &look.palette;
-        let line = self.script.pipelines[pipeline]
-            .elements
-            .first()
-            .map(|element| element.line)
-            .unwrap_or_default();
+        let line = self.script.pipelines[pipeline].elements[0].line;
         let set = self.breakpoints.contains(&pipeline);
         div()
             .id(("script-gutter", pipeline))
