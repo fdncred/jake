@@ -27,14 +27,15 @@ gpui = { package = "gpui-kit", version = "0.11.0" }
 # Nushell, in process. The versions name Nushell main's, which
 # `[patch.crates-io]` below supplies, so `cargo update` moves jake to the latest
 # main. When main's version changes, change it here too. `plugin` loads the
-# plugins registered with `nu`.
+# plugins registered with `nu`, and `trash-support` lets `rm` honor
+# `rm.always_trash`, as `nu` does.
 nu-cli = { version = "0.117.1", features = ["plugin", "sqlite"] }
 nu-cmd-base = "0.117.1"
 nu-cmd-extra = "0.117.1"
 nu-cmd-lang = { version = "0.117.1", features = ["plugin"] }
 nu-cmd-plugin = "0.117.1"
 nu-color-config = "0.117.1"
-nu-command = { version = "0.117.1", features = ["sqlite"] }
+nu-command = { version = "0.117.1", features = ["sqlite", "trash-support"] }
 nu-config = { version = "0.117.1", features = ["plugin"] }
 nu-engine = "0.117.1"
 nu-parser = { version = "0.117.1", features = ["plugin"] }

@@ -49,11 +49,12 @@ pub struct JoinRequest {
     pub left: JoinSide,
     /// The table joined with.
     pub right: JoinSide,
-    /// The second table as code, such as `(open orders.csv)` or `$orders`.
+    /// The second table as an argument, such as `$orders` or
+    /// `(open orders.csv)`.
     pub right_code: String,
     /// An Entry to run before writing the join, such as
-    /// `let orders = (open orders.csv)`, when the second table is slow to
-    /// make again.
+    /// `let orders = open orders.csv`, when the second table is slow to make
+    /// again.
     pub prepare: Option<String>,
 }
 

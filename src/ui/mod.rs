@@ -85,7 +85,7 @@ pub fn window_options(
 }
 
 use crate::model::{BlockId, Line};
-use crate::settings::{Settings, TableStyle};
+use crate::settings::{NestedDoubleClick, Settings, TableStyle};
 
 /// Hands out ids for the Blocks jake makes itself, such as a nested value or
 /// a comparison. They count down from the top, away from the engine's ids,
@@ -671,6 +671,8 @@ pub struct Look {
     pub abbreviated_rows: Option<usize>,
     /// Whether number cells get data bars.
     pub data_bars: bool,
+    /// What a double-click on a nested list or record does.
+    pub nested_double_click: NestedDoubleClick,
     /// Whether a result's headers show a funnel for the Value Checklist.
     pub column_funnels: bool,
     /// Whether Tab offers the columns of the data reaching the caret.
@@ -711,6 +713,7 @@ impl Look {
             table_lines: TableLines::from_mode(TableMode::Rounded),
             abbreviated_rows: None,
             data_bars: settings.data_bars,
+            nested_double_click: settings.nested_double_click,
             column_funnels: settings.column_funnels,
             column_completion: settings.column_completion,
             scrub: settings.scrub,

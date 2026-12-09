@@ -84,6 +84,8 @@ pub enum EffectKind {
     Append,
     /// Deletes files or directories.
     Delete,
+    /// Moves files or directories to the Trash.
+    Trash,
     /// Moves or renames.
     Move,
     /// Copies.
@@ -107,6 +109,7 @@ impl EffectKind {
             Self::Write => "write",
             Self::Append => "append to",
             Self::Delete => "delete",
+            Self::Trash => "trash",
             Self::Move => "move",
             Self::Copy => "copy",
             Self::MakeDir => "make directory",
@@ -490,6 +493,11 @@ fn plan(
             let patterns: Vec<Spanned<NuGlob>> = call.rest(engine_state, stack, 0)?;
             let force = call.has_flag(engine_state, stack, "force")?;
             let recursive = call.has_flag(engine_state, stack, "recursive")?;
+            // As `rm` decides: `--trash`, or the config's `always_trash`
+            // unless `--permanent` overrides it.
+            let trash = call.has_flag(engine_state, stack, "trash")?
+                || (stack.get_config(engine_state).rm.always_trash
+                    && !call.has_flag(engine_state, stack, "permanent")?);
             let (paths, unmatched) = expand(&patterns, &cwd, &signals);
             // `rm` fails at the same places, so the probe stops where the
             // run would.
@@ -505,7 +513,10 @@ fn plan(
             }
             let detail = count_kinds(&paths);
             effect(
-                EffectKind::Delete,
+                match trash {
+                    true => EffectKind::Trash,
+                    false => EffectKind::Delete,
+                },
                 paths.iter().map(|path| show(path)).collect(),
                 detail,
                 None,
@@ -791,6 +802,7 @@ impl Report {
             EffectKind::Write,
             EffectKind::Append,
             EffectKind::Delete,
+            EffectKind::Trash,
             EffectKind::Move,
             EffectKind::Copy,
             EffectKind::MakeDir,
@@ -1038,7 +1050,7 @@ mod tests {
         let two = scratch.file("two.tmp", "2");
         let source = format!(
             "glob ({} | path join '*.tmp') | par-each {{|file| rm $file }}",
-            nu_quote(&scratch.0)
+            crate::refine::nu_string(&scratch.0.to_string_lossy())
         );
 
         let report = run(&source);
@@ -1253,5 +1265,27 @@ mod tests {
             effect(EffectKind::Delete, &["x", "y"]).summary(),
             "delete x and 1 more"
         );
+    }
+
+    #[test]
+    fn rm_trashes_when_asked_or_configured_and_deletes_when_permanent() {
+        let scratch = Scratch::new("trash");
+        let file = nu_quote(&scratch.file("old.log", "1"));
+        let kind = |source: String| {
+            let report = run(&source);
+            assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+            report.effects.first().map(|effect| effect.kind)
+        };
+        let trashing = "$env.config.rm.always_trash = true;";
+
+        let asked = kind(format!("rm --trash {file}"));
+        let configured = kind(format!("{trashing} rm {file}"));
+        let permanent = kind(format!("{trashing} rm --permanent {file}"));
+        let plain = kind(format!("rm {file}"));
+
+        assert_eq!(asked, Some(EffectKind::Trash));
+        assert_eq!(configured, Some(EffectKind::Trash));
+        assert_eq!(permanent, Some(EffectKind::Delete));
+        assert_eq!(plain, Some(EffectKind::Delete));
     }
 }

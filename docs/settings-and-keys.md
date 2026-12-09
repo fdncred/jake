@@ -13,14 +13,23 @@ The **Settings** menu sets:
 - whether drawn tables show Data Bars;
 - the Table Width;
 - the Copy Format for table cells;
+- what a double-click on a nested list or record does: inspect it, as any
+  other cell, or open it as its own Block;
 - whether the Prompt Editor shows Signature Help and parse errors;
 - whether an Entry opens its [Stages](stages.md) when it finishes.
+
+The settings button at the end of the toolbar opens the same settings, all
+but the appearance and the Font, side by side in a dialog. Each change is
+saved as you make it; Escape or the close button closes the dialog.
 
 **Settings > Features** turns off the parts of jake that act without being
 asked:
 
 - **Preview Past Writes**: Stages that write, delete or send run anyway,
   recording what they would change, as an [Effect Probe](effects.md) does.
+- **rm Moves to Trash**: `rm` moves what it deletes to the Trash unless
+  given `--permanent`, as `$env.config.rm.always_trash = true` makes it.
+  Turned off, your config decides.
 - **Column Funnels**: a result's headers show a funnel on hover, which opens
   the column's [Value Checklist](tables.md#value-checklists).
 - **Column Completion**: Tab after `where`, `select` and other commands that
@@ -59,9 +68,11 @@ The settings file is `settings.json` in jake's configuration directory:
   "mono_font": "",
   "block_max_height": 0.65,
   "data_bars": false,
+  "nested_double_click": "inspect",
   "signature_help": true,
   "open_stages": false,
   "preview_effects": true,
+  "rm_to_trash": true,
   "column_funnels": true,
   "column_completion": true,
   "scrub": true,

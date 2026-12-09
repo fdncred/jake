@@ -149,9 +149,11 @@ impl EffectsView {
     fn verb_color(kind: EffectKind, look: &Look) -> Hsla {
         match kind {
             EffectKind::Delete | EffectKind::Run | EffectKind::Send => look.palette.danger,
-            EffectKind::Write | EffectKind::Append | EffectKind::Move | EffectKind::Copy => {
-                look.palette.accent
-            }
+            EffectKind::Write
+            | EffectKind::Append
+            | EffectKind::Trash
+            | EffectKind::Move
+            | EffectKind::Copy => look.palette.accent,
             EffectKind::MakeDir | EffectKind::Touch | EffectKind::Store => look.palette.muted,
         }
     }

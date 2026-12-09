@@ -11,7 +11,7 @@
 # - Type `reprice 10` and click Effects above the prompt, before pressing
 #   Enter. Each row of prices.json whose price would change shows what it
 #   was above what it would be now.
-# - `clean-logs --before 2026-10-01` lists the logs it would delete,
+# - `clean-logs --before 2026-10-01` lists the logs it would trash,
 #   `archive-reports q3` the reports it would move, `note "call the
 #   supplier"` that it would add to notes.txt, and `log-visit /pricing` the
 #   stor table it would insert into.
@@ -33,13 +33,13 @@ def reprice [percent: number] {
     $raised | save --force $file
 }
 
-# Deletes the logs from before `before`, each named for its day.
+# Moves the logs from before `before`, each named for its day, to the Trash.
 def clean-logs [--before: datetime = 2026-10-01] {
     let old = ls ($SANDBOX | path join logs)
         | where {|log| ($log.name | path parse | get stem | into datetime) < $before }
         | get name
     if ($old | is-not-empty) {
-        rm ...$old
+        rm --trash ...$old
     }
 }
 
@@ -68,7 +68,7 @@ if ($env.PWD | str starts-with $SANDBOX) {
     cd $nu.temp-dir
 }
 if ($SANDBOX | path exists) {
-    rm --recursive $SANDBOX
+    rm --recursive --trash $SANDBOX
 }
 mkdir ($SANDBOX | path join logs) ($SANDBOX | path join reports) ($SANDBOX | path join archive)
 

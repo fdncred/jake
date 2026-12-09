@@ -32,7 +32,7 @@ use crate::model::{Align, BlockId, Cell, CellRange, Column, Row, Table, TableKin
 use crate::picture::{self, Cut};
 use crate::profile::{self, Profile};
 use crate::refine::{self, Refinement};
-use crate::settings::TableStyle;
+use crate::settings::{NestedDoubleClick, TableStyle};
 
 mod cell;
 mod checklist;
@@ -1444,7 +1444,7 @@ impl TableView {
                             cx.entity().downgrade(),
                             value,
                             PeekPath::Cell(row, data_column),
-                            true,
+                            Some(peek_hint(self.explorer.is_some(), look.nested_double_click)),
                             text,
                         ),
                         _ => text.into_any_element(),
@@ -1506,19 +1506,18 @@ impl TableView {
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        // The explorer opens a nested value at one click.
-                        let opens = event.click_count == 2
-                            || event.modifiers.platform
-                            || this.explorer.is_some();
-                        if nested && opens {
-                            this.open_nested(row, column, cx);
-                            return;
+                        let explorer = this.explorer.is_some();
+                        let double_click = cx.global::<Look>().nested_double_click;
+                        match Press::of(event, nested, explorer, double_click) {
+                            Press::Open => this.open_nested(row, column, cx),
+                            Press::Inspect => this.inspect(row, column, window, cx),
+                            Press::Select => this.start_selection(
+                                (row, column),
+                                event.modifiers.shift,
+                                window,
+                                cx,
+                            ),
                         }
-                        if event.click_count == 2 && this.explorer.is_none() {
-                            this.inspect(row, column, window, cx);
-                            return;
-                        }
-                        this.start_selection((row, column), event.modifiers.shift, window, cx);
                     }),
                 )
                 .on_mouse_move(
@@ -1748,14 +1747,13 @@ fn previews(snapshot: &Snapshot, wanted: Vec<Wanted>) -> Vec<(Wanted, Table)> {
 ///   card is open.
 /// * `value` - The nested value.
 /// * `path` - Where it sits, such as `[2].items`, which heads the card.
-/// * `opens` - Whether a double-click on it opens it as its own Block,
-///   which the card then says.
+/// * `hint` - What a click on it does, for the card to say, if anything.
 /// * `trigger` - The summary.
 fn peek_card(
     view: WeakEntity<TableView>,
     value: Arc<Value>,
     path: PeekPath,
-    opens: bool,
+    hint: Option<&'static str>,
     trigger: Div,
 ) -> AnyElement {
     HoverCard::new("peek")
@@ -1775,7 +1773,7 @@ fn peek_card(
             let margin = px(PEEK_MARGIN * 2.);
             let room = window.viewport_size().map(|side| side - margin);
             match peek {
-                Some(peek) => render_peek(&path, &peek, opens, room, &look),
+                Some(peek) => render_peek(&path, &peek, hint, room, &look),
                 None => div().into_any_element(),
             }
         })
@@ -1783,11 +1781,11 @@ fn peek_card(
 }
 
 /// A peek's card, no larger than `room`: where the value sits, the value,
-/// and how to open it.
+/// and what a click on it does.
 fn render_peek(
     path: &SharedString,
     peek: &Peek,
-    opens: bool,
+    hint: Option<&'static str>,
     room: Size<Pixels>,
     look: &Look,
 ) -> AnyElement {
@@ -1814,15 +1812,71 @@ fn render_peek(
                 .text_color(palette.ink)
                 .child(render_nested(&peek.table, &peek.layout, look, None)),
         )
-        .when(opens, |this| {
+        .when_some(hint, |this, hint| {
             this.child(
                 div()
                     .text_size(look.font_size * 0.8)
                     .text_color(palette.faint)
-                    .child("Double-click to open it as its own Block"),
+                    .child(hint),
             )
         })
         .into_any_element()
+}
+
+/// What a peek card says a click on its nested value does.
+///
+/// # Arguments
+///
+/// * `explorer` - Whether the table is an Explorer's, which opens the value
+///   in its place at one click.
+/// * `double_click` - What the settings make a double-click on it do.
+fn peek_hint(explorer: bool, double_click: NestedDoubleClick) -> &'static str {
+    match (explorer, double_click) {
+        (true, _) => "Click to open it",
+        (false, NestedDoubleClick::Inspect) => "Double-click to inspect it",
+        (false, NestedDoubleClick::Open) => "Double-click to open it as its own Block",
+    }
+}
+
+/// What a left press on a table cell does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Press {
+    /// Opens the cell's nested value: as its own Block, or in an Explorer,
+    /// in the table's place.
+    Open,
+    /// Opens the Cell Inspector on the cell, or closes it there.
+    Inspect,
+    /// Starts a selection, or extends it with shift.
+    Select,
+}
+
+impl Press {
+    /// What `event` does on a cell.
+    ///
+    /// # Arguments
+    ///
+    /// * `event` - The press.
+    /// * `nested` - Whether the cell holds a list or record.
+    /// * `explorer` - Whether the table is an Explorer's, which opens a nested
+    ///   value at one click.
+    /// * `double_click` - What the settings make a double-click on a nested
+    ///   value do. cmd-click opens one whatever it is.
+    fn of(
+        event: &MouseDownEvent,
+        nested: bool,
+        explorer: bool,
+        double_click: NestedDoubleClick,
+    ) -> Self {
+        let double = event.click_count == 2;
+        let opens = explorer
+            || event.modifiers.platform
+            || (double && double_click == NestedDoubleClick::Open);
+        match (nested && opens, double && !explorer) {
+            (true, _) => Self::Open,
+            (false, true) => Self::Inspect,
+            (false, false) => Self::Select,
+        }
+    }
 }
 
 /// Where each data column's data bars start and end; records get none.
@@ -2160,7 +2214,7 @@ fn render_nested(
                                 from.view,
                                 value,
                                 PeekPath::Written(from.path),
-                                false,
+                                None,
                                 text.hover(|this| this.underline()),
                             ),
                             _ => text.into_any_element(),
@@ -2652,5 +2706,71 @@ mod tests {
         assert_eq!(view.table().rows.len(), 5);
         assert_eq!(view.table().column_count(), 3);
         assert_eq!(view.summary(), "5 rows \u{00b7} 2 columns");
+    }
+
+    /// A left press with `clicks` clicks, cmd held when `platform`.
+    fn press(clicks: usize, platform: bool) -> MouseDownEvent {
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position: gpui::Point::default(),
+            modifiers: gpui::Modifiers {
+                platform,
+                ..gpui::Modifiers::default()
+            },
+            click_count: clicks,
+            first_mouse: false,
+        }
+    }
+
+    #[test]
+    fn a_double_click_on_a_nested_value_follows_the_setting() {
+        let double = press(2, false);
+
+        let inspected = Press::of(&double, true, false, NestedDoubleClick::Inspect);
+        let opened = Press::of(&double, true, false, NestedDoubleClick::Open);
+
+        assert_eq!(inspected, Press::Inspect);
+        assert_eq!(opened, Press::Open);
+    }
+
+    #[test]
+    fn a_double_click_on_a_plain_value_inspects_it_either_way() {
+        let double = press(2, false);
+
+        for choice in NestedDoubleClick::ALL {
+            assert_eq!(Press::of(&double, false, false, choice), Press::Inspect);
+        }
+    }
+
+    #[test]
+    fn cmd_click_and_an_explorer_open_a_nested_value_at_one_click() {
+        let click = press(1, false);
+        let cmd_click = press(1, true);
+
+        for choice in NestedDoubleClick::ALL {
+            assert_eq!(Press::of(&cmd_click, true, false, choice), Press::Open);
+            assert_eq!(Press::of(&click, true, true, choice), Press::Open);
+            assert_eq!(Press::of(&click, true, false, choice), Press::Select);
+            assert_eq!(
+                Press::of(&press(2, false), false, true, choice),
+                Press::Select
+            );
+        }
+    }
+
+    #[test]
+    fn a_peek_says_what_a_click_does() {
+        assert_eq!(
+            peek_hint(false, NestedDoubleClick::Inspect),
+            "Double-click to inspect it"
+        );
+        assert_eq!(
+            peek_hint(false, NestedDoubleClick::Open),
+            "Double-click to open it as its own Block"
+        );
+        assert_eq!(
+            peek_hint(true, NestedDoubleClick::Inspect),
+            "Click to open it"
+        );
     }
 }

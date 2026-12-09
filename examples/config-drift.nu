@@ -33,7 +33,7 @@ if ($env.PWD | str starts-with $SANDBOX) {
     cd $nu.temp-dir
 }
 if ($SANDBOX | path exists) {
-    rm --recursive $SANDBOX
+    rm --recursive --trash $SANDBOX
 }
 mkdir $SANDBOX
 

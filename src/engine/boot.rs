@@ -326,6 +326,29 @@ pub(crate) fn force_color(engine_state: &mut EngineState) {
     }
 }
 
+/// Sets `rm.always_trash`, in the config `rm` reads and in the `$env.config`
+/// record, which rebuilds the config when any key of it is assigned.
+pub(crate) fn set_always_trash(engine_state: &mut EngineState, on: bool) {
+    let mut config = engine_state.get_config().as_ref().clone();
+    config.rm.always_trash = on;
+    engine_state.set_config(config);
+    if let Some(Value::Record {
+        val, internal_span, ..
+    }) = engine_state.get_env_var("config")
+    {
+        let span = *internal_span;
+        // `into_owned` copies the shared record, leaving other holders intact.
+        let mut record = val.clone().into_owned();
+        let mut rm = match record.get("rm") {
+            Some(Value::Record { val, .. }) => val.clone().into_owned(),
+            _ => Record::new(),
+        };
+        rm.insert("always_trash", Value::bool(on, span));
+        record.insert("rm", Value::record(rm, span));
+        engine_state.add_env_var("config".into(), Value::record(record, span));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

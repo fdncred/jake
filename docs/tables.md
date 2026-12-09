@@ -54,9 +54,12 @@ first and last rows around a "... N more rows" divider, as `nu` does.
 A cell holding a list or record shows as `[table N rows]`, `[list N items]`
 or `{record N fields}`. Hold the pointer over it for a moment to peek: a card
 shows where the value sits, such as `[0].items`, and its first 10 rows or
-fields. Double-click it, or cmd-click it, and the nested value opens as its
-own titled Block. In an [Explorer](questions-and-explorer.md#the-explorer)
-it opens in the table's place instead.
+fields. Double-click it to [inspect it](#inspecting-a-cell), as any other
+cell, and click **Open** there to open the nested value as its own titled
+Block. Cmd-click opens it straight away. **Settings > Double-Click Nested
+Values > Open it as its own Block** makes a double-click open it too. In an
+[Explorer](questions-and-explorer.md#the-explorer) one click opens it in the
+table's place instead.
 
 **Nested**, under a table that has nested values, draws each one inside its
 cell instead: its first 10 rows or fields, and a line such as
@@ -175,19 +178,24 @@ the code. **Apply** writes it after the first Entry's pipeline:
 
 ```nu
 open users.csv | join --left (open orders.csv) id user_id
-open users.csv | where id not-in ((open orders.csv) | get user_id)
+open users.csv | where id not-in (open orders.csv).user_id
 ```
 
+A second Entry that is just a variable, such as `$customers`, is written as
+it is: `join $customers customer_id id`.
+
 When the second Entry took two seconds or more, Apply first runs it into a
-variable named after the file it opens, such as `let orders = (open
-orders.csv)`, and writes the join with `$orders` once that has run, so
-pressing Enter, and each Stage preview, doesn't make the second table
-again.
+variable named after the file it opens, such as
+`let orders = open orders.csv`, and writes the join with `$orders` once that
+has run, so pressing Enter, and each Stage preview, doesn't make the second
+table again.
 
 ## Inspecting a cell
 
 Double-click a cell, or right-click it and pick **Inspect Cell**, to open it
-under the table. The Cell Inspector shows the cell path from the result,
+under the table. A cell holding a list or record opens the same way, unless
+**Settings > Double-Click Nested Values** has a double-click open it as its
+own Block. The Cell Inspector shows the cell path from the result,
 such as `0.note`, the value's type, and the whole value, which the cell may
 have cut short: a string as itself, anything else as NUON over several
 lines. Double-click the cell again, or click the close button, to close it.

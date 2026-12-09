@@ -28,7 +28,7 @@ use super::{
     Bridge, EngineEvent, Finished, Prompt, Ready, Restored, Snapshot, Status, prompt, terminal,
 };
 use crate::ansi;
-use crate::format::{ColumnSet, Formatter};
+use crate::format::{ColumnSet, Formatter, base_value};
 use crate::model::{Block, BlockId, Body, EntryId, TableRequest};
 
 /// History entries the UI keeps for Up and Down.
@@ -48,6 +48,9 @@ pub(crate) struct Session {
     hostname: Option<String>,
     /// The Block that shows the running Entry's result, once there is one.
     result: Option<BlockId>,
+    /// Whether jake turned `rm.always_trash` on over the config's `false`,
+    /// so turning the setting off gives the config its own value back.
+    forced_trash: bool,
 }
 
 impl Session {
@@ -112,6 +115,7 @@ impl Session {
             history: None,
             hostname: None,
             result: None,
+            forced_trash: false,
         };
         let history = if use_history {
             session.hostname = sysinfo::System::host_name().ok();
@@ -185,6 +189,7 @@ impl Session {
     fn evaluate(&mut self, entry: EntryId, source: &str, history: bool) {
         self.bridge.set_entry(entry);
         self.result = None;
+        self.apply_trash();
         self.engine_state.reset_signals();
         let saved = if history {
             self.save_history(source)
@@ -331,16 +336,21 @@ impl Session {
                 if let Value::Error { error, .. } = value {
                     return Err(*error);
                 }
+                // The Block shows a custom value's base value, while `$ans`
+                // keeps the custom value, so `$ans | query db` still works.
+                let (shown, custom) = match base_value(&value)? {
+                    Some(base) => (Arc::new(base), Some(value)),
+                    None => (Arc::new(value), None),
+                };
                 let body = Formatter::new(&self.engine_state, &self.stack, metadata.as_ref())
-                    .result(&value);
-                let value = Arc::new(value);
+                    .result(&shown);
                 if let Some(mut body) = body {
                     add_table_text(
                         &self.bridge,
                         &self.engine_state,
                         &mut self.stack,
                         &mut body,
-                        &value,
+                        &shown,
                     )?;
                     let id = self.bridge.block_id();
                     self.result = Some(id);
@@ -348,13 +358,14 @@ impl Session {
                         Block {
                             id,
                             body,
-                            value: Some(value.clone()),
+                            value: Some(shown.clone()),
                         },
                         false,
                     );
                 }
                 if store_ans {
-                    self.store_ans(Value::clone(&value), metadata);
+                    let ans = custom.unwrap_or_else(|| Value::clone(&shown));
+                    self.store_ans(ans, metadata);
                 }
                 Ok(())
             }
@@ -625,6 +636,25 @@ impl Session {
         );
     }
 
+    /// Turns `rm.always_trash` on while the setting asks for it, and back
+    /// off once it doesn't, if it was jake that turned it on. Runs before
+    /// each Entry, since an Entry may assign `$env.config` anew.
+    fn apply_trash(&mut self) {
+        let wanted = self.bridge.always_trash();
+        let configured = self.engine_state.get_config().rm.always_trash;
+        match (wanted, configured, self.forced_trash) {
+            (true, false, _) => {
+                boot::set_always_trash(&mut self.engine_state, true);
+                self.forced_trash = true;
+            }
+            (false, true, true) => {
+                boot::set_always_trash(&mut self.engine_state, false);
+                self.forced_trash = false;
+            }
+            (true, true, _) | (false, false, _) | (false, true, false) => {}
+        }
+    }
+
     /// `env_change` and `pre_prompt` hooks, which run before each prompt.
     fn prepare_prompt(&mut self) -> Prompt {
         // Before the hooks too, which may build prompt pieces themselves.
@@ -643,6 +673,9 @@ impl Session {
             self.report(&err);
         }
         boot::force_color(&mut self.engine_state);
+        // So the Probes made from the Session while the next Entry is typed
+        // see it too.
+        self.apply_trash();
         prompt::update(&self.engine_state, &self.stack, &self.bridge)
     }
 
@@ -790,6 +823,7 @@ impl Detached {
                 history: None,
                 hostname: None,
                 result: None,
+                forced_trash: false,
             },
         }
     }
@@ -1327,6 +1361,41 @@ mod tests {
     }
 
     #[test]
+    fn a_database_shows_its_tables_while_ans_keeps_the_database() {
+        let (mut session, receiver) = session();
+        session.run_entry(EntryId(1), "$env.config.max_last_result_size = 1mb");
+        session.run_entry(
+            EntryId(2),
+            "stor create -t jake_shown -c {a: int}; stor insert -t jake_shown -d {a: 7}; stor open",
+        );
+        session.run_entry(
+            EntryId(3),
+            "$ans.last | query db 'select a from jake_shown' | get 0.a",
+        );
+
+        let events = events(&receiver);
+        let shown = events.iter().find_map(|event| match event {
+            EngineEvent::Block {
+                block:
+                    Block {
+                        body: Body::Table(_),
+                        value: Some(value),
+                        ..
+                    },
+                ..
+            } => Some(value.clone()),
+            _ => None,
+        });
+        let tables = shown.and_then(|value| value.as_record().ok().map(|record| record.len()));
+        assert!(tables.is_some_and(|count| count >= 1), "{tables:?}");
+        assert!(
+            texts(&events).contains(&"7".to_string()),
+            "{:?}",
+            texts(&events)
+        );
+    }
+
+    #[test]
     fn streams_send_rows_before_they_end() {
         let (mut session, receiver) = session();
 
@@ -1517,6 +1586,32 @@ mod tests {
 
         let width: usize = texts(&events(&receiver))[0].parse().expect("a number");
         assert!(width > 400, "{width}");
+    }
+
+    #[test]
+    fn the_trash_setting_sends_rm_to_the_trash_until_turned_off() {
+        let (mut session, receiver) = session();
+        let read = "$env.config.rm.always_trash | into string";
+
+        session.bridge.always_trash.store(true, Ordering::Relaxed);
+        session.run_entry(EntryId(1), read);
+        let trashing = session.engine_state.get_config().rm.always_trash;
+        session.bridge.always_trash.store(false, Ordering::Relaxed);
+        session.run_entry(EntryId(2), read);
+
+        assert!(trashing);
+        assert!(!session.engine_state.get_config().rm.always_trash);
+        assert_eq!(texts(&events(&receiver)), vec!["true", "false"]);
+    }
+
+    #[test]
+    fn the_trash_setting_off_leaves_the_config_its_own_trash() {
+        let (mut session, _receiver) = session();
+        boot::set_always_trash(&mut session.engine_state, true);
+
+        session.run_entry(EntryId(1), "1");
+
+        assert!(session.engine_state.get_config().rm.always_trash);
     }
 
     #[test]

@@ -21,13 +21,21 @@ Click a row to insert its code into the prompt. A chevron shows a row's
 parts; a click on a section heading folds the section.
 
 ```nu
-open 'orders.csv'
-open --raw 'events.jsonl' | from json --objects
-open 'app.db' | get users
-open 'app.db' | query db 'select "active" from "users"'
+open orders.csv
+open --raw events.jsonl | from json --objects
+open app.db | get users
+open app.db | query db 'select "active" from "users"'
 stor open | get visits
 $df | polars select name
 ```
+
+A file name goes in bare when it can, as nushell's own completions write
+it. One with a space, or anything else that would end a bare word, goes in
+backticks, such as `` open `sales 2024.csv` ``. Only a name a backtick
+string would still expand, one with a glob character such as `*` or `[` or
+starting with `~`, is quoted: `open 'report[1].csv'`. Every path jake
+writes, such as for a dropped file or `jake <file>`, is written the same
+way.
 
 jake reads SQLite files read-only, off the UI thread, and reads a file again
 only once it has changed. The panel looks again each time an Entry finishes,

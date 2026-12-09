@@ -274,6 +274,8 @@ pub(crate) struct Bridge {
     table_width: AtomicU32,
     /// Whether table Blocks open as Text rather than Drawn.
     text_tables: AtomicBool,
+    /// Whether `rm` moves to the Trash whatever the config says.
+    always_trash: AtomicBool,
 }
 
 /// The Bridges of Sessions started from another Session's snapshot, by
@@ -320,6 +322,7 @@ impl Bridge {
             grid: AtomicU32::new(pack_grid(120, 40)),
             table_width: AtomicU32::new(0),
             text_tables: AtomicBool::new(false),
+            always_trash: AtomicBool::new(false),
         }
     }
 
@@ -375,6 +378,11 @@ impl Bridge {
     /// Whether table Blocks open as Text unless their flags say otherwise.
     pub(crate) fn text_tables(&self) -> bool {
         self.text_tables.load(Ordering::Relaxed)
+    }
+
+    /// Whether `rm` moves to the Trash whatever the config says.
+    pub(crate) fn always_trash(&self) -> bool {
+        self.always_trash.load(Ordering::Relaxed)
     }
 }
 
@@ -469,6 +477,16 @@ impl EngineHandle {
     pub fn set_table_display(&self, width: u32, text: bool) {
         self.bridge.table_width.store(width, Ordering::Relaxed);
         self.bridge.text_tables.store(text, Ordering::Relaxed);
+    }
+
+    /// Sets whether `rm` moves to the Trash whatever `rm.always_trash` says,
+    /// from jake's settings. Takes effect from the next Entry.
+    ///
+    /// # Arguments
+    ///
+    /// * `on` - Whether it does; off leaves `rm.always_trash` to the config.
+    pub fn set_always_trash(&self, on: bool) {
+        self.bridge.always_trash.store(on, Ordering::Relaxed);
     }
 
     /// Asks the engine thread to stop after the current Entry.

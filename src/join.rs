@@ -1,6 +1,7 @@
 //! The Join Builder's model: which rows of two tables pair up, and the
 //! `join` that pairs them.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use nu_protocol::{Config, Value};
@@ -67,8 +68,9 @@ pub struct Join {
     pub left_key: String,
     /// The second table's key column.
     pub right_key: String,
-    /// The second table as code: a subexpression such as
-    /// `(open orders.csv)`, or a variable such as `$orders`.
+    /// The second table as an argument, as [`argument`] writes it: a
+    /// variable such as `$orders`, or a subexpression such as
+    /// `(open orders.csv)`.
     pub right: String,
 }
 
@@ -102,7 +104,7 @@ impl Join {
             Kind::Outer => "--outer ",
             Kind::Anti => {
                 return format!(
-                    "where {} not-in ({} | get {right})",
+                    "where {} not-in {}.{right}",
                     subject(Some(&self.left_key), false),
                     self.right
                 );
@@ -208,6 +210,37 @@ pub fn variable_for(source: &str) -> String {
     }
 }
 
+/// A pipeline written as one command argument: a variable, or a cell path
+/// into one, as it is, and anything else in parentheses.
+///
+/// # Examples
+///
+/// ```
+/// use jake::join::argument;
+///
+/// assert_eq!(argument("$customers"), "$customers");
+/// assert_eq!(argument("open orders.csv"), "(open orders.csv)");
+/// ```
+pub fn argument(pipeline: &str) -> Cow<'_, str> {
+    let pipeline = pipeline.trim();
+    match is_variable_path(pipeline) {
+        true => Cow::Borrowed(pipeline),
+        false => Cow::Owned(format!("({pipeline})")),
+    }
+}
+
+/// Whether `code` is a variable or a cell path into one, such as `$orders`
+/// or `$data.rows.0`. Quoted members and anything with spaces don't count,
+/// which only costs them parentheses they could have done without.
+fn is_variable_path(code: &str) -> bool {
+    code.strip_prefix('$').is_some_and(|path| {
+        path.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+            && path
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '?'))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,8 +270,18 @@ mod tests {
         );
         assert_eq!(
             join(Kind::Anti, "user id", "id").code(),
-            "where $it.\"user id\" not-in ($orders | get id)"
+            "where $it.\"user id\" not-in $orders.id"
         );
+    }
+
+    #[test]
+    fn only_a_variable_goes_without_parentheses() {
+        assert_eq!(argument("$customers"), "$customers");
+        assert_eq!(argument(" $data.rows.0? "), "$data.rows.0?");
+        assert_eq!(argument("open orders.csv"), "(open orders.csv)");
+        assert_eq!(argument("$orders | first 3"), "($orders | first 3)");
+        assert_eq!(argument("$orders.\"user id\""), "($orders.\"user id\")");
+        assert_eq!(argument("$"), "($)");
     }
 
     #[test]

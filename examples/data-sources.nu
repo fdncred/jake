@@ -11,9 +11,9 @@
 #   shop.db, and stor lists the stor table. Chevrons open shop.db to its
 #   tables and a table to its columns.
 # - Click a row to put the code that opens it in the prompt, such as
-#   `open 'shop.db' | get sales`, or a column for the `query db` that
+#   `open shop.db | get sales`, or a column for the `query db` that
 #   selects it.
-# - Run `open 'orders.csv' | where region == north | save north.csv`. The
+# - Run `open orders.csv | where region == north | save north.csv`. The
 #   panel looks again when the Entry finishes, and north.csv shows up.
 # - From a terminal, `jake <the folder>/orders.csv` opens the file as a
 #   table, from its folder. The folder's path is in jake's title bar.
@@ -26,7 +26,7 @@ if ($env.PWD | str starts-with $SANDBOX) {
     cd $nu.temp-dir
 }
 if ($SANDBOX | path exists) {
-    rm --recursive $SANDBOX
+    rm --recursive --trash $SANDBOX
 }
 mkdir $SANDBOX
 

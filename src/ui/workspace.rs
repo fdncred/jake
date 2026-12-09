@@ -48,8 +48,7 @@ use crate::model::{
 use crate::origin::Origin;
 use crate::refine::{self, Refinement};
 use crate::settings::{
-    CopyFormat, FONT_SIZE_RANGE, Feature, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice,
-    ThemeChoice, table_width_label,
+    CopyFormat, FONT_SIZE_RANGE, Settings, TableStyle, TableViewChoice, ThemeChoice,
 };
 use crate::stages::{self, Output, Pipeline};
 use crate::trace::TraceRequest;
@@ -65,6 +64,7 @@ mod notebook;
 mod rewind;
 mod save_png;
 mod scope_panel;
+mod settings_dialog;
 mod sources_panel;
 
 /// Height of the status bar.
@@ -1924,6 +1924,7 @@ impl Workspace {
             self.settings.table_width,
             self.settings.table_view == TableViewChoice::Text,
         );
+        self.engine.set_always_trash(self.settings.rm_to_trash);
         let mono = MonoFonts::installed(&self.settings.mono_font, cx);
         let previous = cx.try_global::<Look>().cloned();
         let mut look = Look::new(&self.settings, dark, &mono);
@@ -2700,89 +2701,10 @@ impl Workspace {
                             .ghost()
                             .small()
                             .icon(Icon::new(gpui::assets::IconName::Settings2))
-                            .tooltip("Table style, view, width and copy format")
-                            .dropdown_menu({
-                                let settings = self.settings.clone();
-                                move |menu, _, _| {
-                                    let mut menu = menu.label("Table style");
-                                    for (style, action) in [
-                                        (
-                                            TableStyle::Card,
-                                            Box::new(actions::TableStyleCard)
-                                                as Box<dyn gpui::Action>,
-                                        ),
-                                        (TableStyle::Lines, Box::new(actions::TableStyleLines)),
-                                        (
-                                            TableStyle::CardMono,
-                                            Box::new(actions::TableStyleCardMono),
-                                        ),
-                                    ] {
-                                        menu = menu.menu_with_check(
-                                            style.label(),
-                                            settings.table_style == style,
-                                            action,
-                                        );
-                                    }
-                                    menu = menu.separator().label("Show tables");
-                                    for view in TableViewChoice::ALL {
-                                        menu = menu.menu_with_check(
-                                            view.label(),
-                                            settings.table_view == view,
-                                            actions::table_view_action(view),
-                                        );
-                                    }
-                                    menu = menu.separator().menu_with_check(
-                                        "Data bars",
-                                        settings.data_bars,
-                                        Box::new(actions::ToggleDataBars),
-                                    );
-                                    menu = menu.separator().label("Table width");
-                                    for width in TABLE_WIDTHS {
-                                        menu = menu.menu_with_check(
-                                            table_width_label(width),
-                                            settings.table_width == width,
-                                            actions::table_width_action(width),
-                                        );
-                                    }
-                                    menu = menu.separator().label("Copy table cells as");
-                                    for (format, action) in [
-                                        (
-                                            CopyFormat::Table,
-                                            Box::new(actions::CopyFormatTable)
-                                                as Box<dyn gpui::Action>,
-                                        ),
-                                        (CopyFormat::Aligned, Box::new(actions::CopyFormatAligned)),
-                                        (CopyFormat::Tsv, Box::new(actions::CopyFormatTsv)),
-                                    ] {
-                                        menu = menu.menu_with_check(
-                                            format.label(),
-                                            settings.copy_format == format,
-                                            action,
-                                        );
-                                    }
-                                    let menu = menu
-                                        .separator()
-                                        .menu_with_check(
-                                            "Signature help",
-                                            settings.signature_help,
-                                            Box::new(actions::ToggleSignatureHelp),
-                                        )
-                                        .menu_with_check(
-                                            "Open Stages after running",
-                                            settings.open_stages,
-                                            Box::new(actions::ToggleOpenStages),
-                                        )
-                                        .separator()
-                                        .label("Features");
-                                    Feature::ALL.into_iter().fold(menu, |menu, feature| {
-                                        menu.menu_with_check(
-                                            feature.label(),
-                                            feature.enabled(&settings),
-                                            Box::new(actions::ToggleFeature(feature)),
-                                        )
-                                    })
-                                }
-                            }),
+                            .tooltip("Settings")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                            ),
                     ),
             )
     }
@@ -3230,6 +3152,12 @@ impl Render for Workspace {
                     this.change_settings(window, cx, |s| {
                         s.signature_help = !s.signature_help;
                     })
+                }),
+            )
+            .on_action(
+                cx.listener(|this, choice: &actions::SetNestedDoubleClick, window, cx| {
+                    let choice = choice.0;
+                    this.change_settings(window, cx, |s| s.nested_double_click = choice)
                 }),
             )
             .on_action(

@@ -46,7 +46,7 @@ impl Launched {
 }
 
 /// The Entries a command line asks for, in order, such as
-/// `cd '/data'` then `open 'orders.csv'`.
+/// `cd /data` then `open orders.csv`.
 ///
 /// # Arguments
 ///
@@ -140,15 +140,15 @@ mod tests {
         assert_eq!(
             run(&["data/orders.csv"]),
             Ok(vec![
-                "cd '/work/data'".to_string(),
-                "open 'orders.csv' (live)".to_string()
+                "cd /work/data".to_string(),
+                "open orders.csv (live)".to_string()
             ])
         );
         assert_eq!(
             run(&["/tmp/a.json"]),
             Ok(vec![
-                "cd '/tmp'".to_string(),
-                "open 'a.json' (live)".to_string()
+                "cd /tmp".to_string(),
+                "open a.json (live)".to_string()
             ])
         );
     }
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(
             run(&["compare", "old.yaml", "/srv/new.json"]),
             Ok(vec![
-                "open '/work/old.yaml' | compare (open '/srv/new.json')".to_string()
+                "open /work/old.yaml | compare (open /srv/new.json)".to_string()
             ])
         );
     }
@@ -183,7 +183,7 @@ mod tests {
             .map(|entry| entry.source)
             .collect();
 
-        assert_eq!(sources, ["cd '/Users/me/My Data'", "open 'a.csv'"]);
+        assert_eq!(sources, ["cd `/Users/me/My Data`", "open a.csv"]);
         assert!(from_url("https://example.com/a.csv").is_empty());
     }
 }

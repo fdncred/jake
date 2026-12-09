@@ -104,9 +104,9 @@ impl Workspace {
         let (right_code, prepare) = match slow {
             true => {
                 let name = join::variable_for(&base);
-                (format!("${name}"), Some(format!("let {name} = ({base})")))
+                (format!("${name}"), Some(format!("let {name} = {base}")))
             }
-            false => (format!("({base})"), None),
+            false => (join::argument(&base).into_owned(), None),
         };
         let request = JoinRequest {
             left: left_side,

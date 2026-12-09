@@ -36,7 +36,10 @@ The commands it records are `save`, `rm`, `mv`, `cp`, `mkdir`, `touch`,
 They fail where they would fail for real: `save` over a file without
 `--force`, `rm` of a path that isn't there without `--force`, or of a
 directory with something in it without `--recursive`. The panel shows that
-error, since the run would stop there too.
+error, since the run would stop there too. An `rm` that would move its paths
+to the Trash, as one does with `--trash` or under
+[rm Moves to Trash](settings-and-keys.md#settings), says it would trash them
+rather than delete them.
 
 `cd`, `load-env`, `hide-env` and `sleep` run, on the copy. `http get`,
 `http head` and `http options` run too, since they only read.

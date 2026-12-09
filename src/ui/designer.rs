@@ -152,17 +152,23 @@ pub(super) fn preview<V: 'static>(
 ) {
     let snapshot = snapshot.clone();
     let session = snapshot.clone();
-    let value = output.value.clone();
-    let body = cx.background_spawn(async move {
-        crate::format::Formatter::new(
+    let shown = cx.background_spawn(async move {
+        // The Stage after it still gets the custom value itself; one that
+        // can't convert shows as `table` would leave it, as its name.
+        let value = match crate::format::base_value(&output.value) {
+            Ok(Some(base)) => Arc::new(base),
+            Ok(None) | Err(_) => output.value,
+        };
+        let body = crate::format::Formatter::new(
             &snapshot.engine_state,
             &snapshot.stack,
             output.metadata.as_deref(),
         )
-        .body(&output.value)
+        .body(&value);
+        (body, value)
     });
     cx.spawn(async move |this, cx| {
-        let body = body.await;
+        let (body, value) = shown.await;
         let _ = this.update(cx, |this, cx| {
             let abbreviated = cx.global::<Look>().abbreviated_rows;
             let preview = match body {

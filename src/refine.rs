@@ -13,18 +13,47 @@ use crate::model::PathStep;
 use crate::pivot::{self, Pivot};
 use crate::stages::Pipeline;
 
-/// A path as a nushell string literal, safe whatever it contains.
+/// A path as a command's argument, quoted no more than it must be, as
+/// nushell's own completions write one, safe whatever it contains. At the
+/// head of a pipeline a bare path would run as a program, so a path used as
+/// a value goes through [`nu_string`] instead.
 ///
 /// # Arguments
 ///
-/// * `path` - The path to quote; one that isn't UTF-8 is read lossily.
+/// * `path` - The path to write; one that isn't UTF-8 is read lossily.
 ///
 /// # Returns
 ///
-/// A literal as [`nu_string`] writes it, such as `'/tmp/a b.csv'`.
+/// The path bare, such as `/tmp/orders.csv`. In backticks when a bare word
+/// would end or read as something else, such as `` `/tmp/a b.csv` `` or
+/// `` `true` ``. Quoted as [`nu_string`] writes it only when it has what a
+/// backtick string still expands or can't hold: a glob character, a leading
+/// `~`, a backtick or a control character, such as `'/tmp/a[1].csv'`.
 pub fn nu_quote(path: &std::path::Path) -> String {
-    nu_string(&path.to_string_lossy())
+    let path = path.to_string_lossy();
+    let literal =
+        path.contains(LITERAL_ONLY) || path.starts_with('~') || path.contains(char::is_control);
+    if literal {
+        return nu_string(&path);
+    }
+    let backticks = path.is_empty()
+        || path.contains(char::is_whitespace)
+        || path.contains(ENDS_A_BARE_WORD)
+        || path.starts_with(['-', '$'])
+        || matches!(path.as_ref(), "true" | "false" | "null")
+        || path.parse::<f64>().is_ok();
+    match backticks {
+        true => format!("`{path}`"),
+        false => path.into_owned(),
+    }
 }
+
+/// What a path in backticks would still expand as a glob or can't hold.
+/// Braces count, since a glob may expand them as alternatives.
+const LITERAL_ONLY: [char; 5] = ['*', '?', '[', '{', '`'];
+
+/// What ends a bare word or makes it read as other code.
+const ENDS_A_BARE_WORD: [char; 9] = ['\'', '"', '#', '(', ')', '}', ']', '|', ';'];
 
 /// Text as a nushell string literal: single-quoted, which takes every
 /// character but `'` as itself, or else a raw string such as `r#'it's'#`,
@@ -795,15 +824,79 @@ mod tests {
     }
 
     #[test]
-    fn paths_quote_as_single_quoted_or_raw_strings() {
+    fn paths_are_bare_unless_a_bare_word_would_misread_them() {
+        let quote = |path: &str| nu_quote(std::path::Path::new(path));
+
+        assert_eq!(quote("settings.nuon"), "settings.nuon");
         assert_eq!(
-            nu_quote(std::path::Path::new("/tmp/a b.csv")),
-            "'/tmp/a b.csv'"
+            quote("/tmp/data-2024/a=b,c@d.csv"),
+            "/tmp/data-2024/a=b,c@d.csv"
         );
-        assert_eq!(
-            nu_quote(std::path::Path::new("/tmp/x'#y")),
-            "r##'/tmp/x'#y'##"
-        );
+        assert_eq!(quote("1kb"), "1kb");
+        assert_eq!(quote("/tmp/a b.csv"), "`/tmp/a b.csv`");
+        assert_eq!(quote("/tmp/x'#y"), "`/tmp/x'#y`");
+        assert_eq!(quote("-x.csv"), "`-x.csv`");
+        assert_eq!(quote("$x.csv"), "`$x.csv`");
+        assert_eq!(quote("2024"), "`2024`");
+        assert_eq!(quote("null"), "`null`");
+        assert_eq!(quote(""), "``");
+    }
+
+    #[test]
+    fn paths_a_backtick_string_would_expand_are_quoted() {
+        let quote = |path: &str| nu_quote(std::path::Path::new(path));
+
+        assert_eq!(quote("/tmp/a[1].csv"), "'/tmp/a[1].csv'");
+        assert_eq!(quote("a*b.csv"), "'a*b.csv'");
+        assert_eq!(quote("{a,b}.csv"), "'{a,b}.csv'");
+        assert_eq!(quote("~notes.csv"), "'~notes.csv'");
+        assert_eq!(quote("a`b.csv"), "'a`b.csv'");
+        assert_eq!(quote("it's [1].csv"), "r#'it's [1].csv'#");
+        assert_eq!(quote("a\nb"), "'a\nb'");
+    }
+
+    #[test]
+    fn quoted_paths_open_the_file_they_name() {
+        let dir = std::env::temp_dir().join(format!("jake quote [{}]", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch folder");
+        // Windows file names can't hold these.
+        let names = [
+            "plain.csv",
+            "a b.csv",
+            "it's.csv",
+            "a#b.csv",
+            "(x).csv",
+            "x}.csv",
+            "true",
+            "null",
+            "2024",
+            "-x.csv",
+            "$x.csv",
+            "~t.csv",
+            "a[1].csv",
+            "{a,b}.csv",
+            "a`b.csv",
+            "it's [1].csv",
+            "a*b.csv",
+            "a|b.csv",
+            "say \"hi\".csv",
+        ]
+        .into_iter()
+        .filter(|name| !cfg!(windows) || !name.contains(['*', '|', '"']));
+        let snapshot = crate::engine::test_snapshot();
+
+        for name in names {
+            std::fs::write(dir.join(name), name).expect("scratch file");
+            let code = format!(
+                "cd {}; open --raw {} | decode",
+                nu_quote(&dir),
+                nu_quote(std::path::Path::new(name))
+            );
+            let read = crate::copy::run_pipeline(&snapshot, Value::test_nothing(), &code);
+
+            assert_eq!(read.as_deref().ok(), Some(name), "{code}: {read:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

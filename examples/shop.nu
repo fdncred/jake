@@ -18,9 +18,12 @@
 #   common first.
 #
 # The Cell Inspector
-# - Double-click an item cell to inspect it under the table. Get writes the
-#   `get` that reaches it; edit the value and press Enter for the `update`
-#   that changes it. A ship cell opens its record as its own Block instead.
+# - Double-click an item cell to inspect it under the table. Get writes
+#   `$orders | get 0.item` into the prompt, for Enter to run; edit the value
+#   and press Enter, and the prompt gets the `update` that changes it.
+# - Double-click a ship cell to inspect its record the same way, and click
+#   Open there to see it as its own Block. Settings > Double-Click Nested
+#   Values can make the double-click open it instead.
 #
 # Cell Origin
 # - Run `$orders | insert total {|order| $order.price * $order.quantity }`

@@ -16,7 +16,7 @@ use nu_protocol::{OutDest, PipelineMetadata};
 
 use super::{Bridge, EngineEvent};
 use crate::chart::{ChartKind, ChartRequest};
-use crate::format::Formatter;
+use crate::format::{Formatter, base_value};
 use crate::model::{Block, Body, Line, TableRequest};
 
 /// The width `table` gets for no limit: wider than any line it draws.
@@ -174,10 +174,14 @@ pub(crate) fn show_values(
 ) -> Result<(), ShellError> {
     let bodies: Vec<(Body, Value)> = {
         let formatter = Formatter::new(engine_state, stack, metadata);
-        values
-            .into_iter()
-            .filter_map(|value| formatter.body(&value).map(|body| (body, value)))
-            .collect()
+        let mut bodies = Vec::with_capacity(values.len());
+        for value in values {
+            let value = base_value(&value)?.unwrap_or(value);
+            if let Some(body) = formatter.body(&value) {
+                bodies.push((body, value));
+            }
+        }
+        bodies
     };
     for (mut body, value) in bodies {
         add_table_text(bridge, engine_state, stack, &mut body, &value)?;

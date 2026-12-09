@@ -139,6 +139,30 @@ impl CopyFormat {
     }
 }
 
+/// What a double-click on a nested list or record in a drawn table does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NestedDoubleClick {
+    /// Opens the Cell Inspector on it, as on any other cell.
+    #[default]
+    Inspect,
+    /// Opens it as its own Block.
+    Open,
+}
+
+impl NestedDoubleClick {
+    /// Both choices, in the order the Settings menu lists them.
+    pub const ALL: [Self; 2] = [Self::Inspect, Self::Open];
+
+    /// The name the Settings menu shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inspect => "Inspect it",
+            Self::Open => "Open it as its own Block",
+        }
+    }
+}
+
 /// What the Settings dialog changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -164,6 +188,8 @@ pub struct Settings {
     /// Whether drawn tables shade number, size and duration cells with a
     /// bar as long as the value.
     pub data_bars: bool,
+    /// What a double-click on a nested list or record does.
+    pub nested_double_click: NestedDoubleClick,
     /// Whether the Prompt Editor shows Signature Help and parse errors
     /// above the text being typed.
     pub signature_help: bool,
@@ -174,6 +200,9 @@ pub struct Settings {
     /// Whether Probes run past commands that change things outside jake,
     /// such as `save`, with those commands only recording what they would do.
     pub preview_effects: bool,
+    /// Whether `rm` moves what it deletes to the Trash unless given
+    /// `--permanent`, as `$env.config.rm.always_trash = true` makes it.
+    pub rm_to_trash: bool,
     /// Whether a result's headers show a funnel, which opens the column's
     /// Value Checklist.
     pub column_funnels: bool,
@@ -200,6 +229,8 @@ pub enum Feature {
     /// Probes run past `save`, `rm` and other commands that change things,
     /// which record what they would do instead.
     PreviewEffects,
+    /// `rm` moves what it deletes to the Trash unless given `--permanent`.
+    RmToTrash,
     /// A result's headers show a funnel on hover, which opens the column's
     /// Value Checklist.
     ColumnFunnels,
@@ -221,8 +252,9 @@ pub enum Feature {
 
 impl Feature {
     /// Every feature, in the order the menus list them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::PreviewEffects,
+        Self::RmToTrash,
         Self::ColumnFunnels,
         Self::ColumnCompletion,
         Self::Scrub,
@@ -235,6 +267,7 @@ impl Feature {
     pub fn label(self) -> &'static str {
         match self {
             Self::PreviewEffects => "Preview Past Writes",
+            Self::RmToTrash => "rm Moves to Trash",
             Self::ColumnFunnels => "Column Funnels",
             Self::ColumnCompletion => "Column Completion",
             Self::Scrub => "Scrub Literals",
@@ -248,6 +281,7 @@ impl Feature {
     pub fn enabled(self, settings: &Settings) -> bool {
         match self {
             Self::PreviewEffects => settings.preview_effects,
+            Self::RmToTrash => settings.rm_to_trash,
             Self::ColumnFunnels => settings.column_funnels,
             Self::ColumnCompletion => settings.column_completion,
             Self::Scrub => settings.scrub,
@@ -261,6 +295,7 @@ impl Feature {
     pub fn set(self, settings: &mut Settings, on: bool) {
         match self {
             Self::PreviewEffects => settings.preview_effects = on,
+            Self::RmToTrash => settings.rm_to_trash = on,
             Self::ColumnFunnels => settings.column_funnels = on,
             Self::ColumnCompletion => settings.column_completion = on,
             Self::Scrub => settings.scrub = on,
@@ -283,9 +318,11 @@ impl Default for Settings {
             mono_font: String::new(),
             block_max_height: 0.65,
             data_bars: false,
+            nested_double_click: NestedDoubleClick::Inspect,
             signature_help: true,
             open_stages: false,
             preview_effects: true,
+            rm_to_trash: true,
             column_funnels: true,
             column_completion: true,
             scrub: true,
@@ -419,6 +456,15 @@ mod tests {
         let settings = Settings::from_json(r#"{"data_bars": true}"#).expect("valid json");
 
         assert!(settings.data_bars);
+    }
+
+    #[test]
+    fn nested_double_click_inspects_unless_set() {
+        let unset = Settings::from_json("{}").expect("valid json");
+        let set = Settings::from_json(r#"{"nested_double_click": "open"}"#).expect("valid json");
+
+        assert_eq!(unset.nested_double_click, NestedDoubleClick::Inspect);
+        assert_eq!(set.nested_double_click, NestedDoubleClick::Open);
     }
 
     #[test]

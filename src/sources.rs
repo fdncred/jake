@@ -489,9 +489,9 @@ mod tests {
         assert_eq!(
             codes,
             [
-                "polars open 'a.parquet'",
-                "open 'b.csv'",
-                "open --raw 'c.jsonl' | from json --objects"
+                "polars open a.parquet",
+                "open b.csv",
+                "open --raw c.jsonl | from json --objects"
             ]
         );
         assert!(databases.is_empty());
@@ -505,7 +505,7 @@ mod tests {
         let (_, databases) = files(&dir, &Config::default(), &mut HashMap::new());
 
         let app = &databases[0];
-        assert_eq!(app.code, "open 'app.db'");
+        assert_eq!(app.code, "open app.db");
         let names: Vec<(&str, &str)> = app
             .children
             .iter()
@@ -520,10 +520,10 @@ mod tests {
             ]
         );
         let users = &app.children[2];
-        assert_eq!(users.code, "open 'app.db' | get users");
+        assert_eq!(users.code, "open app.db | get users");
         assert_eq!(
             users.children[1].code,
-            r#"open 'app.db' | query db 'select "full name" from "users"'"#
+            r#"open app.db | query db 'select "full name" from "users"'"#
         );
     }
 
