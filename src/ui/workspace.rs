@@ -187,6 +187,9 @@ struct Entry {
     watch_when_done: bool,
     /// Whether an agent sent it.
     from_agent: bool,
+    /// Whether its tables show nested values inside their cells, once the
+    /// user has chosen with Nested; the choice holds as Stages are picked.
+    nesting: Option<bool>,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -227,6 +230,7 @@ impl Entry {
             origin: None,
             watch_when_done: false,
             from_agent: false,
+            nesting: None,
         }
     }
 
@@ -979,10 +983,19 @@ impl Workspace {
         let request = table.request.clone();
         let chart = ChartRequest::from_metadata(table.metadata.as_deref());
         let explore = ExploreRequest::from_metadata(table.metadata.as_deref());
-        let drawn = cx.new(|_| TableView::new(id, table, value.clone(), abbreviated));
+        let snapshot = self.snapshot.clone();
+        let drawn = cx.new(|_| {
+            let mut drawn =
+                TableView::new(id, table, value.clone(), abbreviated).with_snapshot(snapshot);
+            if let Some(request) = explore {
+                drawn.explore(request.tail);
+            }
+            drawn
+        });
+        let nesting = self.entries[index].nesting;
+        drawn.update(cx, |drawn, cx| drawn.apply_nesting(nesting, cx));
         self.watch_table(&drawn, entry, cx);
-        if let Some(request) = explore {
-            drawn.update(cx, |drawn, _| drawn.explore(request.tail));
+        if explore.is_some() {
             return BlockView::Table(drawn);
         }
         if let Some(request) = chart {
@@ -1435,6 +1448,11 @@ impl Workspace {
                 }
                 TableEvent::TraceRow(row) => this.trace_row(entry, &view, *row, cx),
                 TableEvent::Origin(span) => this.show_origin(entry, view.read(cx).id(), *span, cx),
+                TableEvent::Nesting(shown) => {
+                    if let Some(index) = this.position(entry) {
+                        this.entries[index].nesting = Some(*shown);
+                    }
+                }
             },
         );
         // A detached subscription lives as long as the table does.
@@ -1667,8 +1685,13 @@ impl Workspace {
         }
         let abbreviated = cx.global::<Look>().abbreviated_rows;
         let id = self.local_block_id();
-        let view =
-            cx.new(|_| TableView::new(id, table, Some(value), abbreviated).with_title(title));
+        let view = cx.new(|_| {
+            TableView::new(id, table, Some(value), abbreviated)
+                .with_title(title)
+                .with_snapshot(Some(snapshot))
+        });
+        let nesting = self.entries[index].nesting;
+        view.update(cx, |view, cx| view.apply_nesting(nesting, cx));
         self.watch_table(&view, entry, cx);
         let blocks = &mut self.entries[index].blocks;
         let at = blocks

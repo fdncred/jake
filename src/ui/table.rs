@@ -10,7 +10,7 @@ use gpui::base::TextSelection;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::hover_card::HoverCard;
 use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui::component::{Icon, Sizable as _};
+use gpui::component::{Icon, Selectable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, Hsla,
@@ -25,6 +25,8 @@ use unicode_width::UnicodeWidthStr;
 use super::{Look, MonoText as _};
 use crate::chart::Extent;
 use crate::diff::{Mark, Marks};
+use crate::engine::Snapshot;
+use crate::format::Formatter;
 use crate::model::{Align, BlockId, Cell, CellRange, Column, Row, Table, TableKind};
 use crate::picture::{self, Cut};
 use crate::profile::{self, Profile};
@@ -49,6 +51,18 @@ const CELL_PADDING: f32 = 10.0;
 const NESTED_INSET: f32 = 4.0;
 /// The border around a table drawn inside a cell.
 const NESTED_BORDER: f32 = 1.0;
+/// The most items or fields a nested value shows inside its cell, or in a
+/// peek, above an "N more" line.
+const NESTED_ROWS: usize = 10;
+/// Until the user chooses, nested values show inside their cells when the
+/// whole value is known and they add no more rows than this in all.
+const FEW_NESTED_ROWS: usize = 40;
+/// The most nested values opened on the UI thread at once; more open in
+/// the background, so the window never waits on a long table.
+const NESTED_IN_PLACE: usize = 200;
+/// The room a peek's card leaves on each side of it in the window; a value
+/// larger than the rest is cut off.
+const PEEK_MARGIN: f32 = 40.0;
 
 /// What a table tells the workspace.
 #[derive(Clone, Debug)]
@@ -74,6 +88,9 @@ pub enum TableEvent {
     /// The pointer, with alt held, is over a cell whose value has this
     /// span, or has left it.
     Origin(Option<nu_protocol::Span>),
+    /// The user showed the nested values inside their cells, or folded
+    /// them back to summaries.
+    Nesting(bool),
 }
 
 /// What a right click landed on, which decides what its menu offers.
@@ -159,6 +176,51 @@ pub struct TableView {
     /// The tallest it grows before scrolling, when set by whoever shows it
     /// rather than by the Transcript's height.
     cap: Option<Pixels>,
+    /// The Session it was drawn in, which formats the values nested in its
+    /// cells for Nested and peeks.
+    snapshot: Option<Snapshot>,
+    /// Whether nested values are drawn inside their cells.
+    nesting: bool,
+    /// The rows whose nested values were opened, or are opening, while
+    /// `nesting` is on: those above this one.
+    opened_to: usize,
+    /// Whether some cell holds a nested value.
+    has_nested: bool,
+    /// The value a peek shows, kept while its card is open.
+    peek: Option<Peek>,
+}
+
+/// A nested value as a peek shows it, formatted and measured once.
+#[derive(Clone)]
+struct Peek {
+    value: Arc<Value>,
+    table: Arc<Table>,
+    layout: Arc<Nested>,
+    /// The style and size it was measured in.
+    measured_in: (TableStyle, Pixels),
+}
+
+/// A nested value to open inside its cell: (data row, data column, value).
+type Wanted = (usize, usize, Arc<Value>);
+
+/// Where a peeked value sits, which heads its card.
+#[derive(Clone)]
+enum PeekPath {
+    /// A cell of the view's own table, as (data row, data column), whose
+    /// path is written only once its card opens.
+    Cell(usize, usize),
+    /// A cell of a table drawn inside a cell, its path written out.
+    Written(SharedString),
+}
+
+/// What lets a table drawn inside a cell peek at the values nested in its
+/// own cells.
+#[derive(Clone)]
+struct PeekFrom {
+    view: WeakEntity<TableView>,
+    /// The cell path from the outer table's value to this table's, such as
+    /// `[2].items`.
+    path: SharedString,
 }
 
 impl EventEmitter<TableEvent> for TableView {}
@@ -211,6 +273,11 @@ impl TableView {
             panel: None,
             traceable: false,
             origin_cell: None,
+            snapshot: None,
+            nesting: false,
+            opened_to: 0,
+            has_nested: has_nested(&table.rows),
+            peek: None,
             table,
         }
     }
@@ -314,6 +381,8 @@ impl TableView {
         };
         let mut level = Self::new(self.id, table, Some(value), self.abbreviated).with_title(title);
         level.expanded = self.expanded;
+        level.snapshot = self.snapshot.clone();
+        level.nesting = self.nesting && level.nestable();
         explorer.above.push(std::mem::replace(self, level));
         self.explorer = Some(explorer);
         cx.notify();
@@ -410,6 +479,8 @@ impl TableView {
         let mut fresh = Self::new(self.id, table, value, self.abbreviated);
         fresh.title = self.title.take();
         fresh.expanded = self.expanded;
+        fresh.snapshot = self.snapshot.take();
+        fresh.nesting = self.nesting && fresh.nestable();
         fresh.refinable = self.refinable;
         fresh.scroll = self.scroll.clone();
         fresh.marks = marks;
@@ -464,6 +535,213 @@ impl TableView {
     /// it.
     pub fn set_traceable(&mut self, traceable: bool) {
         self.traceable = traceable;
+    }
+
+    /// Lets it format the values nested in its cells, which Nested shows
+    /// inside them and a peek shows on hover.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - The Session it was drawn in, for its config and colors.
+    pub fn with_snapshot(mut self, snapshot: Option<Snapshot>) -> Self {
+        self.snapshot = snapshot;
+        self
+    }
+
+    /// Shows its nested values inside their cells as `choice` says or,
+    /// when the user hasn't chosen, when they are few.
+    ///
+    /// # Arguments
+    ///
+    /// * `choice` - What the user last chose for the Entry's tables, if
+    ///   anything.
+    pub fn apply_nesting(&mut self, choice: Option<bool>, cx: &mut Context<Self>) {
+        if self.nestable() && choice.unwrap_or_else(|| self.few_nested()) {
+            self.set_nesting(true, cx);
+        }
+    }
+
+    /// Whether Nested has something to show: a cell holds a nested value
+    /// that `table --expand` didn't already draw, and there is a Session to
+    /// format it in.
+    fn nestable(&self) -> bool {
+        self.has_nested && self.snapshot.is_some() && self.table.request.expand_depth() == 0
+    }
+
+    /// Whether the whole value is known and its nested values add at most
+    /// [`FEW_NESTED_ROWS`] rows, counting an "N more" line for each one cut.
+    /// Never in an Explorer, which opens one level at a click.
+    fn few_nested(&self) -> bool {
+        if self.value.is_none() || self.exploring() {
+            return false;
+        }
+        let mut added = 0;
+        for value in self
+            .table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .filter_map(|cell| cell.nested.as_deref())
+        {
+            let items = match value {
+                Value::List { vals, .. } => vals.len(),
+                Value::Record { val, .. } => val.len(),
+                _ => 0,
+            };
+            added += items.min(NESTED_ROWS) + usize::from(items > NESTED_ROWS);
+            if added > FEW_NESTED_ROWS {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn toggle_nesting(&mut self, cx: &mut Context<Self>) {
+        let shown = !self.nesting;
+        self.set_nesting(shown, cx);
+        cx.emit(TableEvent::Nesting(shown));
+    }
+
+    fn set_nesting(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.nesting == shown {
+            return;
+        }
+        self.nesting = shown;
+        if shown {
+            self.open_pending(cx);
+        } else {
+            self.fold();
+        }
+        cx.notify();
+    }
+
+    /// Opens the nested values of rows not opened yet while Nested is on:
+    /// here and now when they are few, else in the background.
+    fn open_pending(&mut self, cx: &mut Context<Self>) {
+        let rows = self.opened_to..self.table.rows.len();
+        if !self.nesting || rows.is_empty() {
+            return;
+        }
+        self.opened_to = rows.end;
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        let wanted: Vec<Wanted> = self.table.rows[rows.clone()]
+            .iter()
+            .zip(rows)
+            .flat_map(|(row, index)| {
+                row.cells
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(column, cell)| {
+                        let value = cell.nested.as_ref().filter(|_| cell.expanded.is_none())?;
+                        Some((index, column, value.clone()))
+                    })
+            })
+            .collect();
+        if wanted.len() <= NESTED_IN_PLACE {
+            let opened = previews(&snapshot, wanted);
+            self.put_previews(opened);
+            return;
+        }
+        let opening = cx.background_spawn(async move { previews(&snapshot, wanted) });
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update(cx, |this, cx| {
+                this.put_previews(opened);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Puts opened values in their cells, unless Nested was turned off or
+    /// the cell holds another value by now.
+    fn put_previews(&mut self, opened: Vec<(Wanted, Table)>) {
+        if !self.nesting {
+            return;
+        }
+        let mut put = false;
+        for ((row, column, value), table) in opened {
+            let Some(cell) = self
+                .table
+                .rows
+                .get_mut(row)
+                .and_then(|row| row.cells.get_mut(column))
+            else {
+                continue;
+            };
+            if cell
+                .nested
+                .as_ref()
+                .is_some_and(|held| Arc::ptr_eq(held, &value))
+            {
+                cell.expanded = Some(Arc::new(table));
+                put = true;
+            }
+        }
+        if put {
+            self.variable = true;
+            self.remeasure();
+        }
+    }
+
+    /// Folds every nested value back to its summary. Only Nested opens
+    /// them, since it isn't offered once `table --expand` has.
+    fn fold(&mut self) {
+        for cell in self.table.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            if cell.nested.is_some() {
+                cell.expanded = None;
+            }
+        }
+        self.opened_to = 0;
+        self.variable = self.table.has_tall_rows();
+        self.remeasure();
+    }
+
+    /// Forgets every width and height measured, to measure them again at
+    /// the next draw.
+    fn remeasure(&mut self) {
+        self.measured_in = None;
+    }
+
+    /// A nested value as its peek shows it, formatted and measured the first
+    /// time its card asks.
+    fn peek(&mut self, value: &Arc<Value>, look: &Look, window: &mut Window) -> Option<Peek> {
+        let measured_in = (look.table_style, look.font_size);
+        if let Some(peek) = self
+            .peek
+            .as_ref()
+            .filter(|peek| Arc::ptr_eq(&peek.value, value) && peek.measured_in == measured_in)
+        {
+            return Some(peek.clone());
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        let table = Formatter::new(&snapshot.engine_state, &snapshot.stack, None)
+            .preview(value, NESTED_ROWS)?;
+        let peek = Peek {
+            value: value.clone(),
+            layout: Arc::new(Nested::measure(&table, look, window)),
+            table: Arc::new(table),
+            measured_in,
+        };
+        self.peek = Some(peek.clone());
+        Some(peek)
+    }
+
+    /// The cell path to a cell's value from the value the Entry made, such
+    /// as `[3].files`, or from this table's own value when it has no title.
+    ///
+    /// # Arguments
+    ///
+    /// * `row` - The data row.
+    /// * `column` - The data column, not counting the index.
+    fn cell_path(&self, row: usize, column: usize) -> SharedString {
+        let step = self.table.cell_step(row, column);
+        match &self.title {
+            Some(parent) => format!("{parent}{step}").into(),
+            None => step.into(),
+        }
     }
 
     pub fn set_refinable(&mut self, refinable: bool, cx: &mut Context<Self>) {
@@ -825,6 +1103,7 @@ impl TableView {
             self.table.columns = columns;
         }
         self.variable |= rows.iter().any(Row::is_tall);
+        self.has_nested |= has_nested(&rows);
         if !new_columns {
             // Only the new rows can move a column's ends.
             for row in &rows {
@@ -1050,27 +1329,8 @@ impl TableView {
         let Some(value) = cell.nested.clone() else {
             return;
         };
-        let title = match self.table.kind {
-            TableKind::List => {
-                let name = self
-                    .table
-                    .columns
-                    .get(data_column)
-                    .map_or("", |c| c.name.as_ref());
-                if name.is_empty() {
-                    format!("[{row}]")
-                } else {
-                    format!("[{row}].{name}")
-                }
-            }
-            TableKind::Record => format!(".{}", self.table.display_text(row, 0)),
-        };
-        let title = match &self.title {
-            Some(parent) => format!("{parent}{title}"),
-            None => title,
-        };
         cx.emit(TableEvent::Open {
-            title: title.into(),
+            title: self.cell_path(row, data_column),
             value,
         });
     }
@@ -1146,17 +1406,39 @@ impl TableView {
             let data = self.table.display_cell(row, column);
             let nested = data.is_some_and(|cell| cell.nested.is_some());
             let width = self.widths.get(column).copied().unwrap_or_default();
+            // A nested value shows itself on hover, as do those nested in it
+            // when it is drawn inside the cell.
+            let peekable = column
+                .checked_sub(usize::from(self.table.index))
+                .filter(|_| nested && !self.picture && self.snapshot.is_some());
             let content = match (
                 self.table.expanded(row, column),
                 self.nested.get(&(row, column)),
             ) {
-                (Some(inner), Some(layout)) => div()
-                    .pt(px(NESTED_INSET))
-                    .child(render_nested(inner, layout, look))
-                    .into_any_element(),
-                _ => cell_text(&self.table, row, column, look)
-                    .when(nested, |this| this.hover(|this| this.underline()))
-                    .into_any_element(),
+                (Some(inner), Some(layout)) => {
+                    let peek = peekable.map(|data_column| PeekFrom {
+                        view: cx.entity().downgrade(),
+                        path: self.cell_path(row, data_column),
+                    });
+                    div()
+                        .pt(px(NESTED_INSET))
+                        .child(render_nested(inner, layout, look, peek.as_ref()))
+                        .into_any_element()
+                }
+                _ => {
+                    let text = cell_text(&self.table, row, column, look)
+                        .when(nested, |this| this.hover(|this| this.underline()));
+                    match (peekable, data.and_then(|cell| cell.nested.clone())) {
+                        (Some(data_column), Some(value)) => peek_card(
+                            cx.entity().downgrade(),
+                            value,
+                            PeekPath::Cell(row, data_column),
+                            true,
+                            text,
+                        ),
+                        _ => text.into_any_element(),
+                    }
+                }
             };
             let bar = look
                 .data_bars
@@ -1383,6 +1665,111 @@ impl TableView {
     }
 }
 
+/// Whether a cell of `rows` holds a nested list or record.
+fn has_nested(rows: &[Row]) -> bool {
+    rows.iter()
+        .flat_map(|row| &row.cells)
+        .any(|cell| cell.nested.is_some())
+}
+
+/// Nested values as tables to draw inside their cells, cut to
+/// [`NESTED_ROWS`], with one formatter for them all.
+fn previews(snapshot: &Snapshot, wanted: Vec<Wanted>) -> Vec<(Wanted, Table)> {
+    let formatter = Formatter::new(&snapshot.engine_state, &snapshot.stack, None);
+    wanted
+        .into_iter()
+        .filter_map(|wanted| {
+            let table = formatter.preview(&wanted.2, NESTED_ROWS)?;
+            Some((wanted, table))
+        })
+        .collect()
+}
+
+/// A nested value's summary, which shows the value itself on hover.
+///
+/// # Arguments
+///
+/// * `view` - The table, which formats the value and keeps it while the
+///   card is open.
+/// * `value` - The nested value.
+/// * `path` - Where it sits, such as `[2].items`, which heads the card.
+/// * `opens` - Whether a double-click on it opens it as its own Block,
+///   which the card then says.
+/// * `trigger` - The summary.
+fn peek_card(
+    view: WeakEntity<TableView>,
+    value: Arc<Value>,
+    path: PeekPath,
+    opens: bool,
+    trigger: Div,
+) -> AnyElement {
+    HoverCard::new("peek")
+        .trigger(trigger)
+        .content(move |_, window, cx| {
+            let look = cx.global::<Look>().clone();
+            let Some(view) = view.upgrade() else {
+                return div().into_any_element();
+            };
+            let (peek, path) = view.update(cx, |view, _| {
+                let path = match &path {
+                    PeekPath::Cell(row, column) => view.cell_path(*row, *column),
+                    PeekPath::Written(path) => path.clone(),
+                };
+                (view.peek(&value, &look, window), path)
+            });
+            let margin = px(PEEK_MARGIN * 2.);
+            let room = window.viewport_size().map(|side| side - margin);
+            match peek {
+                Some(peek) => render_peek(&path, &peek, opens, room, &look),
+                None => div().into_any_element(),
+            }
+        })
+        .into_any_element()
+}
+
+/// A peek's card, no larger than `room`: where the value sits, the value,
+/// and how to open it.
+fn render_peek(
+    path: &SharedString,
+    peek: &Peek,
+    opens: bool,
+    room: Size<Pixels>,
+    look: &Look,
+) -> AnyElement {
+    let palette = &look.palette;
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .max_w(room.width)
+        .max_h(room.height)
+        .overflow_hidden()
+        .child(
+            div()
+                .mono_text(look)
+                .text_size(look.font_size * 0.85)
+                .text_color(palette.muted)
+                .child(path.clone()),
+        )
+        .child(
+            div()
+                .font(look.table_font())
+                .text_size(look.font_size)
+                .line_height(look.line_height())
+                .text_color(palette.ink)
+                .child(render_nested(&peek.table, &peek.layout, look, None)),
+        )
+        .when(opens, |this| {
+            this.child(
+                div()
+                    .text_size(look.font_size * 0.8)
+                    .text_color(palette.faint)
+                    .child("Double-click to open it as its own Block"),
+            )
+        })
+        .into_any_element()
+}
+
 /// Where each data column's data bars start and end; records get none.
 fn bar_extents(table: &Table) -> Vec<Option<Extent>> {
     match table.kind {
@@ -1492,6 +1879,8 @@ struct Nested {
     heights: Vec<Pixels>,
     /// The tables inside its cells, by row and display column.
     cells: HashMap<(usize, usize), Nested>,
+    /// The width of its "N more" line, when it was cut short.
+    more: Pixels,
 }
 
 impl Nested {
@@ -1519,16 +1908,20 @@ impl Nested {
                 *widest = (*widest).max(width);
             }
         }
+        let more = table.omitted_line().map_or(Pixels::ZERO, |line| {
+            text_width(&line, look, window, false) + px(CELL_PADDING * 2.)
+        });
         Self {
             widths,
             heights: row_heights(&table.rows, look),
             cells,
+            more,
         }
     }
 
     /// The width of its frame, border included.
     fn width(&self) -> Pixels {
-        frame_width(&self.widths) + px(NESTED_BORDER * 2.)
+        frame_width(&self.widths).max(self.more) + px(NESTED_BORDER * 2.)
     }
 }
 
@@ -1558,14 +1951,13 @@ fn row_height_of(row: &Row, look: &Look) -> Pixels {
         .fold(row_height(look), Pixels::max)
 }
 
-/// The height of a table drawn inside a cell, border included.
+/// The height of a table drawn inside a cell, its header, "N more" line
+/// and border included.
 fn frame_height(table: &Table, look: &Look) -> Pixels {
-    let header = if table.header {
-        row_height(look)
-    } else {
-        Pixels::ZERO
-    };
-    header + row_heights(&table.rows, look).into_iter().sum::<Pixels>() + px(NESTED_BORDER * 2.)
+    let lines = usize::from(table.header) + usize::from(table.omitted > 0);
+    row_height(look) * lines as f32
+        + row_heights(&table.rows, look).into_iter().sum::<Pixels>()
+        + px(NESTED_BORDER * 2.)
 }
 
 /// A cell's box: its column's width, its padding and its alignment.
@@ -1621,8 +2013,14 @@ fn cell_text(table: &Table, row: usize, column: usize, look: &Look) -> Div {
 }
 
 /// A table drawn inside a cell, with every table inside it, as `layout`
-/// measured them.
-fn render_nested(table: &Table, layout: &Nested, look: &Look) -> AnyElement {
+/// measured them. With `peek`, the values nested in its cells show
+/// themselves on hover.
+fn render_nested(
+    table: &Table,
+    layout: &Nested,
+    look: &Look,
+    peek: Option<&PeekFrom>,
+) -> AnyElement {
     let palette = &look.palette;
     let rule = look.table_lines;
     let lines = look.table_style == TableStyle::Lines;
@@ -1665,6 +2063,7 @@ fn render_nested(table: &Table, layout: &Nested, look: &Look) -> AnyElement {
     let rows = (0..table.rows.len()).map(|row| {
         let height = layout.heights.get(row).copied().unwrap_or(line);
         div()
+            .id(("nested-row", row))
             .h(height)
             .flex()
             .flex_row()
@@ -1674,23 +2073,67 @@ fn render_nested(table: &Table, layout: &Nested, look: &Look) -> AnyElement {
                     .border_color(palette.border)
             })
             .children((0..table.column_count()).map(|column| {
+                // The way to a value nested in this cell, for its peek.
+                let inner_peek = peek.and_then(|from| {
+                    let data_column = column.checked_sub(usize::from(table.index))?;
+                    table.display_cell(row, column)?.nested.as_ref()?;
+                    Some(PeekFrom {
+                        view: from.view.clone(),
+                        path: format!("{}{}", from.path, table.cell_step(row, data_column)).into(),
+                    })
+                });
                 let content = match (
                     table.expanded(row, column),
                     layout.cells.get(&(row, column)),
                 ) {
                     (Some(inner), Some(inner_layout)) => div()
                         .pt(px(NESTED_INSET))
-                        .child(render_nested(inner, inner_layout, look))
+                        .child(render_nested(
+                            inner,
+                            inner_layout,
+                            look,
+                            inner_peek.as_ref(),
+                        ))
                         .into_any_element(),
-                    _ => cell_text(table, row, column, look).into_any_element(),
+                    _ => {
+                        let text = cell_text(table, row, column, look);
+                        let value = table
+                            .display_cell(row, column)
+                            .and_then(|cell| cell.nested.clone());
+                        match (inner_peek, value) {
+                            (Some(from), Some(value)) => peek_card(
+                                from.view,
+                                value,
+                                PeekPath::Written(from.path),
+                                false,
+                                text.hover(|this| this.underline()),
+                            ),
+                            _ => text.into_any_element(),
+                        }
+                    }
                 };
                 cell_frame(table, row, column, width(column), look)
+                    .id(column)
                     .when(lines && column > 0, |this| {
                         this.border_l(px(rule.weight.max(1.)))
                             .border_color(palette.border)
                     })
                     .child(content)
             }))
+    });
+    let more = table.omitted_line().map(|text| {
+        div()
+            .h(line)
+            .flex()
+            .items_center()
+            .px(px(CELL_PADDING))
+            .whitespace_nowrap()
+            .text_color(palette.faint)
+            .when(lines, |this| {
+                this.border_t(px(rule.weight.max(1.)))
+                    .border_color(palette.border)
+            })
+            .child(text)
     });
     div()
         .flex()
@@ -1704,6 +2147,7 @@ fn render_nested(table: &Table, layout: &Nested, look: &Look) -> AnyElement {
         .overflow_hidden()
         .children(header)
         .children(rows)
+        .children(more)
         .into_any_element()
 }
 
@@ -1745,6 +2189,8 @@ fn line_width(text: &str, look: &Look, window: &mut Window, bold: bool) -> Pixel
 impl Render for TableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
+        // Rows streamed in, or a Live Entry's new rows, open as the rest did.
+        self.open_pending(cx);
         self.measure(&look, window);
         if std::mem::take(&mut self.to_end)
             && let Some(last) = self.display_rows().checked_sub(1)
@@ -1882,6 +2328,22 @@ impl Render for TableView {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(cx))),
                     )
                 })
+                .when(self.nestable(), |this| {
+                    this.child(
+                        Button::new(("nested", self.id.0))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(gpui::assets::IconName::ChevronsUpDown))
+                            .label("Nested")
+                            .selected(self.nesting)
+                            .tooltip(if self.nesting {
+                                "Fold the nested values back to summaries"
+                            } else {
+                                "Show the tables, records and lists nested in cells inside them"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_nesting(cx))),
+                    )
+                })
                 .when(self.value.is_some(), |this| {
                     this.child(
                         super::view_button(self.id, false)
@@ -1994,6 +2456,7 @@ mod tests {
             request: Default::default(),
             text: None,
             metadata: None,
+            omitted: 0,
             rows: (0..rows)
                 .map(|row| Row {
                     index: Some(row.to_string().into()),
@@ -2004,6 +2467,97 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// `rows` rows whose cells each hold a list of `items` numbers.
+    fn nesting(rows: usize, items: usize) -> (Table, Vec<Arc<Value>>) {
+        let mut outer = table(rows);
+        let values: Vec<Arc<Value>> = (0..rows)
+            .map(|_| {
+                Arc::new(Value::test_list(
+                    (0..items).map(|n| Value::test_int(n as i64)).collect(),
+                ))
+            })
+            .collect();
+        for (row, value) in outer.rows.iter_mut().zip(&values) {
+            row.cells[0].nested = Some(value.clone());
+        }
+        (outer, values)
+    }
+
+    #[test]
+    fn a_cut_table_is_a_line_taller() {
+        let look = Look::test();
+        let mut cut = table(2);
+        cut.omitted = 5;
+
+        assert_eq!(
+            frame_height(&cut, &look),
+            frame_height(&table(2), &look) + row_height(&look)
+        );
+        assert_eq!(cut.omitted_line().as_deref(), Some("5 more rows"));
+    }
+
+    #[test]
+    fn folding_puts_back_the_summaries() {
+        let (outer, values) = nesting(2, 3);
+        let mut view = TableView::new(BlockId(1), outer, None, None);
+        view.nesting = true;
+        view.opened_to = 2;
+        view.measured_in = Some((TableStyle::Card, px(14.)));
+
+        view.put_previews(vec![((0, 0, values[0].clone()), table(3))]);
+        assert!(view.table.expanded(0, 1).is_some());
+        assert!(view.variable);
+        assert!(view.measured_in.is_none());
+
+        view.fold();
+        assert!(view.table.expanded(0, 1).is_none());
+        assert!(!view.variable);
+        assert_eq!(view.opened_to, 0);
+    }
+
+    #[test]
+    fn a_late_preview_lands_only_where_it_still_belongs() {
+        let (outer, values) = nesting(2, 3);
+        let other = Arc::new(Value::test_list(Vec::new()));
+        let mut view = TableView::new(BlockId(1), outer, None, None);
+
+        view.put_previews(vec![((0, 0, values[0].clone()), table(3))]);
+        assert!(view.table.expanded(0, 1).is_none(), "Nested is off");
+
+        view.nesting = true;
+        view.put_previews(vec![((1, 0, other), table(3))]);
+        assert!(
+            view.table.expanded(1, 1).is_none(),
+            "the cell holds another value"
+        );
+        assert!(!view.variable);
+    }
+
+    #[test]
+    fn nested_values_open_alone_only_when_few_and_known() {
+        let few = |rows, items| {
+            let (outer, _) = nesting(rows, items);
+            let value = Some(Arc::new(Value::test_nothing()));
+            TableView::new(BlockId(1), outer, value, None).few_nested()
+        };
+        let (outer, _) = nesting(1, 1);
+        let streaming = TableView::new(BlockId(1), outer, None, None);
+
+        // Each list of 25 adds its first 10 rows and an "N more" line.
+        assert!(few(3, 25));
+        assert!(!few(4, 25));
+        assert!(few(40, 1));
+        assert!(!few(41, 1));
+        assert!(!streaming.few_nested());
+        assert!(streaming.has_nested);
+        let (outer, _) = nesting(1, 1);
+        let value = Some(Arc::new(Value::test_nothing()));
+        let mut explored = TableView::new(BlockId(1), outer, value, None);
+        explored.explore(false);
+        assert!(!explored.few_nested());
+        assert!(!TableView::new(BlockId(1), table(2), None, None).has_nested);
     }
 
     #[test]

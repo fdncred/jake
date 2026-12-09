@@ -151,6 +151,7 @@ pub(super) fn preview<V: 'static>(
     put: impl FnOnce(&mut V, Preview, &mut Context<V>) + 'static,
 ) {
     let snapshot = snapshot.clone();
+    let session = snapshot.clone();
     let value = output.value.clone();
     let body = cx.background_spawn(async move {
         crate::format::Formatter::new(
@@ -166,7 +167,12 @@ pub(super) fn preview<V: 'static>(
             let abbreviated = cx.global::<Look>().abbreviated_rows;
             let preview = match body {
                 Some(Body::Table(table)) => {
-                    Preview::Table(cx.new(|_| TableView::new(id, table, Some(value), abbreviated)))
+                    let view = cx.new(|_| {
+                        TableView::new(id, table, Some(value), abbreviated)
+                            .with_snapshot(Some(session))
+                    });
+                    view.update(cx, |view, cx| view.apply_nesting(None, cx));
+                    Preview::Table(view)
                 }
                 Some(Body::Text(lines) | Body::Markdown(lines) | Body::Error(lines)) => {
                     Preview::Text(crate::model::plain_text(&lines).into())

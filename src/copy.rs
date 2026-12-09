@@ -413,6 +413,7 @@ mod tests {
             request: Default::default(),
             text: None,
             metadata: None,
+            omitted: 0,
             rows: vec![
                 Row {
                     index: Some("0".into()),

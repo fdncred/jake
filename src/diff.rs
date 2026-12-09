@@ -385,6 +385,7 @@ pub fn compare_tables(old: &Table, new: &Table) -> TableComparison {
             // The cells keep their colors; metadata could carry a `chart`
             // request, which would draw the Comparison as a chart.
             metadata: None,
+            omitted: 0,
         },
         marks,
         counts,

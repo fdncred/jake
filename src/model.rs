@@ -502,6 +502,9 @@ pub struct Table {
     /// The pipeline metadata the value came with, which `table` reads to
     /// color paths, as for `ls`.
     pub metadata: Option<Arc<PipelineMetadata>>,
+    /// Items or fields of its value left out after the last row, which a
+    /// table drawn inside a cell shows as an "N more" line.
+    pub omitted: usize,
 }
 
 /// One step of a cell path, from the value a table draws to one of its
@@ -532,6 +535,46 @@ impl Table {
             // The text is of every row, which the head no longer shows.
             text: None,
             metadata: self.metadata.clone(),
+            omitted: self.omitted,
+        }
+    }
+
+    /// The line under a table cut short, such as `12 more rows`, or `None`
+    /// when nothing was left out.
+    pub fn omitted_line(&self) -> Option<String> {
+        let (one, many) = match self.kind {
+            TableKind::List => ("row", "rows"),
+            TableKind::Record => ("field", "fields"),
+        };
+        match self.omitted {
+            0 => None,
+            1 => Some(format!("1 more {one}")),
+            omitted => Some(format!("{omitted} more {many}")),
+        }
+    }
+
+    /// The step from this table's value to the value in a cell, such as
+    /// `[3].files` in a list, `[3]` in a list of plain values or `.name`
+    /// in a record.
+    ///
+    /// # Arguments
+    ///
+    /// * `row` - The data row.
+    /// * `column` - The data column, not counting the index.
+    pub fn cell_step(&self, row: usize, column: usize) -> String {
+        match self.kind {
+            TableKind::List => match self.columns.get(column).map(|c| c.name.as_ref()) {
+                None | Some("") => format!("[{row}]"),
+                Some(name) => format!("[{row}].{name}"),
+            },
+            TableKind::Record => {
+                let key = self
+                    .rows
+                    .get(row)
+                    .and_then(|r| r.cells.first())
+                    .map_or("", |cell| cell.text.as_ref());
+                format!(".{key}")
+            }
         }
     }
 
@@ -857,7 +900,23 @@ mod tests {
             request: Arc::default(),
             text: None,
             metadata: None,
+            omitted: 0,
         }
+    }
+
+    #[test]
+    fn a_cell_step_names_the_row_and_column_or_the_key() {
+        let list = drawn(TableKind::List, true, &["files"], 4);
+        let plain = drawn(TableKind::List, true, &[""], 4);
+        let mut record = drawn(TableKind::Record, false, &["key", "value"], 1);
+        record.rows[0].cells = vec![Cell {
+            text: "name".into(),
+            ..Cell::default()
+        }];
+
+        assert_eq!(list.cell_step(3, 0), "[3].files");
+        assert_eq!(plain.cell_step(3, 0), "[3]");
+        assert_eq!(record.cell_step(0, 1), ".name");
     }
 
     #[test]
@@ -1028,6 +1087,7 @@ mod tests {
             request: Default::default(),
             text: None,
             metadata: None,
+            omitted: 0,
             rows: vec![Row {
                 index: Some("0".into()),
                 cells: vec![cell("Cargo.toml"), cell("1.2 kB")],

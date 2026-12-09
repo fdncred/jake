@@ -25,6 +25,7 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 - The preview above the Prompt Editor keeps what unchanged Stages passed on, so an edit to a later Stage reruns only from there.
 - Refinements write sizes and durations in whole units, such as `1kb` and `90sec`, rather than in bytes and nanoseconds.
 - The Cell Inspector. Double-click a cell of a drawn table, or right-click it and pick **Inspect Cell**, to see its cell path, type and whole value under the table, and copy the value, its NUON or its path. On a result it also writes `get 0.note`, or `update 0.note` with a value you edit, into the Prompt Editor. Every drawn table's right-click menu now has Inspect Cell and Copy Cell. See [Inspecting a cell](docs/tables.md#inspecting-a-cell).
+- Nested values you can see. Hold the pointer over a `[table N rows]`, `[list N items]` or `{record N fields}` cell to peek at its first 10 rows or fields. **Nested** under a table draws them inside their cells, cut at 10 with an "N more rows" line, and opens by itself when they would add 40 rows or fewer, as a `group-by` often does. Your choice holds for the Entry's tables as you pick its Stages. See [Nested values](docs/tables.md#nested-values).
 - The `examples` folder has scripts to try all of these but Agents on, each with the steps to follow at its top.
 - Settings > Features, for the parts of jake that act without being asked. The first is **Preview Past Writes**, on by default: the Stage Strip runs past a Stage that writes, and its chip says what it would write.
 

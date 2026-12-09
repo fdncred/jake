@@ -51,11 +51,26 @@ first and last rows around a "... N more rows" divider, as `nu` does.
 
 ## Nested values
 
-A cell holding a list or record shows as `[table N rows]` or
-`{record N fields}`. Double-click it, or cmd-click it, and the nested value
-opens as its own titled Block. In an
-[Explorer](questions-and-explorer.md#the-explorer) it opens in the table's
-place instead.
+A cell holding a list or record shows as `[table N rows]`, `[list N items]`
+or `{record N fields}`. Hold the pointer over it for a moment to peek: a card
+shows where the value sits, such as `[0].items`, and its first 10 rows or
+fields. Double-click it, or cmd-click it, and the nested value opens as its
+own titled Block. In an [Explorer](questions-and-explorer.md#the-explorer)
+it opens in the table's place instead.
+
+**Nested**, under a table that has nested values, draws each one inside its
+cell instead: its first 10 rows or fields, and a line such as
+`490 more rows` for the rest. It opens one level. The values nested in those
+stay summaries, and you can peek at them the same way. Click **Nested**
+again to fold them back.
+
+jake turns Nested on by itself when the whole value is known and its nested
+values would add 40 rows or fewer, as the output of a `group-by` often does.
+An Explorer leaves it off until you turn it on, since it opens one level at
+a click.
+Once you turn it on or off for an Entry, the Entry's tables follow your
+choice, so it holds as you pick one Stage after another. A table drawn with
+`table --expand` has its nested values open already, so it has no Nested.
 
 ## Value Checklists
 

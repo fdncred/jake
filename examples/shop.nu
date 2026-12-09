@@ -31,6 +31,16 @@
 #   Entry. The builder pairs customer_id with id and counts 18 of the 20
 #   orders matching; Keep Anti shows the 2 whose customer isn't on the list.
 #
+# Nested values
+# - Run `$orders | group-by category --to-table`. Each category's orders
+#   show inside its cell; hold the pointer over a ship record in them to
+#   peek at it. Click Nested under the table to fold them, and again to
+#   open them.
+# - Click Stages on `$orders | where status != cancelled | group-by category
+#   --to-table | update items { group-by status | update cells { get price
+#   | math sum } } | flatten items` and pick the chips in turn: the groups
+#   show what they hold at each Stage.
+#
 # Rewind and Branch
 # - Run `let orders = $orders | where status == pending`. Rewind on that
 #   Entry brings every order back. Branch from Here tries another status in
