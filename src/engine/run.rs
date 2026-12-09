@@ -744,7 +744,8 @@ impl Session {
     }
 }
 
-/// How a [`Detached`] run ended. Errors are already shown by then.
+/// How a script run away from the Transcript ended. Errors are already
+/// shown by then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
     /// It ran to the end.

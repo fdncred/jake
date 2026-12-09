@@ -2,9 +2,11 @@
 //! in order from left to right. Boxes can be dragged, added from a palette
 //! by a click or a drag, edited and removed. Run steps a Probe through
 //! them, a dot carrying the data along each line, and the line out of each
-//! box says what it passed on.
+//! box says what it passed on. Open Script switches to a whole script,
+//! drawn and debugged by the script debugger.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,10 +20,11 @@ use gpui::component::{Icon, Sizable as _};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, PathBuilder, Pixels, Point, Render, SharedString,
+    ParentElement, PathBuilder, PathPromptOptions, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Task, Window, canvas, div, point, px,
 };
 
+use super::script_debugger::{DebuggerEvent, ScriptDebugger, script_in};
 use super::table::TableView;
 use super::{Look, MonoText as _};
 use crate::engine::Snapshot;
@@ -124,10 +127,73 @@ impl Render for PaletteDrag {
     }
 }
 
-/// What the box picked shows below the canvas.
-enum Preview {
+/// What a box or junction picked shows: a table, or text.
+pub(super) enum Preview {
     Table(Entity<TableView>),
     Text(SharedString),
+}
+
+/// Formats `output` off the UI thread, then hands its preview to `put`.
+///
+/// # Arguments
+///
+/// * `snapshot` - The Session, for its config and colors.
+/// * `output` - What to show.
+/// * `id` - The id the preview's table goes by.
+/// * `cx` - The view showing it.
+/// * `put` - Takes the preview, unless the view was closed by then.
+pub(super) fn preview<V: 'static>(
+    snapshot: &Snapshot,
+    output: Output,
+    id: BlockId,
+    cx: &mut Context<V>,
+    put: impl FnOnce(&mut V, Preview, &mut Context<V>) + 'static,
+) {
+    let snapshot = snapshot.clone();
+    let value = output.value.clone();
+    let body = cx.background_spawn(async move {
+        crate::format::Formatter::new(
+            &snapshot.engine_state,
+            &snapshot.stack,
+            output.metadata.as_deref(),
+        )
+        .body(&output.value)
+    });
+    cx.spawn(async move |this, cx| {
+        let body = body.await;
+        let _ = this.update(cx, |this, cx| {
+            let abbreviated = cx.global::<Look>().abbreviated_rows;
+            let preview = match body {
+                Some(Body::Table(table)) => {
+                    Preview::Table(cx.new(|_| TableView::new(id, table, Some(value), abbreviated)))
+                }
+                Some(Body::Text(lines) | Body::Markdown(lines) | Body::Error(lines)) => {
+                    Preview::Text(crate::model::plain_text(&lines).into())
+                }
+                Some(Body::Note(note)) => Preview::Text(note),
+                Some(Body::Terminal(_)) | None => Preview::Text("(nothing)".into()),
+            };
+            put(this, preview, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Draws `preview`, or `empty` in faint text when there is none.
+pub(super) fn render_preview(preview: Option<&Preview>, empty: &str, look: &Look) -> AnyElement {
+    match preview {
+        Some(Preview::Table(table)) => table.clone().into_any_element(),
+        Some(Preview::Text(text)) => div()
+            .mono_text(look)
+            .text_color(look.palette.ink)
+            .child(text.clone())
+            .into_any_element(),
+        None => div()
+            .text_color(look.palette.faint)
+            .child(SharedString::from(empty.to_string()))
+            .into_any_element(),
+    }
 }
 
 /// A pipeline as boxes on a canvas, run on a copy of the Session.
@@ -155,6 +221,8 @@ pub struct DesignerView {
     problem: Option<SharedString>,
     /// Takes the keys, such as cmd-w, when the editor doesn't.
     focus: FocusHandle,
+    /// The script being debugged, shown instead of the canvas.
+    script: Option<(Entity<ScriptDebugger>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,7 +236,7 @@ impl Drop for DesignerView {
 
 impl DesignerView {
     /// A designer for `source`, its last pipeline's Stages laid out in a
-    /// row.
+    /// row, or for the script it names, as `nu build.nu`, to debug.
     ///
     /// # Arguments
     ///
@@ -216,9 +284,19 @@ impl DesignerView {
             preview: None,
             problem: None,
             focus: cx.focus_handle(),
+            script: None,
             _subscriptions: vec![subscription],
         };
         window.focus(&designer.focus, cx);
+        let cwd = designer
+            .snapshot
+            .engine_state
+            .cwd(Some(&designer.snapshot.stack))
+            .ok();
+        if let Some((path, arguments)) = cwd.and_then(|cwd| script_in(source, cwd.as_std_path())) {
+            designer.load_script(path, &arguments, window, cx);
+            return designer;
+        }
         designer.nodes = texts
             .into_iter()
             .enumerate()
@@ -229,6 +307,64 @@ impl DesignerView {
             })
             .collect();
         designer
+    }
+
+    /// Asks for a script, then shows it to debug.
+    fn open_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Debug".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.load_script(path, "", window, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the script at `path`, to debug with `arguments` for its `main`.
+    fn load_script(
+        &mut self,
+        path: PathBuf,
+        arguments: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(err) => {
+                self.problem = Some(format!("Could not read {}: {err}", path.display()).into());
+                cx.notify();
+                return;
+            }
+        };
+        let snapshot = self.snapshot.clone();
+        let debugger =
+            cx.new(|cx| ScriptDebugger::new(snapshot, (path, source), arguments, window, cx));
+        let subscription =
+            cx.subscribe_in(
+                &debugger,
+                window,
+                |this, _, event, window, cx| match event {
+                    DebuggerEvent::Back => {
+                        this.script = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                    DebuggerEvent::Open => this.open_script(window, cx),
+                },
+            );
+        self.script = Some((debugger, subscription));
+        cx.notify();
     }
 
     /// The whole source the boxes make, in order.
@@ -534,37 +670,17 @@ impl DesignerView {
                 return;
             }
         };
-        let snapshot = self.snapshot.clone();
-        let value = output.value.clone();
-        let body = cx.background_spawn(async move {
-            crate::format::Formatter::new(
-                &snapshot.engine_state,
-                &snapshot.stack,
-                output.metadata.as_deref(),
-            )
-            .body(&output.value)
-        });
-        cx.spawn(async move |this, cx| {
-            let body = body.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.selected != Some(index) {
-                    return;
+        preview(
+            &self.snapshot,
+            output,
+            BlockId(index as u64),
+            cx,
+            move |this: &mut Self, preview, _| {
+                if this.selected == Some(index) {
+                    this.preview = Some(preview);
                 }
-                let abbreviated = cx.global::<Look>().abbreviated_rows;
-                this.preview = Some(match body {
-                    Some(Body::Table(table)) => Preview::Table(cx.new(|_| {
-                        TableView::new(BlockId(index as u64), table, Some(value), abbreviated)
-                    })),
-                    Some(Body::Text(lines) | Body::Markdown(lines) | Body::Error(lines)) => {
-                        Preview::Text(crate::model::plain_text(&lines).into())
-                    }
-                    Some(Body::Note(note)) => Preview::Text(note),
-                    Some(Body::Terminal(_)) | None => Preview::Text("(nothing)".into()),
-                });
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     /// Where the pointer is on the canvas.
@@ -656,6 +772,17 @@ impl DesignerView {
                         this.run_held(cx);
                     }))
             }))
+            .child(
+                Button::new("designer-open-script")
+                    .ghost()
+                    .small()
+                    .label("Open Script...")
+                    .tooltip("Draw a Nushell script's pipelines and step through them")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.commit(window, cx);
+                        this.open_script(window, cx);
+                    })),
+            )
             .child(
                 Button::new("designer-apply")
                     .ghost()
@@ -1019,42 +1146,21 @@ fn paint_lines(
     }
 }
 
-impl Render for DesignerView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = cx.global::<Look>().clone();
+impl DesignerView {
+    /// The toolbar, palette, canvas and preview of the pipeline mode.
+    fn render_design(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let palette = &look.palette;
         let editing = self.selected.map(|index| format!("Stage {}", index + 1));
-        let preview: AnyElement = match &self.preview {
-            Some(Preview::Table(table)) => table.clone().into_any_element(),
-            Some(Preview::Text(text)) => div()
-                .mono_text(&look)
-                .text_color(palette.ink)
-                .child(text.clone())
-                .into_any_element(),
-            None => div()
-                .text_color(palette.faint)
-                .child("Run the pipeline, then pick a box to see what it passed on")
-                .into_any_element(),
-        };
+        let preview = render_preview(
+            self.preview.as_ref(),
+            "Run the pipeline, then pick a box to see what it passed on",
+            look,
+        );
         div()
-            .track_focus(&self.focus)
-            .on_action(|_: &super::actions::CloseWindow, window, _| window.remove_window())
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .bg(palette.canvas)
-            .text_size(look.font_size)
-            .text_color(palette.ink)
-            .child(
-                gpui::component::TitleBar::new()
-                    .h(px(super::TITLE_BAR_HEIGHT))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(palette.ink)
-                            .child("Pipeline Designer"),
-                    ),
-            )
             .child(self.render_toolbar(cx))
             .child(
                 div()
@@ -1088,7 +1194,7 @@ impl Render for DesignerView {
                                     .child(
                                         div()
                                             .flex_1()
-                                            .mono_text(&look)
+                                            .mono_text(look)
                                             .child(Input::new(&self.input).small()),
                                     ),
                             )
@@ -1103,6 +1209,42 @@ impl Render for DesignerView {
                             ),
                     ),
             )
+            .into_any_element()
+    }
+}
+
+impl Render for DesignerView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = cx.global::<Look>().clone();
+        let palette = &look.palette;
+        let content = match &self.script {
+            Some((debugger, _)) => div()
+                .flex_1()
+                .min_h_0()
+                .child(debugger.clone())
+                .into_any_element(),
+            None => self.render_design(&look, cx),
+        };
+        div()
+            .track_focus(&self.focus)
+            .on_action(|_: &super::actions::CloseWindow, window, _| window.remove_window())
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(palette.canvas)
+            .text_size(look.font_size)
+            .text_color(palette.ink)
+            .child(
+                gpui::component::TitleBar::new()
+                    .h(px(super::TITLE_BAR_HEIGHT))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(palette.ink)
+                            .child("Pipeline Designer"),
+                    ),
+            )
+            .child(content)
     }
 }
 

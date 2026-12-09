@@ -28,7 +28,8 @@ Copying always gives you text.
   passed on.
 - The [Pipeline Designer](docs/designer.md) draws a pipeline as boxes on a
   canvas, to add, edit and reorder Stages, and runs it with the data moving
-  from box to box.
+  from box to box. It also steps through a whole script, element by
+  element.
 - [Live Entries](docs/live-entries.md) rerun on a timer or when files change,
   and mark the cells that changed.
 - [Comparisons](docs/comparisons.md) show what differs between two results,

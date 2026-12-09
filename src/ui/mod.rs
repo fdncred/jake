@@ -12,6 +12,7 @@ mod join;
 pub mod palette;
 mod picture;
 mod scope;
+mod script_debugger;
 mod sources;
 mod table;
 mod terminal;

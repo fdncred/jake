@@ -910,9 +910,21 @@ impl Controller {
         self.lock().recordings.get(&point).cloned()
     }
 
-    /// The junctions anything has passed.
-    pub fn reached(&self) -> HashSet<Point> {
-        self.lock().recordings.keys().copied().collect()
+    /// A few words for what last passed each junction anything has
+    /// passed, such as `3 rows`, with how many times when more than once.
+    pub fn summaries(&self) -> HashMap<Point, String> {
+        self.lock()
+            .recordings
+            .iter()
+            .map(|(point, recording)| {
+                let summary = recording.output.summary();
+                let summary = match recording.hits {
+                    1 => summary,
+                    hits => format!("{summary} ({hits} times)"),
+                };
+                (*point, summary)
+            })
+            .collect()
     }
 
     /// The script's variables where the run waits, by name.
@@ -1527,6 +1539,60 @@ mod tests {
     }
 
     #[test]
+    fn a_box_that_changes_things_outside_jake_says_so() {
+        let snapshot = crate::engine::test_snapshot();
+
+        let script = outline(
+            &snapshot.engine_state,
+            &path(),
+            "'x' | save -f out.txt
+'x' | str length",
+        )
+        .expect("parses");
+
+        let changes: Vec<Vec<bool>> = script
+            .pipelines
+            .iter()
+            .map(|pipeline| pipeline.elements.iter().map(|e| e.changes).collect())
+            .collect();
+        assert_eq!(changes, [[false, true], [false, false]]);
+    }
+
+    #[test]
+    fn lines_start_after_each_newline() {
+        let starts = line_starts("a\nbc\n\nd");
+
+        assert_eq!(starts, [0, 2, 5, 6]);
+    }
+
+    #[test]
+    fn a_long_list_is_copied_in_part() {
+        let long = Value::test_list((0..RECORD_LIMIT as i64 + 5).map(Value::test_int).collect());
+        let short = Value::test_list(vec![Value::test_int(1)]);
+
+        let (long_copy, long_cut) = capped(&long);
+        let (short_copy, short_cut) = capped(&short);
+
+        assert_eq!(long_copy.as_list().map(<[Value]>::len), Ok(RECORD_LIMIT));
+        assert!(long_cut);
+        assert_eq!(short_copy, short);
+        assert!(!short_cut);
+    }
+
+    #[test]
+    fn bytes_read_as_text_unless_they_are_not() {
+        let span = Span::test_data();
+
+        let text = bytes_value(b"hi", ByteStreamType::Unknown, span);
+        let binary = bytes_value(&[0xff, 0xfe], ByteStreamType::Unknown, span);
+        let forced = bytes_value(b"hi", ByteStreamType::Binary, span);
+
+        assert_eq!(text, Value::test_string("hi"));
+        assert_eq!(binary, Value::test_binary(vec![0xff, 0xfe]));
+        assert_eq!(forced, Value::test_binary(b"hi".to_vec()));
+    }
+
+    #[test]
     fn a_script_that_does_not_parse_says_why() {
         let snapshot = crate::engine::test_snapshot();
 
@@ -1570,7 +1636,7 @@ mod tests {
 
         assert_eq!(finish(&run), Ending::Done);
 
-        let reached = run.controller.reached();
+        let reached = run.controller.summaries();
         let script = &run.script;
         for label in ["[1 2]", "$x", "$n = $n + 1", "'two'", "0"] {
             let tapped = script.pipelines[pipeline(script, label)]
@@ -1580,9 +1646,10 @@ mod tests {
         }
         for label in ["[1 2]", "$x", "$n = $n + 1", "'two'"] {
             let start = at(pipeline(script, label), 0);
-            assert!(reached.contains(&start), "{label} ran past its taps");
+            assert!(reached.contains_key(&start), "{label} ran past its taps");
         }
-        assert!(!reached.contains(&at(pipeline(script, "0"), 0)));
+        assert!(!reached.contains_key(&at(pipeline(script, "0"), 0)));
+        assert_eq!(reached[&at(pipeline(script, "$x"), 2)], "1 chars (2 times)");
         let length = run
             .controller
             .recording(at(pipeline(script, "[1 2]"), 2))

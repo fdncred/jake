@@ -243,8 +243,14 @@ _Avoid_: tool call, bot entry
 **Pipeline Designer**:
 A window that draws a pipeline's Stages as boxes joined from left to right,
 to add, edit, reorder and run them, with what each passed on along the line
-to the next.
+to the next. It also draws a whole script's pipelines, to debug.
 _Avoid_: flow editor, node graph
+
+**Junction**:
+A point before, between or after the elements of a pipeline in a script
+being debugged, where the Pipeline Designer records what passes and the run
+can wait.
+_Avoid_: tap, probe point
 
 **Row Trace**:
 Following one row of a Stage's output through the Stages after it, to see
