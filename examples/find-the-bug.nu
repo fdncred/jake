@@ -2,6 +2,11 @@
 # Find the bug. This report should name two big spenders, Kofi and Ana, but
 # it names nobody. There are two bugs.
 #
+# In jake, from jake's folder, type `nu examples/find-the-bug.nu` in the prompt
+# without pressing Enter, and press cmd-shift-g: the Pipeline Designer opens
+# the script to debug. Press Debug, then Step. Enter would run it as `nu`
+# does instead.
+#
 # Debug it and Step through. The dot after each box says how many rows passed
 # it, so the box where the count drops too far holds the first bug. Click the
 # dots on either side of a box to compare the rows in the Data pane: that

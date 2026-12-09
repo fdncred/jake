@@ -123,7 +123,7 @@ Editor.
 | cmd-shift-b | Show or hide the Sources Panel |
 | cmd-shift-g | Open the Pipeline Designer |
 | cmd-shift-p | Search commands |
-| Esc | Close the completion menu, or hide Signature Help |
+| Esc | Close the completion menu, or else clear the prompt (cmd-z brings it back) |
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
 | cmd-l (ctrl-shift-l off macOS) | Focus the Prompt Editor |

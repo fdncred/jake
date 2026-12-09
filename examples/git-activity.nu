@@ -1,13 +1,21 @@
 #!/usr/bin/env nu
 # Who has been busy in a git repository, and on which days of the week.
-# Run it from inside a git checkout, or point it at one with --repo.
+# It reads the git checkout it runs in, such as jake's own.
+#
+# In jake, from jake's folder, type `nu examples/git-activity.nu` in the prompt
+# without pressing Enter, and press cmd-shift-g: the Pipeline Designer opens
+# the script to debug. Press Debug, then Step. Enter would run it as `nu`
+# does instead.
 #
 # Things to try:
 # - The `git` box is an external command; its stripe has its own color.
 #   `complete` takes its output whole, so the dot between them never waits.
 # - Click the dot after `lines`, then the one after `split column`: the Data
 #   pane shows plain text turning into a table.
-# - Point `--repo` at a folder that isn't a checkout: the `catch` frame runs.
+# - Type `--repo /tmp` next to `main` in the toolbar, then Debug again: /tmp
+#   isn't a checkout, so the `catch` frame runs.
+# - Once the run ends, the Data pane shows what the script printed and its
+#   result. The last dot, after `first 5`, shows them again later.
 
 def commits [repo: path, count: int] {
     let run = ^git -C $repo log $"--max-count=($count)" --format=%an%x09%ad --date=short | complete

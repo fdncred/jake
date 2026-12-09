@@ -293,7 +293,7 @@ impl Default for SourcesPanel {
 }
 
 /// A chevron pointing down when what it heads is open, else right.
-fn chevron(open: bool) -> Icon {
+pub(super) fn chevron(open: bool) -> Icon {
     Icon::new(match open {
         true => gpui::assets::IconName::ChevronDown,
         false => gpui::assets::IconName::ChevronRight,

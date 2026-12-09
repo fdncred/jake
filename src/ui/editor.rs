@@ -74,8 +74,6 @@ pub struct PromptEditor {
     /// The text and caret `help` was worked out for, and whether help was
     /// on.
     helped: Option<(SharedString, usize, bool)>,
-    /// Set by Esc; the next edit shows help again.
-    help_hidden: bool,
     /// The command whose examples are open.
     examples_for: Option<String>,
     /// The bytes the parse error covers, which the highlighter underlines.
@@ -138,7 +136,6 @@ impl PromptEditor {
             requested: None,
             help: None,
             helped: None,
-            help_hidden: false,
             examples_for: None,
             problem,
             _subscriptions: subscriptions,
@@ -163,13 +160,12 @@ impl PromptEditor {
         let enabled = cx
             .try_global::<Look>()
             .is_some_and(|look| look.signature_help);
-        if let Some((helped, at, was_enabled)) = &self.helped {
-            if *at == caret && *helped == text && *was_enabled == enabled {
-                return;
-            }
-            if *helped != text {
-                self.help_hidden = false;
-            }
+        if let Some((helped, at, was_enabled)) = &self.helped
+            && *at == caret
+            && *helped == text
+            && *was_enabled == enabled
+        {
+            return;
         }
         let help = match self.snapshot.borrow().as_ref() {
             Some(snapshot) if enabled && text.len() <= MAX_HIGHLIGHT_BYTES => {
@@ -416,14 +412,19 @@ impl PromptEditor {
         }
     }
 
-    fn on_escape(&mut self, _: &Escape, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the completion menu, or else clears the text, and Signature
+    /// Help with it. The clear is an edit, so cmd-z brings the text back.
+    fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             cx.stop_propagation();
             cx.notify();
-        } else if self.help.is_some() && !self.help_hidden {
+        } else if !self.state.read(cx).value().is_empty() {
             cx.stop_propagation();
-            self.help_hidden = true;
-            cx.notify();
+            self.walk = None;
+            self.state
+                .update(cx, |state, cx| state.replace_all("", window, cx));
+            // The replace reports no change of its own.
+            cx.emit(PromptEvent::Changed);
         }
     }
 
@@ -624,9 +625,7 @@ impl Render for PromptEditor {
         let lines = (self.state.read(cx).value().matches('\n').count() + 1).min(MAX_LINES);
         let height = look.line_height() * lines as f32 + px(4.);
         let menu = self.menu.clone();
-        let show_help = menu.is_none()
-            && !self.help_hidden
-            && self.state.read(cx).focus_handle(cx).is_focused(window);
+        let show_help = menu.is_none() && self.state.read(cx).focus_handle(cx).is_focused(window);
         let help = show_help.then(|| self.render_help(&look, cx)).flatten();
         div()
             .id("prompt-editor")

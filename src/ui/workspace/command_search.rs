@@ -61,6 +61,9 @@ impl Workspace {
                 .items_start()
                 .pt(px(72.))
                 .bg(hsla(0., 0., 0., 0.3))
+                // Nothing behind it takes the mouse, so a scroll in the list
+                // scrolls only the list, not the Transcript under it.
+                .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_command_search(window, cx)),

@@ -1,6 +1,11 @@
 #!/usr/bin/env nu
 # FizzBuzz, primes and the Collatz sequence: closures, branches and a loop.
 #
+# In jake, from jake's folder, type `nu examples/number-games.nu` in the prompt
+# without pressing Enter, and press cmd-shift-g: the Pipeline Designer opens
+# the script to debug. Press Debug, then Step. Enter would run it as `nu`
+# does instead.
+#
 # Things to try:
 # - Each `each` and `where` box runs a closure: it is the frame below the
 #   box. The `if` branches inside `fizzbuzz` are frames of their own.

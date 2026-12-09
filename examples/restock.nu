@@ -1,9 +1,16 @@
 #!/usr/bin/env nu
 # Which items in a small shop are running low, and what restocking them costs.
 #
+# In jake, from jake's folder, type `nu examples/restock.nu` in the prompt
+# without pressing Enter, and press cmd-shift-g: the Pipeline Designer opens
+# the script to debug. Press Debug, then Step. Enter would run it as `nu`
+# does instead.
+#
 # Things to try:
-# - Debug, then Step Over line by line. Each `let` puts its variable on the
-#   graph, wired to every box that reads it, and in the Variables pane.
+# - Debug, then Step Over line by line. The Code pane marks each line as the
+#   run reaches it. Each `let` puts its variable on the graph, wired to every
+#   box that reads it, and in the Variables pane, where its chevron opens it
+#   to its rows and fields.
 # - Step into `low-stock` and `restock-cost`: their bodies are the frames the
 #   dashed wires point at. Step Out takes you back to `main`.
 # - Type `--threshold 8` next to `main` in the toolbar, then Debug again.

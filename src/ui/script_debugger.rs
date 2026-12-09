@@ -22,7 +22,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Pixels, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
-    Window, canvas, div, point, px,
+    UniformListScrollHandle, Window, canvas, div, point, px,
 };
 use nu_protocol::Value;
 
@@ -36,7 +36,13 @@ use super::{Look, MonoText as _};
 use crate::engine::{Ending, EngineEvent, Snapshot};
 use crate::model::{BlockId, Body, plain_text};
 use crate::script::{self, Action, Controller, Element, Kind, Point, Script, Status};
-use crate::stages::{Output, summarize};
+use crate::stages::Output;
+
+mod code;
+mod variables;
+
+use code::Code;
+use variables::Node;
 
 /// How often the view looks at a running script.
 const POLL: Duration = Duration::from_millis(50);
@@ -55,16 +61,26 @@ pub enum DebuggerEvent {
     Open,
 }
 
+/// How tall the panes below the graph start; the graph takes the rest of
+/// the window, however big it grows.
+const PANES_HEIGHT: f32 = 240.;
+/// How much of the window's width the Code pane starts with.
+const CODE_SHARE: f32 = 0.42;
+/// How wide the Variables pane starts.
+const VARIABLES_WIDTH: f32 = 300.;
+
 /// What the Data pane shows.
 #[derive(Clone, Debug, PartialEq)]
 enum Picked {
     /// What last passed a junction.
     Junction(Point),
-    /// A variable's value where the script waits.
-    Variable(String),
+    /// A variable's value, or a value nested in it, where the script waits.
+    Variable(Node),
+    /// What the script printed, its errors and its result.
+    Output,
 }
 
-/// Something the script showed, in the Output pane.
+/// Something the script showed, which the Data pane shows as its output.
 enum Shown {
     Text {
         id: BlockId,
@@ -116,6 +132,14 @@ pub struct ScriptDebugger {
     /// the next.
     breakpoints: HashSet<usize>,
     variables: Vec<(String, Value)>,
+    /// The values opened in the Variables pane, which stay open from one
+    /// step and one run to the next.
+    open_variables: HashSet<Node>,
+    variable_rows: Vec<variables::Row>,
+    variables_scroll: UniformListScrollHandle,
+    /// The script highlighted, until its text changes.
+    code: Option<Rc<Code>>,
+    code_scroll: UniformListScrollHandle,
     picked: Option<Picked>,
     preview: Option<Preview>,
     shown: Vec<Shown>,
@@ -186,6 +210,11 @@ impl ScriptDebugger {
             summaries: HashMap::new(),
             breakpoints: HashSet::new(),
             variables: Vec::new(),
+            open_variables: HashSet::new(),
+            variable_rows: Vec::new(),
+            variables_scroll: UniformListScrollHandle::new(),
+            code: None,
+            code_scroll: UniformListScrollHandle::new(),
             picked: None,
             preview: None,
             shown: Vec::new(),
@@ -210,7 +239,7 @@ impl ScriptDebugger {
             && let Ok(source) = std::fs::read_to_string(&self.path)
             && source != self.source
         {
-            self.source = source;
+            self.set_source(source);
             self.breakpoints.clear();
         }
         let arguments = self.arguments.read(cx).value().to_string();
@@ -261,6 +290,7 @@ impl ScriptDebugger {
         self.controller = None;
         self.summaries.clear();
         self.variables.clear();
+        self.variable_rows.clear();
         self.picked = None;
         self.preview = None;
     }
@@ -307,9 +337,26 @@ impl ScriptDebugger {
         self.status = Some(status);
         self.summaries = controller.summaries();
         self.variables = controller.variables();
-        if moved && let Status::Paused(point) = status {
-            self.picked = Some(Picked::Junction(point));
-            self.reveal(point);
+        self.rebuild_variables();
+        match status {
+            Status::Paused(point) if moved => {
+                self.picked = Some(Picked::Junction(point));
+                self.reveal(point);
+                if let Some(lines) = self.point_lines(point) {
+                    self.reveal_code(lines);
+                }
+            }
+            // The run is over, so what it showed is all there is to see.
+            Status::Finished(_) if moved => {
+                self.picked = Some(Picked::Output);
+                if let Some(point) = self.script.final_point() {
+                    self.reveal(point);
+                    if let Some(lines) = self.point_lines(point) {
+                        self.reveal_code(lines);
+                    }
+                }
+            }
+            Status::Paused(_) | Status::Finished(_) | Status::Running => {}
         }
         if moved || self.paused() {
             self.show(cx);
@@ -367,6 +414,15 @@ impl ScriptDebugger {
         cx.notify();
     }
 
+    /// What picking junction `point` shows: what passed it, or, at the
+    /// last junction of the run, the script's Output.
+    fn junction_pick(&self, point: Point) -> Picked {
+        match self.script.final_point() == Some(point) {
+            true => Picked::Output,
+            false => Picked::Junction(point),
+        }
+    }
+
     fn pick(&mut self, picked: Picked, cx: &mut Context<Self>) {
         self.picked = Some(picked);
         self.show(cx);
@@ -382,6 +438,9 @@ impl ScriptDebugger {
     fn select(&mut self, selected: (usize, usize), window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some(selected);
         self.fields.clear();
+        if let Some(lines) = self.selected_lines() {
+            self.reveal_code(lines);
+        }
         let Some(element) = self.element(selected) else {
             return;
         };
@@ -430,7 +489,7 @@ impl ScriptDebugger {
         source.replace_range(range, &text);
         match script::outline(&self.snapshot.engine_state, &self.path, &source) {
             Ok(script) => {
-                self.source = source;
+                self.set_source(source);
                 self.edited = true;
                 self.set_script(script);
                 self.forget_run();
@@ -469,17 +528,13 @@ impl ScriptDebugger {
                 .as_ref()
                 .and_then(|controller| controller.recording(*point))
                 .map(|recording| recording.output),
-            Some(Picked::Variable(name)) => self
-                .variables
-                .iter()
-                .find(|(variable, _)| variable == name)
-                .map(|(_, value)| Output {
-                    value: Arc::new(value.clone()),
-                    truncated: false,
-                    metadata: None,
-                    effects: Arc::default(),
-                }),
-            None => None,
+            Some(Picked::Variable(node)) => node.value(&self.variables).map(|value| Output {
+                value: Arc::new(value.clone()),
+                truncated: false,
+                metadata: None,
+                effects: Arc::default(),
+            }),
+            Some(Picked::Output) | None => None,
         };
         let Some(output) = output else {
             self.preview = None;
@@ -626,18 +681,15 @@ impl ScriptDebugger {
             None if self.edited => "Edited: Debug runs it as edited, Save writes it".into(),
             None => "Debug runs the script for real, on a copy of the Session".into(),
             Some(Status::Running) => "Running".into(),
-            Some(Status::Paused(point)) => {
-                let elements = &self.script.pipelines[point.pipeline].elements;
-                match elements.get(point.position) {
-                    Some(next) => format!("Paused before {} (line {})", next.label, next.line),
-                    None => {
-                        let last = &elements[point.position - 1];
-                        format!("Paused after {} (line {})", last.label, last.line)
-                    }
+            Some(Status::Paused(point)) => match self.script.element_at(point) {
+                Some(element) if element_is_next(&self.script, point) => {
+                    format!("Paused before {} (line {})", element.label, element.line)
                 }
-            }
+                Some(element) => format!("Paused after {} (line {})", element.label, element.line),
+                None => "Paused".into(),
+            },
             Some(Status::Finished(Ending::Done)) => "Finished".into(),
-            Some(Status::Finished(Ending::Failed)) => "Failed: see Output".into(),
+            Some(Status::Finished(Ending::Failed)) => "Failed: the Data pane shows why".into(),
             Some(Status::Finished(Ending::Stopped)) => "Stopped".into(),
         }
     }
@@ -760,6 +812,7 @@ impl ScriptDebugger {
             )
             .child(
                 div()
+                    .id("script-status")
                     .flex_1()
                     .min_w(px(120.))
                     .truncate()
@@ -768,7 +821,14 @@ impl ScriptDebugger {
                     } else {
                         palette.muted
                     })
-                    .child(status),
+                    .child(status)
+                    .when(!self.shown.is_empty(), |this| {
+                        this.cursor_pointer()
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Show what the script printed").build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.pick(Picked::Output, cx)))
+                    }),
             )
     }
 
@@ -793,6 +853,7 @@ impl ScriptDebugger {
             w: f32::from(size.width) + 2. * VIEW_MARGIN,
             h: f32::from(size.height) + 2. * VIEW_MARGIN,
         };
+        let last = self.script.final_point();
         // A wire across the graph is faint unless it touches the card picked.
         let edges: Vec<(script_graph::Edge, bool)> = graph
             .edges
@@ -870,7 +931,7 @@ impl ScriptDebugger {
                             .dots
                             .iter()
                             .filter(|dot| view.overlaps(&Rect::around(&[dot.at])))
-                            .map(|dot| self.render_dot(dot, look, cx)),
+                            .map(|dot| self.render_dot(dot, last, look, cx)),
                     ),
             )
             .into_any_element()
@@ -928,7 +989,7 @@ impl ScriptDebugger {
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select(selection, window, cx);
-                this.pick(Picked::Junction(after), cx);
+                this.pick(this.junction_pick(after), cx);
             }))
             .child(
                 div()
@@ -987,7 +1048,10 @@ impl ScriptDebugger {
         let rect = pill.rect;
         let picked = match pill.value {
             Some(point) => Picked::Junction(point),
-            None => Picked::Variable(pill.binding.name.clone()),
+            None => Picked::Variable(Node {
+                variable: pill.binding.name.clone(),
+                path: Vec::new(),
+            }),
         };
         let chosen = self.picked.as_ref() == Some(&picked);
         let tip = SharedString::from(pill.binding.text.clone());
@@ -1018,21 +1082,39 @@ impl ScriptDebugger {
 
     /// A junction's dot: hollow until data passes it, filled once some has,
     /// red at a breakpoint, and large where the run waits.
-    fn render_dot(&self, dot: &Dot, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    /// One junction's dot; `last` is the run's last junction, whose dot
+    /// shows the script's Output.
+    fn render_dot(
+        &self,
+        dot: &Dot,
+        last: Option<Point>,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = &look.palette;
         let point = dot.point;
         let pipeline = &self.script.pipelines[point.pipeline];
         let tapped = pipeline.tapped[point.position];
         let paused = self.status == Some(Status::Paused(point));
-        let picked = self.picked == Some(Picked::Junction(point));
+        // The last dot shows what the script printed and its result, which
+        // it can do whether or not a tap watches it.
+        let last = last == Some(point);
+        let picks = match last {
+            true => Picked::Output,
+            false => Picked::Junction(point),
+        };
+        let picked = self.picked.as_ref() == Some(&picks);
         let breakpoint = self.breakpoints.contains(&point.pipeline)
             && pipeline.tapped.iter().position(|tapped| *tapped) == Some(point.position);
         let summary = self.summaries.get(&point).cloned();
         let reached = summary.is_some();
-        let tip: SharedString = match (tapped, summary) {
-            (false, _) => "Not watched: a tap here would change what the script does".into(),
-            (true, Some(summary)) => summary.into(),
-            (true, None) => "Nothing has passed here yet".into(),
+        let tip: SharedString = match (last, tapped, summary) {
+            (true, _, _) => {
+                "The script's output: what it printed, its errors and its result".into()
+            }
+            (false, false, _) => "Not watched: a tap here would change what the script does".into(),
+            (false, true, Some(summary)) => summary.into(),
+            (false, true, None) => "Nothing has passed here yet".into(),
         };
         let radius = if paused { DOT_RADIUS + 3. } else { DOT_RADIUS };
         let fill = if paused {
@@ -1062,11 +1144,9 @@ impl ScriptDebugger {
             .border_2()
             .border_color(border)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .when(tapped, |this| {
+            .when(tapped || last, |this| {
                 this.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pick(Picked::Junction(point), cx);
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(picks.clone(), cx)))
             })
             .into_any_element()
     }
@@ -1253,58 +1333,20 @@ impl ScriptDebugger {
             .into_any_element()
     }
 
-    fn render_variables(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let palette = &look.palette;
-        if self.variables.is_empty() {
-            return div()
-                .text_color(palette.faint)
-                .child("The script's variables show here while it waits")
-                .into_any_element();
-        }
-        div()
-            .flex()
-            .flex_col()
-            .children(
-                self.variables
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (name, value))| {
-                        let picked = self.picked == Some(Picked::Variable(name.clone()));
-                        let pick = Picked::Variable(name.clone());
-                        div()
-                            .id(("script-variable", index))
-                            .flex()
-                            .gap_2()
-                            .px_1()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .when(picked, |this| this.bg(palette.accent_soft))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.pick(pick.clone(), cx)),
-                            )
-                            .child(
-                                div()
-                                    .mono_text(look)
-                                    .text_color(palette.ink)
-                                    .child(SharedString::from(format!("${name}"))),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(palette.muted)
-                                    .child(SharedString::from(summarize(value, false))),
-                            )
-                    }),
-            )
-            .into_any_element()
-    }
-
+    /// What the script showed, as the Data pane shows it once the last dot
+    /// is picked or the run ends.
     fn render_output(&self, look: &Look) -> AnyElement {
         let palette = &look.palette;
         if self.shown.is_empty() {
+            let note = match self.status {
+                Some(Status::Finished(_)) => "The script printed nothing and gave no result",
+                Some(Status::Running | Status::Paused(_)) | None => {
+                    "What the script prints, its errors and its result show here"
+                }
+            };
             return div()
                 .text_color(palette.faint)
-                .child("What the script prints, its errors and its result")
+                .child(note)
                 .into_any_element();
         }
         div()
@@ -1481,8 +1523,37 @@ fn plain(report: &str) -> SharedString {
     plain_text(&crate::ansi::parse(report.trim_end())).into()
 }
 
-/// A pane below the graph: a title over what scrolls.
-fn pane(id: &'static str, title: &'static str, body: AnyElement, look: &Look) -> AnyElement {
+/// Whether a run waiting at `point` has an element of its pipeline still
+/// to run, rather than having run its last.
+fn element_is_next(script: &Script, point: Point) -> bool {
+    script
+        .pipelines
+        .get(point.pipeline)
+        .is_some_and(|pipeline| point.position < pipeline.elements.len())
+}
+
+/// What a pane below the graph holds.
+enum PaneBody {
+    /// What the pane scrolls, with the id its scrolling goes by.
+    Scrolls(&'static str, AnyElement),
+    /// A list, which scrolls itself.
+    List(AnyElement),
+}
+
+/// A pane below the graph: a title over what it shows.
+fn pane(title: SharedString, body: PaneBody, look: &Look) -> AnyElement {
+    let body = match body {
+        PaneBody::Scrolls(id, body) => div()
+            .id(id)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_3()
+            .pb_2()
+            .child(body)
+            .into_any_element(),
+        PaneBody::List(body) => div().flex_1().min_h_0().child(body).into_any_element(),
+    };
     div()
         .size_full()
         .flex()
@@ -1496,16 +1567,7 @@ fn pane(id: &'static str, title: &'static str, body: AnyElement, look: &Look) ->
                 .text_color(look.palette.muted)
                 .child(title),
         )
-        .child(
-            div()
-                .id(id)
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px_3()
-                .pb_2()
-                .child(body),
-        )
+        .child(body)
         .into_any_element()
 }
 
@@ -1552,13 +1614,20 @@ impl Render for ScriptDebugger {
             _ => self.render_canvas(&graph, &look, window, cx),
         };
         let inspector = self.render_inspector(&look, cx);
-        let data = designer::render_preview(
-            self.preview.as_ref(),
-            "Pick a dot, a box or a variable to see the data that passed it",
-            &look,
-        );
+        let (data_title, data) = match self.picked {
+            Some(Picked::Output) => ("Output", self.render_output(&look)),
+            Some(Picked::Junction(_) | Picked::Variable(_)) | None => (
+                "Data",
+                designer::render_preview(
+                    self.preview.as_ref(),
+                    "Pick a dot, a box or a variable to see the data that passed it",
+                    &look,
+                ),
+            ),
+        };
+        let code = self.render_code(&look);
         let variables = self.render_variables(&look, cx);
-        let output = self.render_output(&look);
+        let width = window.viewport_size().width;
         let top = h_resizable("script-debugger-top")
             .child(resizable_panel().child(diagram))
             .child(
@@ -1574,10 +1643,28 @@ impl Render for ScriptDebugger {
                             .child(inspector),
                     ),
             );
+        let code_title: SharedString = match self.path.file_name() {
+            Some(name) => format!("Code: {}", name.to_string_lossy()).into(),
+            None => "Code".into(),
+        };
         let panes = h_resizable("script-debugger-panes")
-            .child(pane("script-data", "Data", data, &look))
-            .child(pane("script-variables", "Variables", variables, &look))
-            .child(pane("script-output", "Output", output, &look));
+            .child(
+                resizable_panel()
+                    .size(width * CODE_SHARE)
+                    .size_range(px(160.)..px(4000.))
+                    .child(pane(code_title, PaneBody::List(code), &look)),
+            )
+            .child(resizable_panel().child(pane(
+                data_title.into(),
+                PaneBody::Scrolls("script-data", data),
+                &look,
+            )))
+            .child(
+                resizable_panel()
+                    .size(px(VARIABLES_WIDTH))
+                    .size_range(px(160.)..px(4000.))
+                    .child(pane("Variables".into(), PaneBody::List(variables), &look)),
+            );
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -1587,12 +1674,15 @@ impl Render for ScriptDebugger {
             .child(self.render_toolbar(cx))
             .child(
                 div().flex_1().min_h_0().child(
+                    // The graph takes what the window gains; the panes keep
+                    // their height until their splitter is dragged.
                     v_resizable("script-debugger-split")
-                        .child(resizable_panel().size(px(520.)).child(top))
+                        .child(resizable_panel().child(top))
                         .child(
                             resizable_panel()
-                                .size(px(220.))
+                                .size(px(PANES_HEIGHT))
                                 .size_range(px(80.)..px(2000.))
+                                .fixed()
                                 .child(
                                     div()
                                         .size_full()

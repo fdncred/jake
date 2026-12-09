@@ -31,6 +31,8 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 ### Changed
 
+- Esc in the prompt clears it, after closing the completion menu if one is open, and cmd-z brings the text back. It used to hide Signature Help. See [Settings and keys](docs/settings-and-keys.md).
+- The script debugger has a Code pane. It shows the script highlighted as the prompt highlights Nushell, marks the lines of the box the run waits at and keeps them in view, and scrolls to a box picked on the graph. Variables is a tree that opens lists and records to their items and fields, and a click on any row shows that value in Data. The Output pane is gone: the last dot shows what the script printed, its errors and its result in the Data pane, which shows them by itself when the run ends, as a click on the toolbar's status does. A bigger window gives its room to the graph, rather than sharing it with the panes. The script examples say how to open them in the debugger. See [Debugging a script](docs/designer.md#debugging-a-script).
 - The code jake writes for a path, from the Sources Panel, a dropped file, `jake <file>` and elsewhere, quotes it only when it must, as nushell's completions do: `open orders.csv`, `` open `sales 2024.csv` `` for a name with a space, and quotes only for a name with a glob character or a leading `~`. See [The Sources Panel](docs/sources-panel.md).
 - `rm` moves what it deletes to the Trash unless given `--permanent`, as `$env.config.rm.always_trash = true` makes it, so a slip doesn't lose a file. **Settings > Features > rm Moves to Trash** turns that off and leaves it to your config. The Effects panel says an `rm` would trash its paths rather than delete them when it would. See [Settings](docs/settings-and-keys.md#settings).
 - The toolbar's settings button opens a Settings dialog, with the settings side by side and a scrollbar when the window is short, in place of a menu that ran off the bottom of a short window. See [Settings](docs/settings-and-keys.md#settings).
@@ -39,6 +41,7 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 ### Fixed
 
+- Scrolling the Command Search list also scrolled the Transcript under it.
 - `open` of a SQLite file and `stor open` showed one line of text. Like any custom value, a database now shows as `nu` prints it, a record of its tables, while `$ans.last` keeps the database itself for `query db`. A Stage, a Live Entry and `print` show one the same way.
 - `rm` failed with "the current nu executable was not built with feature `trash_support`" when your config sets `rm.always_trash = true`, and `rm --trash` failed always. jake's Nushell now has trash support, as `nu` does.
 - On macOS, closing a window by its close button printed `handling active status change for window ...: window not found` in the terminal jake started from. The window had closed before news of it losing focus arrived; nothing was wrong, and jake no longer prints it.

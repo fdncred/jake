@@ -57,9 +57,10 @@ that opened the designer, where Enter runs it.
 in place of the canvas; **Pipeline** goes back. Opening the designer while
 the Prompt Editor holds a script, such as `nu build.nu --release`, opens
 that script with those arguments. The `examples` folder of jake's
-repository has scripts to try it on.
+repository has scripts to try it on: from jake's folder, type
+`nu examples/find-the-bug.nu` in the prompt and press cmd-shift-g.
 
-![The script debugger waiting inside a custom command, before its where: the frames of two defs with their boxes and the closures below them, the where box picked and its condition in the inspector on the right, the seven rows that reached it in the Data pane, and the command's variables beside them](images/script-debugger.png)
+![The script debugger waiting in find-the-bug.nu before its insert: the graph of main's pipelines above, the Code pane with line 28 marked, the three rows that reached the insert in the Data pane, and the Variables pane with $shipped opened to its rows](images/script-debugger.png)
 
 The script is drawn as a graph. Each pipeline is a row of boxes, one for
 each element, joined from left to right through dots. The dots are
@@ -90,7 +91,8 @@ first junction it reaches.
   commands it calls, and waits after it.
 - **Step Out** (shift-F11) runs to the end of the closure or command the
   run is in.
-- **Continue** (F5) runs to the next breakpoint, or to the end.
+- **Continue** (F5) runs to the next breakpoint, or to the end, where the
+  Data pane shows the script's Output.
 - **Stop** (shift-F5) ends the run, and **Restart** starts it again.
 
 Debug and Restart read the script again, so changes made in an editor
@@ -102,16 +104,31 @@ Continue then waits each time that pipeline starts, as on every pass of a
 loop. Breakpoints last from one run to the next, until a change adds or
 removes a pipeline.
 
-While the run waits, the box about to run is highlighted and the **Data**
-pane shows what reached it. Click a dot, or a box to pick the dot after
-it, to see the last data that passed there. A dot fills in once data has
-passed it, and each box says how much it passed on, and how many times
-when a closure ran it more than once. **Variables** lists the script's
-variables where the run waits; click one to see its value. **Output** has
-what the script printed, its errors and its result.
+Below the graph, the **Code** pane shows the script's text, highlighted as
+the prompt highlights Nushell. While the run waits, the box about to run is
+highlighted on the graph, and its lines are marked in the Code pane and
+kept in view. A box picked in the inspector has its lines shaded there too,
+and the pane scrolls to them.
 
-Drag the borders between the graph, the inspector and the three panes
-below to resize them.
+The **Data** pane shows what reached the box the run waits at. Click a dot,
+or a box to pick the dot after it, to see the last data that passed there.
+A dot fills in once data has passed it, and each box says how much it
+passed on, and how many times when a closure ran it more than once.
+
+**Variables** lists the script's variables where the run waits, as a tree.
+A chevron opens a list or record to its items or fields, the first 100 of
+them, and what is open stays open from one step to the next. Click any row
+to see its value in the Data pane.
+
+The last dot, after the last box of `main`, or of the script when it has
+no `main` and no `main` subcommands, shows the script's **Output** in the Data pane: what it
+printed, its errors and its result. The Data pane shows the Output by
+itself once the run ends, and a click on the status in the toolbar shows
+it at any time.
+
+Drag the borders between the graph, the inspector and the panes below to
+resize them. A bigger window gives its room to the graph, and the panes
+keep their height until their border is dragged.
 
 ### Inspecting and changing a box
 

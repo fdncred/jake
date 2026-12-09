@@ -509,7 +509,7 @@ pub struct Table {
 
 /// One step of a cell path, from the value a table draws to one of its
 /// cells.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PathStep {
     /// A list item, by position.
     Row(usize),

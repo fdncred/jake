@@ -91,6 +91,20 @@ pub struct Property {
     pub range: Option<Range<usize>>,
 }
 
+impl Element {
+    /// The lines of `source`, the script, that the element's text covers,
+    /// counted from 0: just its first when where its text ends isn't known.
+    pub fn lines(&self, source: &str) -> Range<usize> {
+        let first = self.line.saturating_sub(1);
+        let more = self
+            .range
+            .as_ref()
+            .and_then(|range| source.get(range.clone()))
+            .map_or(0, |text| text.matches('\n').count());
+        first..first + more + 1
+    }
+}
+
 /// One element of a script's pipeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Element {
@@ -195,6 +209,46 @@ pub struct Script {
     /// Whether it defines `main`, which runs after the rest, as `nu` runs
     /// a script.
     pub has_main: bool,
+    /// The `main` command it defines, by id, as [`Frame::defines`] has it.
+    pub main: Option<usize>,
+}
+
+impl Script {
+    /// The junction the script's result passes last: the end of `main`'s
+    /// last pipeline, or of the script's own when it has no `main`.
+    ///
+    /// # Returns
+    ///
+    /// `None` when that body ends in something other than a pipeline, such
+    /// as an `if`, whose result no one junction carries, and when the
+    /// script has only subcommands of `main`, where the arguments pick the
+    /// body that runs last.
+    pub fn final_point(&self) -> Option<Point> {
+        let items = match (self.main, self.has_main) {
+            (Some(main), _) => self.items.iter().find_map(|item| match item {
+                Item::Frame(frame) if frame.defines == Some(main) => Some(&frame.items),
+                Item::Frame(_) | Item::Flow { .. } | Item::Variable(_) | Item::Note(_) => None,
+            })?,
+            (None, true) => return None,
+            (None, false) => &self.items,
+        };
+        match items.last()? {
+            Item::Flow { pipeline, .. } => Some(Point {
+                pipeline: *pipeline,
+                position: self.pipelines.get(*pipeline)?.elements.len(),
+            }),
+            Item::Frame(_) | Item::Variable(_) | Item::Note(_) => None,
+        }
+    }
+
+    /// The element a run waiting at `point` is about to run, or, at the end
+    /// of its pipeline, the one it just ran.
+    pub fn element_at(&self, point: Point) -> Option<&Element> {
+        let elements = &self.pipelines.get(point.pipeline)?.elements;
+        elements
+            .get(point.position)
+            .or_else(|| elements.get(point.position.checked_sub(1)?))
+    }
 }
 
 /// Parses `source`, the script at `path`, into the pipelines a diagram
@@ -288,6 +342,8 @@ fn parse_script(
         let name = working_set.get_decl(DeclId::new(decl)).name();
         name == "main" || name.starts_with("main ")
     });
+    let main = (first_decl..working_set.num_decls())
+        .find(|decl| working_set.get_decl(DeclId::new(*decl)).name() == "main");
     let bodies = (first_decl..working_set.num_decls())
         .filter_map(|decl| {
             let body = working_set.get_decl(DeclId::new(decl)).block_id()?;
@@ -305,6 +361,7 @@ fn parse_script(
         walked: Walked {
             script: Script {
                 has_main,
+                main,
                 ..Script::default()
             },
             sites: Vec::new(),
@@ -1789,6 +1846,99 @@ mod tests {
                 Item::Note(text) => lines.push(format!("{indent}note {text}")),
             }
         }
+    }
+
+    #[test]
+    fn the_final_point_ends_mains_last_pipeline() {
+        let snapshot = crate::engine::test_snapshot();
+        let source = "def helper [] { 1 | each {|x| $x } }\n\
+            def main [] {\n\
+            \x20   let a = [1 2] | each {|x| $x * 2 }\n\
+            \x20   $a | length\n\
+            }\n";
+
+        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let point = script.final_point().expect("a final point");
+
+        let labels: Vec<&str> = script.pipelines[point.pipeline]
+            .elements
+            .iter()
+            .map(|element| element.label.as_str())
+            .collect();
+        assert_eq!(labels, ["$a", "length"]);
+        assert_eq!(point.position, 2);
+    }
+
+    #[test]
+    fn a_script_without_main_ends_with_its_own_last_pipeline() {
+        let snapshot = crate::engine::test_snapshot();
+        let source = "def main-ish [] { 1 }\n[1 2] | each {|x| $x }\n3 | into string\n";
+
+        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let point = script.final_point().expect("a final point");
+
+        assert_eq!(script.main, None);
+        assert_eq!(
+            script
+                .element_at(point)
+                .map(|element| element.label.as_str()),
+            Some("into string")
+        );
+    }
+
+    #[test]
+    fn a_body_ending_in_a_branch_has_no_final_point() {
+        let snapshot = crate::engine::test_snapshot();
+        let source = "def main [] {\n    if true { 1 } else { 2 }\n}\n";
+
+        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+
+        assert!(script.main.is_some());
+        assert_eq!(script.final_point(), None);
+    }
+
+    #[test]
+    fn a_script_with_only_main_subcommands_has_no_final_point() {
+        let snapshot = crate::engine::test_snapshot();
+        let source = "def 'main build' [] { 'built' }\n'loaded' | str length\n";
+
+        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+
+        assert!(script.has_main);
+        assert_eq!(script.final_point(), None);
+    }
+
+    #[test]
+    fn the_element_at_a_point_is_the_next_one_or_else_the_last() {
+        let snapshot = crate::engine::test_snapshot();
+        let script =
+            outline(&snapshot.engine_state, &path(), "[3 1] | sort | first\n").expect("parses");
+        let at = |position| {
+            script
+                .element_at(Point {
+                    pipeline: 0,
+                    position,
+                })
+                .map(|element| element.label.as_str())
+        };
+
+        assert_eq!(at(0), Some("[3 1]"));
+        assert_eq!(at(1), Some("sort"));
+        assert_eq!(at(3), Some("first"));
+        assert_eq!(at(4), None);
+    }
+
+    #[test]
+    fn an_element_covers_the_lines_its_text_spans() {
+        let snapshot = crate::engine::test_snapshot();
+        let source = "# a comment\n[1 2] | each {|x|\n    $x * 2\n} | sum\n";
+
+        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let elements = &script.pipelines[0].elements;
+
+        assert_eq!(elements[0].lines(source), 1..2);
+        assert_eq!(elements[1].lines(source), 1..4);
+        assert_eq!(elements[2].lines(source), 3..4);
     }
 
     #[test]
