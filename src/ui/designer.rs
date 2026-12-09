@@ -25,6 +25,10 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Subscription, Task, Window, canvas, div, point, px,
 };
 
+mod palette;
+
+use palette::Palette;
+
 use super::script_debugger::{DebuggerEvent, ScriptDebugger, script_in};
 use super::table::TableView;
 use super::{Look, MonoText as _};
@@ -43,30 +47,6 @@ const CANVAS_HEIGHT: f32 = 230.;
 const PACE: Duration = Duration::from_millis(450);
 /// How long the dot takes along a line.
 const TRIP: Duration = Duration::from_millis(700);
-
-/// Commands the palette offers, with the text a new box starts with.
-const PALETTE: &[(&str, &str)] = &[
-    ("ls", "ls"),
-    ("open", "open "),
-    ("where", "where "),
-    ("select", "select "),
-    ("reject", "reject "),
-    ("get", "get "),
-    ("sort-by", "sort-by "),
-    ("first", "first 10"),
-    ("last", "last 10"),
-    ("uniq", "uniq"),
-    ("group-by", "group-by "),
-    ("each", "each {|row| $row }"),
-    ("update", "update "),
-    ("insert", "insert "),
-    ("rename", "rename "),
-    ("flatten", "flatten"),
-    ("length", "length"),
-    ("math sum", "math sum"),
-    ("histogram", "histogram "),
-    ("to json", "to json"),
-];
 
 /// What the designer tells whoever opened it.
 #[derive(Clone, Debug)]
@@ -108,8 +88,8 @@ struct Grab {
 /// A palette command being dragged onto the canvas.
 #[derive(Clone)]
 struct PaletteDrag {
-    label: &'static str,
-    template: &'static str,
+    label: SharedString,
+    template: SharedString,
 }
 
 impl Render for PaletteDrag {
@@ -124,7 +104,7 @@ impl Render for PaletteDrag {
             .bg(look.palette.surface)
             .mono_text(look)
             .text_color(look.palette.ink)
-            .child(self.label)
+            .child(self.label.clone())
     }
 }
 
@@ -236,6 +216,7 @@ pub struct DesignerView {
     focus: FocusHandle,
     /// The script being debugged, shown instead of the canvas.
     script: Option<(Entity<ScriptDebugger>, Subscription)>,
+    palette: Palette,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -282,6 +263,7 @@ impl DesignerView {
             None if source.trim().is_empty() => (String::new(), Vec::new()),
             None => (String::new(), vec![source.trim().to_string()]),
         };
+        let palette = Palette::new(crate::help::commands(&snapshot.engine_state), window, cx);
         let mut designer = Self {
             snapshot,
             prelude,
@@ -298,6 +280,7 @@ impl DesignerView {
             problem: None,
             focus: cx.focus_handle(),
             script: None,
+            palette,
             _subscriptions: vec![subscription],
         };
         window.focus(&designer.focus, cx);
@@ -817,50 +800,6 @@ impl DesignerView {
             )
     }
 
-    fn render_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = cx.global::<Look>();
-        let palette = &look.palette;
-        div()
-            .id("designer-palette")
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .border_r_1()
-            .border_color(palette.border)
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .text_size(look.font_size * 0.8)
-                    .text_color(palette.faint)
-                    .child("Click or drag in"),
-            )
-            .children(
-                PALETTE
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (label, template))| {
-                        let drag = PaletteDrag { label, template };
-                        div()
-                            .id(("palette", index))
-                            .px_2()
-                            .py_1()
-                            .rounded(px(6.))
-                            .mono_text(look)
-                            .text_size(look.font_size * 0.86)
-                            .text_color(palette.ink)
-                            .cursor_grab()
-                            .hover(|style| style.bg(palette.band))
-                            .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.add(template, None, window, cx)
-                            }))
-                            .child(*label)
-                    }),
-            )
-    }
-
     fn render_canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
         let palette = look.palette.clone();
@@ -957,7 +896,7 @@ impl DesignerView {
                         let at = this.on_canvas(window.mouse_position())
                             - point(px(NODE_WIDTH / 2.), px(NODE_HEIGHT / 2.));
                         let at = point(at.x.max(px(0.)), at.y.max(px(0.)));
-                        this.add(drag.template, Some(at), window, cx);
+                        this.add(&drag.template, Some(at), window, cx);
                     }))
                     .on_mouse_move(cx.listener(|this, event, _, cx| this.drag_to(event, cx)))
                     .on_mouse_up(

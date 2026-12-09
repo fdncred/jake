@@ -16,7 +16,9 @@ own, on the Session as it was when you opened it.
 
 - **Add** a command by clicking it in the palette on the left, which adds a
   box after the last one, or by dragging it onto the canvas, which puts it
-  where you drop it.
+  where you drop it. The palette lists every command the Session knows,
+  the common ones first; type in its search to narrow it to the commands
+  whose names match, and press Enter to add the first.
 - **Edit** a box by clicking it and typing: its text is in the field under
   the canvas. Enter keeps the change, as does doing anything else in the
   designer. Text with pipes in it becomes a box for each Stage, and an
