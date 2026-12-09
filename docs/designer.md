@@ -93,10 +93,12 @@ it passed on, and how many times when a closure ran it more than once.
 to see its value. **Output** has what the script printed, its errors and
 its result.
 
-A junction keeps the first 1,000 rows of a list, or the first megabyte of
-a stream, and passes the rest on as it comes. It reads those rows as soon
-as the data reaches it, so the closure of an `each` before it runs for
-them before the next box starts.
+A junction keeps a copy of the first 1,000 rows of a list, or the first
+megabyte of a stream, and passes everything on as it comes. Where the run
+waits, the junction reads those rows first, to show them, so an `each`
+before it can run its closure for up to 1,000 rows where the script would
+have needed fewer, as with a `first 3` after it. Elsewhere it copies them
+as they pass, and the script runs as it does in `nu`.
 
 A hollow dot is a junction that never waits, because watching there would
 change what the script does: after an external program, after a

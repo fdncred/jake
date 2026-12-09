@@ -29,6 +29,7 @@ pub use boot::BootOptions;
 pub(crate) use commands::{show_values, table_lines};
 pub(crate) use run::Detached;
 pub use run::Ending;
+pub(crate) use terminal::to_screen;
 
 /// Stack size for the engine thread. Deeply recursive nushell code needs more
 /// than a spawned thread's default 2 MiB; `nu` runs on an 8 MiB main thread.

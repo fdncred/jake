@@ -12,7 +12,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read as _};
+use std::io::{Cursor, Read};
 use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,10 +24,11 @@ use nu_protocol::ast::{self, Argument, Block, Expr, Expression, PipelineElement,
 use nu_protocol::engine::{
     Call, Command, CommandType, EngineState, Stack, StateDelta, StateWorkingSet,
 };
+use nu_protocol::shell_error::io::IoError;
 use nu_protocol::{
     BlockId, ByteStream, ByteStreamSource, ByteStreamType, Category, DeclId, ListStream,
-    PipelineData, ShellError, Signals, Signature, Span, SyntaxShape, Type, Value, VarId,
-    format_cli_error,
+    PipelineData, PipelineMetadata, ShellError, Signals, Signature, Span, SyntaxShape, Type, Value,
+    VarId, format_cli_error,
 };
 
 use crate::engine::{self, Bridge, Detached, Ending, EngineEvent, Snapshot};
@@ -177,14 +178,12 @@ struct Site {
     pipeline: usize,
 }
 
-/// One tap: where it sits, whether it is its pipeline's first, where a
-/// breakpoint waits, and whether it shows a program's output, as the end
-/// of a pipeline whose value nothing uses would.
+/// One tap: where it sits, and whether it is its pipeline's first, where
+/// a breakpoint waits.
 #[derive(Clone, Copy, Debug)]
 struct TapSite {
     point: Point,
     first: bool,
-    prints: bool,
 }
 
 /// Parses the script and walks the parse.
@@ -220,9 +219,12 @@ fn parse_script(
     if let Some(error) = error {
         return Err(format_cli_error(None, working_set, error, None));
     }
-    let has_main = working_set
-        .find_decl(b"main")
-        .is_some_and(|decl| decl.get() >= first_decl);
+    // `nu` runs `main` when the script has it or a subcommand of it, such
+    // as `def "main build"`.
+    let has_main = (first_decl..working_set.num_decls()).any(|decl| {
+        let name = working_set.get_decl(DeclId::new(decl)).name();
+        name == "main" || name.starts_with("main ")
+    });
     let mut walker = Walker {
         working_set,
         source,
@@ -289,8 +291,10 @@ impl Walker<'_, '_> {
         depth: usize,
         mut label: Option<String>,
     ) {
-        let last = block.pipelines.len().saturating_sub(1);
         for (index, pipeline) in block.pipelines.iter().enumerate() {
+            if pipeline.elements.is_empty() {
+                continue;
+            }
             match self.statement(pipeline) {
                 Statement::Binding { label, value } => {
                     self.walk_child(value, depth, Some(label));
@@ -315,7 +319,7 @@ impl Walker<'_, '_> {
                         index,
                         pipeline: self.walked.script.pipelines.len(),
                     };
-                    self.steps(pipeline, site, index == last);
+                    self.steps(pipeline, site);
                     self.walked.script.rows.push(Row::Pipeline {
                         depth,
                         label: label.take(),
@@ -345,14 +349,13 @@ impl Walker<'_, '_> {
     }
 
     /// Adds `pipeline` as one of the script's, with its taps.
-    fn steps(&mut self, pipeline: &ast::Pipeline, site: Site, last_in_block: bool) {
+    fn steps(&mut self, pipeline: &ast::Pipeline, site: Site) {
         let elements = pipeline
             .elements
             .iter()
             .map(|element| self.element(element))
             .collect();
         let tapped = self.junctions(&pipeline.elements);
-        let count = tapped.len();
         let first = tapped.iter().position(|tapped| *tapped);
         for (position, tapped) in tapped.iter().enumerate() {
             if *tapped {
@@ -362,9 +365,6 @@ impl Walker<'_, '_> {
                         position,
                     },
                     first: first == Some(position),
-                    // What ends a pipeline that isn't its block's value is
-                    // dropped, but a program's output shows first.
-                    prints: position + 1 == count && !last_in_block,
                 });
             }
         }
@@ -378,7 +378,7 @@ impl Walker<'_, '_> {
     fn element(&self, element: &PipelineElement) -> Element {
         let range = self.range(element.expr.span);
         Element {
-            label: stages::label(&self.source[range.clone()]),
+            label: stages::label(self.source.get(range.clone()).unwrap_or_default()),
             line: self.lines.partition_point(|start| *start <= range.start),
             changes: stages::changes_outside(self.working_set, &element.expr),
             range,
@@ -442,7 +442,7 @@ impl Walker<'_, '_> {
             && let Some(span) = self.block_span(value)
         {
             return Statement::Binding {
-                label: stages::label(self.text(Span::new(start, span.start))),
+                label: stages::label(self.text(Span::new(start, span.start.max(start)))),
                 value,
             };
         }
@@ -452,7 +452,7 @@ impl Walker<'_, '_> {
             && let Some(span) = self.block_span(*first)
         {
             return Statement::Holder {
-                text: stages::label(self.text(Span::new(start, span.start))),
+                text: stages::label(self.text(Span::new(start, span.start.max(start)))),
                 children,
             };
         }
@@ -519,7 +519,7 @@ impl Walker<'_, '_> {
     /// such as `else`, if there are any.
     fn between(&self, end: usize, next: BlockId) -> Option<String> {
         let next = self.block_span(next)?;
-        let text = self.text(Span::new(end, next.start)).trim();
+        let text = self.text(Span::new(end, next.start.max(end))).trim();
         (!text.is_empty()).then(|| stages::label(text))
     }
 
@@ -819,6 +819,19 @@ struct State {
     variables: Vec<(String, Value)>,
 }
 
+impl State {
+    /// Whether the mode or a breakpoint says to wait at `arrival`.
+    fn waits_at(&self, arrival: Arrival) -> bool {
+        let breakpoint = arrival.first && self.breakpoints.contains(&arrival.point.pipeline);
+        breakpoint
+            || match self.mode {
+                Mode::Step => true,
+                Mode::Within(depth) => arrival.depth <= depth,
+                Mode::Run | Mode::Stop => false,
+            }
+    }
+}
+
 /// Runs and steps a script's taps from the UI. The run's thread waits in
 /// a tap until the UI says what to do; the UI reads what the taps
 /// recorded.
@@ -937,6 +950,44 @@ impl Controller {
         self.changed.swap(false, Ordering::AcqRel)
     }
 
+    /// Whether the run would wait at `arrival` now, so the tap knows to
+    /// read ahead what it shows. It waits its turn first, as
+    /// [`Self::arrive`] does.
+    ///
+    /// # Errors
+    ///
+    /// `Interrupted` when Stop ended the run.
+    fn would_wait(&self, arrival: Arrival) -> Result<bool, ShellError> {
+        let state = self.turn(arrival)?;
+        Ok(state.waits_at(arrival))
+    }
+
+    /// Puts what a junction's copy of a stream ended up holding in place
+    /// of what it held when the stream started.
+    fn update(&self, point: Point, output: Output) {
+        if let Some(recording) = self.lock().recordings.get_mut(&point) {
+            recording.output = output;
+            self.changed.store(true, Ordering::Release);
+        }
+    }
+
+    /// The state, once no other tap waits: a closure of `par-each` on
+    /// another thread may be waiting, and this tap waits its turn.
+    ///
+    /// # Errors
+    ///
+    /// `Interrupted` when Stop ended the run.
+    fn turn(&self, arrival: Arrival) -> Result<MutexGuard<'_, State>, ShellError> {
+        let mut state = self.lock();
+        while matches!(state.status, Status::Paused(_)) && state.mode != Mode::Stop {
+            state = self.wait(state);
+        }
+        if state.mode == Mode::Stop {
+            return Err(ShellError::Interrupted { span: arrival.span });
+        }
+        Ok(state)
+    }
+
     fn finish(&self, ending: Ending) {
         let mut state = self.lock();
         state.status = Status::Finished(ending);
@@ -962,16 +1013,7 @@ impl Controller {
         output: Output,
         variables: impl FnOnce() -> Vec<(String, Value)>,
     ) -> Result<(), ShellError> {
-        let stopped = || ShellError::Interrupted { span: arrival.span };
-        let mut state = self.lock();
-        // A closure of `par-each` on another thread may be waiting; this
-        // tap waits its turn.
-        while matches!(state.status, Status::Paused(_)) && state.mode != Mode::Stop {
-            state = self.wait(state);
-        }
-        if state.mode == Mode::Stop {
-            return Err(stopped());
-        }
+        let mut state = self.turn(arrival)?;
         let recording = state
             .recordings
             .entry(arrival.point)
@@ -982,14 +1024,7 @@ impl Controller {
         recording.output = output;
         recording.hits += 1;
         self.changed.store(true, Ordering::Release);
-        let breakpoint = arrival.first && state.breakpoints.contains(&arrival.point.pipeline);
-        let pause = breakpoint
-            || match state.mode {
-                Mode::Step => true,
-                Mode::Within(depth) => arrival.depth <= depth,
-                Mode::Run | Mode::Stop => false,
-            };
-        if !pause {
+        if !state.waits_at(arrival) {
             return Ok(());
         }
         state.variables = variables();
@@ -1004,7 +1039,7 @@ impl Controller {
             state = self.wait(state);
         }
         if state.mode == Mode::Stop {
-            return Err(stopped());
+            return Err(ShellError::Interrupted { span: arrival.span });
         }
         Ok(())
     }
@@ -1068,17 +1103,30 @@ impl Command for Tap {
         else {
             return Ok(input);
         };
-        let signals = engine_state.signals().clone();
-        let (output, data) = if site.prints && is_program_output(&input) {
-            self.print(engine_state, stack, input)?
-        } else {
-            record(input, call.head, signals)?
-        };
         let arrival = Arrival {
             point: site.point,
             first: site.first,
             depth: stack.recursion_count,
             span: call.head,
+        };
+        let copy = Copy {
+            span: call.head,
+            signals: engine_state.signals().clone(),
+            // What the run shows where it waits has to be read now. Where it
+            // doesn't wait, the copy is made as the data flows, so a closure
+            // before the tap runs only as often as the script asks.
+            publish: (!self.controller.would_wait(arrival)?).then(|| Publish {
+                controller: self.controller.clone(),
+                point: site.point,
+            }),
+        };
+        // A program's output that would have gone to the screen, had this
+        // tap not taken it, goes to the screen.
+        let (output, data) = if is_program_output(&input) && engine::to_screen(engine_state, stack)
+        {
+            self.print(engine_state, stack, input)?
+        } else {
+            copy.record(input)?
         };
         self.controller.arrive(arrival, output, || {
             variables(engine_state, stack, self.first_var)
@@ -1088,8 +1136,7 @@ impl Command for Tap {
 }
 
 impl Tap {
-    /// Shows a program's output that ends a pipeline whose value nothing
-    /// uses, where it would have shown had no tap come after the program.
+    /// Shows a program's output where the script shows what it prints.
     fn print(
         &self,
         engine_state: &EngineState,
@@ -1121,11 +1168,7 @@ fn is_program_output(input: &PipelineData) -> bool {
     )
 }
 
-fn output(
-    value: Value,
-    truncated: bool,
-    metadata: Option<nu_protocol::PipelineMetadata>,
-) -> Output {
+fn output(value: Value, truncated: bool, metadata: Option<PipelineMetadata>) -> Output {
     Output {
         value: Arc::new(value),
         truncated,
@@ -1134,81 +1177,214 @@ fn output(
     }
 }
 
-/// Keeps a copy of the start of `input` and gives back the same data: the
-/// first [`RECORD_LIMIT`] rows of a list or [`BYTE_LIMIT`] bytes of a
-/// stream, which the tap reads now, followed by the rest as it comes. A
-/// program's output passes untouched, since reading it here would lose
-/// the program's exit code, and a list's errors pass as values.
-///
-/// # Errors
-///
-/// Fails when reading a byte stream fails.
-fn record(
-    input: PipelineData,
+/// How a tap copies what passes it.
+struct Copy {
     span: Span,
     signals: Signals,
-) -> Result<(Output, PipelineData), ShellError> {
-    Ok(match input {
-        PipelineData::Empty => (output(Value::nothing(span), false, None), input),
-        PipelineData::Value(value, metadata) => {
-            let (copy, truncated) = capped(&value);
-            (
-                output(copy, truncated, metadata.clone()),
-                PipelineData::Value(value, metadata),
-            )
-        }
-        PipelineData::ListStream(stream, metadata) => {
-            let list_span = stream.span();
-            let mut rest = stream.into_iter();
-            let head: Vec<Value> = rest.by_ref().take(RECORD_LIMIT).collect();
-            let next = rest.next();
-            let truncated = next.is_some();
-            let copy = Value::list(head.clone(), list_span);
-            let stream =
-                ListStream::new(head.into_iter().chain(next).chain(rest), list_span, signals);
-            (
-                output(copy, truncated, metadata.clone()),
-                PipelineData::list_stream(stream, metadata),
-            )
-        }
-        PipelineData::ByteStream(stream, metadata)
-            if matches!(stream.source(), ByteStreamSource::Child(_)) =>
-        {
-            (
-                output(Value::nothing(span), false, metadata.clone()),
-                PipelineData::byte_stream(stream, metadata),
-            )
-        }
-        PipelineData::ByteStream(stream, metadata) => {
-            let stream_span = stream.span();
-            let kind = stream.type_();
-            let Some(mut reader) = stream.reader() else {
-                return Ok((
-                    output(Value::nothing(span), false, metadata),
-                    PipelineData::empty(),
-                ));
+    /// Where to record a stream's copy once it is made, for a copy made as
+    /// the stream flows; `None` reads the copy at once.
+    publish: Option<Publish>,
+}
+
+impl Copy {
+    /// Keeps a copy of the start of `input` and gives back the same data:
+    /// the first [`RECORD_LIMIT`] rows of a list or [`BYTE_LIMIT`] bytes of
+    /// a stream, followed by the rest as it comes. A program's output
+    /// passes untouched, since reading it here would lose the program's
+    /// exit code, and a list's errors pass as values.
+    ///
+    /// # Errors
+    ///
+    /// Fails when reading a byte stream at once fails.
+    fn record(self, input: PipelineData) -> Result<(Output, PipelineData), ShellError> {
+        let span = self.span;
+        Ok(match input {
+            PipelineData::Empty => (output(Value::nothing(span), false, None), input),
+            PipelineData::Value(value, metadata) => {
+                let (copy, truncated) = capped(&value);
+                (
+                    output(copy, truncated, metadata.clone()),
+                    PipelineData::Value(value, metadata),
+                )
+            }
+            PipelineData::ListStream(stream, metadata) => self.list(stream, metadata),
+            PipelineData::ByteStream(stream, metadata)
+                if matches!(stream.source(), ByteStreamSource::Child(_)) =>
+            {
+                (
+                    output(Value::nothing(span), false, metadata.clone()),
+                    PipelineData::byte_stream(stream, metadata),
+                )
+            }
+            PipelineData::ByteStream(stream, metadata) => self.bytes(stream, metadata)?,
+        })
+    }
+
+    fn list(
+        self,
+        stream: ListStream,
+        metadata: Option<PipelineMetadata>,
+    ) -> (Output, PipelineData) {
+        let span = stream.span();
+        let mut rest = stream.into_iter();
+        let (copy, truncated, items): (_, _, Box<dyn Iterator<Item = Value> + Send>) =
+            match self.publish {
+                Some(publish) => (
+                    Vec::new(),
+                    true,
+                    Box::new(FlowingList {
+                        rest,
+                        kept: Vec::new(),
+                        publish: Some((publish, span, metadata.clone())),
+                    }),
+                ),
+                None => {
+                    let head: Vec<Value> = rest.by_ref().take(RECORD_LIMIT).collect();
+                    let next = rest.next();
+                    let truncated = next.is_some();
+                    (
+                        head.clone(),
+                        truncated,
+                        Box::new(head.into_iter().chain(next).chain(rest)),
+                    )
+                }
             };
-            let mut head = Vec::new();
-            (&mut reader)
-                .take(BYTE_LIMIT as u64 + 1)
-                .read_to_end(&mut head)
-                .map_err(|err| {
-                    ShellError::Io(nu_protocol::shell_error::io::IoError::new(
-                        err,
-                        stream_span,
-                        None,
-                    ))
-                })?;
-            let truncated = head.len() > BYTE_LIMIT;
-            let copy = bytes_value(&head[..head.len().min(BYTE_LIMIT)], kind, stream_span);
-            let stream =
-                ByteStream::read(Cursor::new(head).chain(reader), stream_span, signals, kind);
-            (
-                output(copy, truncated, metadata.clone()),
-                PipelineData::byte_stream(stream, metadata),
-            )
+        (
+            output(Value::list(copy, span), truncated, metadata.clone()),
+            PipelineData::list_stream(ListStream::new(items, span, self.signals), metadata),
+        )
+    }
+
+    fn bytes(
+        self,
+        stream: ByteStream,
+        metadata: Option<PipelineMetadata>,
+    ) -> Result<(Output, PipelineData), ShellError> {
+        let span = stream.span();
+        let kind = stream.type_();
+        let Some(mut reader) = stream.reader() else {
+            return Ok((
+                output(Value::nothing(span), false, metadata),
+                PipelineData::empty(),
+            ));
+        };
+        let (copy, truncated, rest): (_, _, Box<dyn Read + Send>) = match self.publish {
+            Some(publish) => (
+                Vec::new(),
+                true,
+                Box::new(FlowingBytes {
+                    rest: reader,
+                    kept: Vec::new(),
+                    kind,
+                    publish: Some((publish, span, metadata.clone())),
+                }),
+            ),
+            None => {
+                let mut head = Vec::new();
+                (&mut reader)
+                    .take(BYTE_LIMIT as u64 + 1)
+                    .read_to_end(&mut head)
+                    .map_err(|err| ShellError::Io(IoError::new(err, span, None)))?;
+                let truncated = head.len() > BYTE_LIMIT;
+                let copy = head[..head.len().min(BYTE_LIMIT)].to_vec();
+                (copy, truncated, Box::new(Cursor::new(head).chain(reader)))
+            }
+        };
+        Ok((
+            output(bytes_value(&copy, kind, span), truncated, metadata.clone()),
+            PipelineData::byte_stream(ByteStream::read(rest, span, self.signals, kind), metadata),
+        ))
+    }
+}
+
+/// Where a copy made as a stream flows goes once made.
+struct Publish {
+    controller: Arc<Controller>,
+    point: Point,
+}
+
+impl Publish {
+    fn send(self, output: Output) {
+        self.controller.update(self.point, output);
+    }
+}
+
+/// A list that keeps a copy of its first [`RECORD_LIMIT`] items as they
+/// pass, and records it when it has them, when the list ends, or when
+/// nothing wants more of it, as after `first 3`.
+struct FlowingList<I> {
+    rest: I,
+    kept: Vec<Value>,
+    publish: Option<(Publish, Span, Option<PipelineMetadata>)>,
+}
+
+impl<I> FlowingList<I> {
+    fn send(&mut self, truncated: bool) {
+        if let Some((publish, span, metadata)) = self.publish.take() {
+            let copy = Value::list(std::mem::take(&mut self.kept), span);
+            publish.send(output(copy, truncated, metadata));
         }
-    })
+    }
+}
+
+impl<I: Iterator<Item = Value>> Iterator for FlowingList<I> {
+    type Item = Value;
+
+    fn next(&mut self) -> Option<Value> {
+        let item = self.rest.next();
+        if self.publish.is_some() {
+            match &item {
+                Some(value) if self.kept.len() < RECORD_LIMIT => self.kept.push(value.clone()),
+                Some(_) => self.send(true),
+                None => self.send(false),
+            }
+        }
+        item
+    }
+}
+
+impl<I> Drop for FlowingList<I> {
+    fn drop(&mut self) {
+        self.send(true);
+    }
+}
+
+/// Bytes that keep a copy of their first [`BYTE_LIMIT`] as they pass, and
+/// record it as [`FlowingList`] does.
+struct FlowingBytes<R> {
+    rest: R,
+    kept: Vec<u8>,
+    kind: ByteStreamType,
+    publish: Option<(Publish, Span, Option<PipelineMetadata>)>,
+}
+
+impl<R> FlowingBytes<R> {
+    fn send(&mut self, truncated: bool) {
+        if let Some((publish, span, metadata)) = self.publish.take() {
+            let copy = bytes_value(&self.kept, self.kind, span);
+            publish.send(output(copy, truncated, metadata));
+        }
+    }
+}
+
+impl<R: Read> Read for FlowingBytes<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.rest.read(buffer)?;
+        if self.publish.is_some() {
+            let room = BYTE_LIMIT - self.kept.len();
+            self.kept.extend_from_slice(&buffer[..read.min(room)]);
+            if read == 0 || read > room {
+                self.send(read > room);
+            }
+        }
+        Ok(read)
+    }
+}
+
+impl<R> Drop for FlowingBytes<R> {
+    fn drop(&mut self) {
+        self.send(true);
+    }
 }
 
 /// Bytes as the value they read as: text or binary.
@@ -1669,6 +1845,8 @@ mod tests {
         let sources = [
             "1.. | first 3",
             "1.. | each { $in * 2 } | first 3",
+            "1.. | each { |x| print $x; $x } | first 3",
+            "[a] | each { |x| do { ^echo $x } }\n'done'",
             "[1 2 3] | each { $in + 1 }",
             "[1 2] | each { |x| $in | describe }",
             "def f [] { if true { return 5 }; 6 }\nf",
@@ -1715,14 +1893,104 @@ mod tests {
 
     #[test]
     fn a_programs_output_that_nothing_uses_still_shows() {
-        let run = start_script("do { ^echo hi }\n'done'");
+        let sources = [
+            ("do { ^echo hi }\n'done'", &["hi", "done"][..]),
+            (
+                "for x in [1 2] { do { ^echo $x } }\n'done'",
+                &["1", "2", "done"],
+            ),
+            ("if true { do { ^echo hi } }\n'done'", &["hi", "done"]),
+        ];
+        for (source, expected) in sources {
+            let run = start_script(source);
 
+            assert_eq!(finish(&run), Ending::Done, "{source}");
+
+            let shown = shown(&run.events);
+            assert_eq!(shown.len(), expected.len(), "{source}: {shown:?}");
+            for (shown, expected) in shown.iter().zip(expected) {
+                assert!(shown.contains(expected), "{source}: {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_copied_as_it_flows_holds_what_was_taken() {
+        let run = start_script("1.. | each { $in * 2 } | first 3");
+
+        finish(&run);
+
+        let copy = run.controller.recording(at(0, 2)).expect("recorded");
+        assert!(copy.output.truncated);
+        assert_eq!(
+            *copy.output.value,
+            Value::test_list(vec![
+                Value::test_int(2),
+                Value::test_int(4),
+                Value::test_int(6)
+            ])
+        );
+    }
+
+    #[test]
+    fn a_script_with_only_main_subcommands_runs_the_one_named() {
+        let snapshot = crate::engine::test_snapshot();
+        let source = "def 'main build' [] { 'built' }\ndef 'main test' [] { 'tested' }";
+
+        let run = start(Launch {
+            snapshot: &snapshot,
+            path: &path(),
+            source,
+            arguments: "build",
+        })
+        .expect("parses");
+
+        assert!(run.script.has_main);
         assert_eq!(finish(&run), Ending::Done);
-
         let shown = shown(&run.events);
-        assert_eq!(shown.len(), 2, "{shown:?}");
-        assert!(shown[0].contains("hi"), "{shown:?}");
-        assert!(shown[1].contains("done"), "{shown:?}");
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].contains("built"), "{shown:?}");
+    }
+
+    #[test]
+    fn a_block_that_no_longer_compiles_gets_its_pipelines_back() {
+        let snapshot = crate::engine::test_snapshot();
+        let first_block = snapshot.engine_state.num_blocks();
+        let mut working_set = StateWorkingSet::new(&snapshot.engine_state);
+        let source = "def f [] { if true { [1] | length } }\nf";
+        let (block, mut walked) = parse_script(&mut working_set, &path(), source).expect("parses");
+        let any_command = working_set.find_decl(b"echo").expect("echo");
+        let mut top = Arc::unwrap_or_clone(block);
+        let mut originals = instrument(&mut working_set, &mut top, &walked, any_command);
+        let body = working_set
+            .find_decl(b"f")
+            .and_then(|decl| working_set.get_decl(decl).block_id())
+            .expect("f has a body");
+        let inner = walked.sites[0].block.expect("the if's body");
+        let tapped = working_set.get_block(inner).pipelines[0].elements.len();
+
+        // `f`'s body has no taps of its own, so those inside it go.
+        let restored = Compiler {
+            working_set: &mut working_set,
+            top: &mut top,
+            first_block,
+            walked: &mut walked,
+        }
+        .restore(&mut originals, Some(body));
+
+        assert!(restored);
+        assert_eq!(tapped, 5);
+        assert_eq!(working_set.get_block(inner).pipelines[0].elements.len(), 2);
+        assert!(
+            walked.script.pipelines[0]
+                .tapped
+                .iter()
+                .all(|tapped| !tapped)
+        );
+        assert!(
+            originals.contains_key(&None),
+            "the top block keeps its taps"
+        );
     }
 
     #[test]
