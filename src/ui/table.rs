@@ -10,10 +10,11 @@ use gpui::base::TextSelection;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::hover_card::HoverCard;
 use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui::component::popover::Popover;
 use gpui::component::{Icon, Selectable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, Hsla,
+    Anchor, AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, Pixels, Render, ScrollStrategy, SharedString, Size,
     StatefulInteractiveElement as _, Styled, TextRun, UniformListScrollHandle, WeakEntity, Window,
@@ -108,13 +109,6 @@ struct Explorer {
     above: Vec<TableView>,
 }
 
-/// A panel open below a table.
-enum Panel {
-    /// A Value Checklist, and its display column.
-    Checklist(usize, Entity<ChecklistView>),
-    Pivot(Entity<PivotView>),
-}
-
 /// One table block.
 pub struct TableView {
     id: BlockId,
@@ -166,8 +160,11 @@ pub struct TableView {
     /// The open Cell Inspector, and the cell it shows as (data row,
     /// display column).
     inspector: Option<((usize, usize), Entity<CellInspector>)>,
-    /// The panel open below the table, if any.
-    panel: Option<Panel>,
+    /// The Value Checklist open under a header's funnel, and its display
+    /// column.
+    checklist: Option<(usize, Entity<ChecklistView>)>,
+    /// The Pivot Builder, when open below the table.
+    pivot: Option<Entity<PivotView>>,
     /// Whether it shows a Stage's output with Stages after it, so a row
     /// can be traced through them.
     traceable: bool,
@@ -270,7 +267,8 @@ impl TableView {
             picture: false,
             cap: None,
             inspector: None,
-            panel: None,
+            checklist: None,
+            pivot: None,
             traceable: false,
             origin_cell: None,
             snapshot: None,
@@ -798,7 +796,8 @@ impl TableView {
         cx.notify();
     }
 
-    /// Whether the table draws a result's list, which panels can refine.
+    /// Whether the table draws a result's list, which a Value Checklist or
+    /// the Pivot Builder can refine.
     fn listed(&self) -> bool {
         self.refinable
             && self.table.kind == TableKind::List
@@ -833,19 +832,15 @@ impl TableView {
 
     /// The display column whose Value Checklist is open.
     fn checklist_column(&self) -> Option<usize> {
-        match &self.panel {
-            Some(Panel::Checklist(column, _)) => Some(*column),
-            Some(Panel::Pivot(_)) | None => None,
-        }
+        self.checklist.as_ref().map(|(column, _)| *column)
     }
 
-    /// Opens the Value Checklist of a display column, or closes it when it
-    /// is open there already.
-    fn toggle_checklist(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.checklist_column();
-        self.panel = None;
+    /// Opens the Value Checklist of a display column under its funnel, in
+    /// place of any other column's, with the search field focused.
+    fn open_checklist(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.checklist = None;
         cx.notify();
-        if open == Some(column) || !self.checkable(column) {
+        if !self.checkable(column) {
             return;
         }
         let Some(value) = self.value.clone() else {
@@ -853,19 +848,35 @@ impl TableView {
         };
         let name = self.column_name(column);
         let view = cx.new(|cx| ChecklistView::new(value, name, window, cx));
-        cx.subscribe(&view, |this, _, event: &ChecklistEvent, cx| match event {
-            ChecklistEvent::Close => this.close_panel(cx),
-            ChecklistEvent::Refine(refinement) => cx.emit(TableEvent::Refine(refinement.clone())),
+        cx.subscribe(&view, |this, _, event: &ChecklistEvent, cx| {
+            this.close_checklist(cx);
+            if let ChecklistEvent::Refine(refinement) = event {
+                cx.emit(TableEvent::Refine(refinement.clone()));
+            }
         })
         .detach();
-        self.panel = Some(Panel::Checklist(column, view));
+        view.read(cx).search_focus(cx).focus(window, cx);
+        self.checklist = Some((column, view));
+    }
+
+    fn close_checklist(&mut self, cx: &mut Context<Self>) {
+        self.checklist = None;
+        cx.notify();
+    }
+
+    /// Closes the Value Checklist if it is `column`'s: a click on another
+    /// column's funnel may have opened that one first.
+    fn close_checklist_at(&mut self, column: usize, cx: &mut Context<Self>) {
+        if self.checklist_column() == Some(column) {
+            self.close_checklist(cx);
+        }
     }
 
     /// Opens the Pivot Builder, grouping by `first` from the start; with no
     /// column to start from, closes it when it is open already.
     fn toggle_pivot(&mut self, first: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let open = matches!(self.panel, Some(Panel::Pivot(_)));
-        self.panel = None;
+        let open = self.pivot.is_some();
+        self.pivot = None;
         cx.notify();
         if (open && first.is_none()) || !self.pivotable() {
             return;
@@ -875,15 +886,15 @@ impl TableView {
         };
         let view = cx.new(|cx| PivotView::new(value, first, window, cx));
         cx.subscribe(&view, |this, _, event: &PivotEvent, cx| match event {
-            PivotEvent::Close => this.close_panel(cx),
+            PivotEvent::Close => this.close_pivot(cx),
             PivotEvent::Refine(refinement) => cx.emit(TableEvent::Refine(refinement.clone())),
         })
         .detach();
-        self.panel = Some(Panel::Pivot(view));
+        self.pivot = Some(view);
     }
 
-    fn close_panel(&mut self, cx: &mut Context<Self>) {
-        self.panel = None;
+    fn close_pivot(&mut self, cx: &mut Context<Self>) {
+        self.pivot = None;
         cx.notify();
     }
 
@@ -998,7 +1009,7 @@ impl TableView {
                     .item(
                         PopupMenuItem::new("Value Checklist").on_click(move |_, window, cx| {
                             let _ = checklist
-                                .update(cx, |this, cx| this.toggle_checklist(column, window, cx));
+                                .update(cx, |this, cx| this.open_checklist(column, window, cx));
                         }),
                     )
                     .item(PopupMenuItem::new("Frequency").on_click({
@@ -1543,6 +1554,54 @@ impl TableView {
             .into_any_element()
     }
 
+    /// A header's funnel, which drops its column's Value Checklist down under
+    /// it. With funnels turned off, only the open checklist's column has one,
+    /// for the checklist to hang from.
+    fn funnel(
+        &self,
+        column: usize,
+        funnels: bool,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.checklist.as_ref().filter(|(at, _)| *at == column);
+        if !funnels && open.is_none() {
+            return None;
+        }
+        let this = cx.entity().downgrade();
+        let checklist = open.map(|(_, view)| view.clone());
+        let focus = checklist
+            .as_ref()
+            .map(|view| view.read(cx).search_focus(cx));
+        let trigger = Button::new(("funnel", column))
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(gpui::assets::IconName::Funnel))
+            .text_color(match open {
+                Some(_) => look.palette.accent,
+                None => look.palette.muted,
+            })
+            .tooltip("Filter by value");
+        Some(
+            Popover::new(("checklist", column))
+                .anchor(Anchor::TopLeft)
+                .open(checklist.is_some())
+                .on_open_change(move |open, window, cx| {
+                    let _ = this.update(cx, |this, cx| match open {
+                        true => this.open_checklist(column, window, cx),
+                        false => this.close_checklist_at(column, cx),
+                    });
+                })
+                .when_some(focus, |this, focus| this.track_focus(&focus))
+                .trigger(trigger)
+                .content(move |_, _, _| match &checklist {
+                    Some(view) => view.clone().into_any_element(),
+                    None => div().into_any_element(),
+                })
+                .into_any_element(),
+        )
+    }
+
     fn render_header(&self, look: &Look, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = &look.palette;
         let this = cx.entity().downgrade();
@@ -1585,36 +1644,32 @@ impl TableView {
                         this.border_l(px(rule.weight)).border_color(palette.border)
                     })
                     .cursor_pointer()
-                    .when(funnels && self.checkable(column), |this| {
-                        let open = checklist == Some(column);
-                        let group: SharedString = format!("header-{column}").into();
-                        this.relative().group(group.clone()).child(
-                            div()
-                                .id(("funnel", column))
-                                .absolute()
-                                .right_0()
-                                .top_0()
-                                .bottom_0()
-                                .px_1()
-                                .flex()
-                                .items_center()
-                                .bg(palette.band)
-                                .text_color(if open { palette.accent } else { palette.muted })
-                                .when(!open, |this| {
-                                    this.invisible().group_hover(group, |this| this.visible())
-                                })
-                                .child(Icon::new(gpui::assets::IconName::Funnel).xsmall())
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.toggle_checklist(column, window, cx);
-                                    }),
-                                ),
-                        )
-                    })
+                    .when_some(
+                        self.checkable(column)
+                            .then(|| self.funnel(column, funnels, look, cx))
+                            .flatten(),
+                        |this, funnel| {
+                            let group: SharedString = format!("header-{column}").into();
+                            this.relative().group(group.clone()).child(
+                                div()
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .flex()
+                                    .items_center()
+                                    .bg(palette.band)
+                                    .when(checklist != Some(column), |this| {
+                                        this.invisible().group_hover(group, |this| this.visible())
+                                    })
+                                    .child(funnel),
+                            )
+                        },
+                    )
                     .child({
                         let label = div().whitespace_nowrap().child(text.clone());
+                        // The profile card would cover the column's open checklist.
+                        let profiled = profiled && checklist != Some(column);
                         match column.checked_sub(index).filter(|_| profiled) {
                             Some(data_column) => {
                                 let this = this.clone();
@@ -2384,10 +2439,7 @@ impl Render for TableView {
                     .as_ref()
                     .map(|(_, inspector)| inspector.clone()),
             )
-            .children(self.panel.as_ref().map(|panel| match panel {
-                Panel::Checklist(_, view) => view.clone().into_any_element(),
-                Panel::Pivot(view) => view.clone().into_any_element(),
-            }))
+            .children(self.pivot.clone())
     }
 }
 

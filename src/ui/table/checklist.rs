@@ -1,6 +1,7 @@
 //! The Value Checklist: a column's distinct values with their counts, to
-//! check and uncheck, and for ordered values a range. Apply writes the
-//! `where` that keeps them, as a Refinement.
+//! check and uncheck, and for ordered values a range, in a menu dropped
+//! down from the column's funnel. Apply writes the `where` that keeps them,
+//! as a Refinement.
 
 use std::sync::Arc;
 
@@ -11,9 +12,9 @@ use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::{Disableable as _, Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    Task, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement, Render, StatefulInteractiveElement as _,
+    Styled, Subscription, Task, Window, div, px,
 };
 use nu_protocol::Value;
 
@@ -25,11 +26,13 @@ use crate::ui::Look;
 const SHOWN: usize = 200;
 /// The lines of values shown before the list scrolls.
 const SHOWN_LINES: f32 = 10.0;
+/// The menu's width, in multiples of the font size.
+const WIDTH_EMS: f32 = 24.0;
 
 /// What the checklist asks of its table.
 #[derive(Clone, Debug)]
 pub enum ChecklistEvent {
-    /// The person closed it.
+    /// The person cancelled it.
     Close,
     /// The person applied it.
     Refine(Refinement),
@@ -47,7 +50,6 @@ struct Counted {
 pub struct ChecklistView {
     /// The column, or `None` for a list of plain values.
     column: Option<String>,
-    title: SharedString,
     counted: Option<Counted>,
     search: Entity<InputState>,
     low: Entity<InputState>,
@@ -108,7 +110,6 @@ impl ChecklistView {
             let _ = this.update_in(cx, |this, window, cx| this.show(distinct, window, cx));
         });
         Self {
-            title: column.clone().unwrap_or_else(|| "values".into()).into(),
             column,
             counted: None,
             search,
@@ -117,6 +118,20 @@ impl ChecklistView {
             _subscriptions: subscriptions,
             _count: count,
         }
+    }
+
+    /// The search field's focus, which the menu gives the keyboard to when
+    /// it opens, so typing narrows the list.
+    ///
+    /// # Arguments
+    ///
+    /// * `cx` - The app.
+    ///
+    /// # Returns
+    ///
+    /// The search field's focus handle.
+    pub fn search_focus(&self, cx: &App) -> FocusHandle {
+        self.search.read(cx).focus_handle(cx)
     }
 
     fn show(&mut self, distinct: Distinct, window: &mut Window, cx: &mut Context<Self>) {
@@ -154,6 +169,16 @@ impl ChecklistView {
             .collect()
     }
 
+    /// Asks for the rows in the column's order, or its reverse.
+    fn sort(&mut self, descending: bool, cx: &mut Context<Self>) {
+        if let Some(column) = self.column.clone() {
+            cx.emit(ChecklistEvent::Refine(Refinement::Sort {
+                column,
+                descending,
+            }));
+        }
+    }
+
     /// Checks or unchecks every value the search matches.
     fn check_matching(&mut self, checked: bool, cx: &mut Context<Self>) {
         let matching = self.matching(cx);
@@ -187,75 +212,178 @@ impl ChecklistView {
         }));
     }
 
-    fn render_range(&self, look: &Look, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The menu row that sorts the rows by the column, or in reverse.
+    fn render_sort(
+        &self,
+        descending: bool,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (id, icon, label) = match descending {
+            false => (
+                "checklist-sort",
+                IconName::ArrowUpNarrowWide,
+                "Sort ascending",
+            ),
+            true => (
+                "checklist-sort-descending",
+                IconName::ArrowDownWideNarrow,
+                "Sort descending",
+            ),
+        };
         div()
+            .id(id)
             .flex()
             .items_center()
             .gap_2()
-            .child(div().text_color(look.palette.muted).child("From"))
-            .child(div().w(px(140.)).child(Input::new(&self.low).small()))
-            .child(div().text_color(look.palette.muted).child("to"))
-            .child(div().w(px(140.)).child(Input::new(&self.high).small()))
+            .px_1()
+            .py(px(3.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|this| this.bg(look.palette.band))
+            .child(Icon::new(icon).xsmall().text_color(look.palette.muted))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.sort(descending, cx)))
+    }
+
+    /// The range's ends, either left empty for no limit.
+    fn render_range(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.low).xsmall()),
+            )
+            .child("to")
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.high).xsmall()),
+            )
             .child(
                 Button::new("checklist-range")
                     .ghost()
                     .xsmall()
-                    .label("Keep range")
+                    .label("Keep")
                     .tooltip("Write `where` that keeps values in this range")
                     .on_click(cx.listener(|this, _, _, cx| this.keep_range(cx))),
             )
     }
 
-    fn render_values(
-        &self,
-        matching: &[usize],
-        look: &Look,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    /// "Select all", for the values the search matches, then those values,
+    /// each with how many rows hold it.
+    fn render_values(&self, matching: &[usize], look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let palette = &look.palette;
         let Some(counted) = &self.counted else {
-            return div().into_any_element();
+            return div()
+                .text_color(palette.muted)
+                .child("Counting values...")
+                .into_any_element();
+        };
+        let (all, some) = selection(&counted.checked, matching);
+        let rows: usize = matching
+            .iter()
+            .map(|&index| counted.distinct.choices[index].count)
+            .sum();
+        let count = |count: usize| {
+            div()
+                .flex_shrink_0()
+                .text_color(palette.faint)
+                .child(count.to_string())
         };
         let hidden = matching.len().saturating_sub(SHOWN);
         div()
-            .id("checklist-values")
             .flex()
             .flex_col()
-            .max_h(look.line_height() * SHOWN_LINES)
-            .overflow_y_scroll()
-            .children(matching.iter().take(SHOWN).map(|&index| {
-                let choice = &counted.distinct.choices[index];
+            .gap_1()
+            .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .pb_1()
+                    .border_b_1()
+                    .border_color(palette.border)
                     .child(
-                        Checkbox::new(("value", index))
-                            .checked(counted.checked[index])
-                            .label(choice.shown.clone())
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                if let Some(counted) = &mut this.counted {
-                                    counted.checked[index] = *checked;
-                                }
-                                cx.notify();
-                            })),
+                        div().flex_1().min_w_0().child(
+                            Checkbox::new("checklist-all")
+                                .checked(all)
+                                .indeterminate(some)
+                                .label("Select all")
+                                .disabled(matching.is_empty())
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.check_matching(*checked, cx);
+                                })),
+                        ),
                     )
-                    .child(
+                    .child(count(rows)),
+            )
+            .child(
+                div()
+                    .id("checklist-values")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .max_h(look.line_height() * SHOWN_LINES)
+                    .overflow_y_scroll()
+                    .children(matching.iter().take(SHOWN).map(|&index| {
+                        let choice = &counted.distinct.choices[index];
                         div()
-                            .text_color(palette.faint)
-                            .child(choice.count.to_string()),
-                    )
-            }))
-            .when(hidden > 0, |this| {
-                this.child(
-                    div()
-                        .text_color(palette.faint)
-                        .italic()
-                        .child(format!("{hidden} more values; search to find them")),
-                )
-            })
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().flex_1().min_w_0().overflow_hidden().child(
+                                    Checkbox::new(("value", index))
+                                        .checked(counted.checked[index])
+                                        .label(choice.shown.clone())
+                                        .on_click(cx.listener(
+                                            move |this, checked: &bool, _, cx| {
+                                                if let Some(counted) = &mut this.counted {
+                                                    counted.checked[index] = *checked;
+                                                }
+                                                cx.notify();
+                                            },
+                                        )),
+                                ),
+                            )
+                            .child(count(choice.count))
+                    }))
+                    .when(hidden > 0, |this| {
+                        this.child(
+                            div()
+                                .text_color(palette.faint)
+                                .italic()
+                                .child(format!("{hidden} more values; search to find them")),
+                        )
+                    }),
+            )
             .into_any_element()
     }
+}
+
+/// Whether every value the search matches is checked, and whether only
+/// some are, which "Select all" shows as a dash.
+///
+/// # Arguments
+///
+/// * `checked` - Whether each value is checked, by place.
+/// * `matching` - The places of the values the search matches.
+///
+/// # Returns
+///
+/// (all checked, some but not all checked); both false when none match.
+fn selection(checked: &[bool], matching: &[usize]) -> (bool, bool) {
+    let on = matching.iter().filter(|&&index| checked[index]).count();
+    (
+        on > 0 && on == matching.len(),
+        on > 0 && on < matching.len(),
+    )
 }
 
 impl Render for ChecklistView {
@@ -264,97 +392,56 @@ impl Render for ChecklistView {
         let palette = &look.palette;
         let matching = self.matching(cx);
         let among = self.among();
-        let summary = match &self.counted {
-            None => "Counting values...".to_string(),
-            Some(counted) => {
-                let rows: usize = counted
-                    .distinct
-                    .choices
-                    .iter()
-                    .map(|choice| choice.count)
-                    .sum();
-                let checked = counted.checked.iter().filter(|checked| **checked).count();
-                format!(
-                    "{checked} of {} values checked \u{00b7} {rows} rows",
-                    counted.distinct.choices.len()
-                )
-            }
-        };
         let ranged = self
             .counted
             .as_ref()
             .is_some_and(|counted| counted.distinct.range.is_some());
+        let rule = || div().h(px(1.)).bg(palette.border);
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .p_2()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(palette.accent.opacity(0.6))
-            .bg(palette.surface)
+            .w(look.font_size * WIDTH_EMS)
             .text_size(look.font_size * 0.86)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(IconName::Funnel)
-                            .xsmall()
-                            .text_color(palette.accent),
-                    )
-                    .child(
-                        div()
-                            .text_color(palette.ink)
-                            .child(format!("Values of {}", self.title)),
-                    )
-                    .child(div().flex_1().text_color(palette.muted).child(summary))
-                    .child(
-                        Button::new("checklist-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Close))
-                            .tooltip("Close")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChecklistEvent::Close))),
-                    ),
-            )
-            .when(ranged, |this| this.child(self.render_range(&look, cx)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.search).small()))
-                    .child(
-                        Button::new("checklist-all")
-                            .ghost()
-                            .xsmall()
-                            .label("All")
-                            .tooltip("Check every value the search finds")
-                            .on_click(cx.listener(|this, _, _, cx| this.check_matching(true, cx))),
-                    )
-                    .child(
-                        Button::new("checklist-none")
-                            .ghost()
-                            .xsmall()
-                            .label("None")
-                            .tooltip("Uncheck every value the search finds")
-                            .on_click(cx.listener(|this, _, _, cx| this.check_matching(false, cx))),
-                    ),
-            )
+            .text_color(palette.ink)
+            .when(self.column.is_some(), |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(self.render_sort(false, &look, cx))
+                        .child(self.render_sort(true, &look, cx)),
+                )
+                .child(rule())
+            })
+            .when(ranged, |this| {
+                this.child(div().text_color(palette.muted).child("Keep a range"))
+                    .child(self.render_range(cx))
+                    .child(rule())
+            })
+            .child(Input::new(&self.search).xsmall())
             .child(self.render_values(&matching, &look, cx))
+            .child(rule())
+            .child(
+                div()
+                    .text_color(palette.muted)
+                    .child(among.as_ref().map_or_else(
+                        || "Uncheck a value to leave its rows out".to_string(),
+                        Refinement::label,
+                    )),
+            )
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .justify_end()
                     .gap_2()
-                    .child(div().flex_1().text_color(palette.muted).child(
-                        among.as_ref().map_or_else(
-                            || "Uncheck a value to leave its rows out".to_string(),
-                            Refinement::label,
-                        ),
-                    ))
+                    .child(
+                        Button::new("checklist-cancel")
+                            .ghost()
+                            .xsmall()
+                            .label("Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChecklistEvent::Close))),
+                    )
                     .child(
                         Button::new("checklist-apply")
                             .primary()
@@ -369,5 +456,20 @@ impl Render for ChecklistView {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_all_follows_the_values_the_search_matches() {
+        let checked = [true, false, true, true];
+
+        assert_eq!(selection(&checked, &[0, 2, 3]), (true, false));
+        assert_eq!(selection(&checked, &[0, 1]), (false, true));
+        assert_eq!(selection(&checked, &[1]), (false, false));
+        assert_eq!(selection(&checked, &[]), (false, false));
     }
 }

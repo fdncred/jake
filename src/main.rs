@@ -20,6 +20,8 @@ gpui::assets::icon_assets!(
     ExtraIcons,
     [
         ArrowDownToLine,
+        ArrowDownWideNarrow,
+        ArrowUpNarrowWide,
         BookOpen,
         Bot,
         Braces,

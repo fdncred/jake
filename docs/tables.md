@@ -75,11 +75,12 @@ choice, so it holds as you pick one Stage after another. A table drawn with
 ## Value Checklists
 
 Hover a header of an Entry's result and click its funnel, or right-click the
-header and pick **Value Checklist**, to list the column's distinct values
-with how many rows hold each, most common first. Numbers, sizes, durations
-and dates are listed lowest first, with a range above them.
+header and pick **Value Checklist**. A menu drops down from the funnel, as a
+spreadsheet's filter does, listing the column's distinct values with how
+many rows hold each, most common first. Numbers, sizes, durations and dates
+are listed lowest first, with a range above them.
 
-<img src="images/value-checklist.png" width="1150" alt="The Value Checklist of the type column with dir unchecked">
+<img src="images/value-checklist.png" width="1150" alt="The Value Checklist dropped down from the type column's funnel, with dir unchecked">
 
 Uncheck the values whose rows you don't want and click **Apply**. jake
 writes the shorter of two `where`s, so unchecking one value of many stays
@@ -90,17 +91,22 @@ ls | where type in [file symlink]
 ls | where type not-in [dir]
 ```
 
-For a range, edit **From** and **to**, leave either empty for no limit, and
-click **Keep range** or press Enter:
+For a range, edit its two ends under **Keep a range**, leave either empty
+for no limit, and click **Keep** or press Enter:
 
 ```nu
 ls | where size >= 1kb and size <= 10kb
 ```
 
-The search field narrows the list, and **All** and **None** check or
-uncheck what it finds. At most 200 values are listed at once; search for the
-rest. When some rows lack the column, the code reads it as `type?`, so those
-rows don't stop the `where`.
+The search field has the keyboard as the menu opens, so typing narrows the
+list, and **Select all** checks or unchecks what it finds; it shows a dash
+when only some are checked. At most 200 values are listed at once; search
+for the rest. When some rows lack the column, the code reads it as `type?`,
+so those rows don't stop the `where`.
+
+**Sort ascending** and **Sort descending** at the top write `sort-by type`
+or `sort-by type --reverse`. **Cancel**, Escape or a click outside the menu
+closes it without writing anything.
 
 Turn the funnels off with **Settings > Features > Column Funnels**; the
 header menu still opens the checklist.
