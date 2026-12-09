@@ -259,6 +259,7 @@ impl DesignerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.commit(window, cx);
         let at = dropped.unwrap_or_else(|| {
             self.nodes.last().map_or_else(
                 || row_place(0),
@@ -273,8 +274,16 @@ impl DesignerView {
         let added = self.nodes.len() - 1;
         let added = self.reorder(Some(added));
         self.reset();
-        self.select(added, window, cx);
+        self.pick(added, window, cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Removes the picked box. Pressing its close button picked it, after
+    /// [`Self::settle`] took in any edit that moved it.
+    fn remove_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.selected {
+            self.remove(index, window, cx);
+        }
     }
 
     fn remove(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -288,9 +297,25 @@ impl DesignerView {
         cx.notify();
     }
 
+    /// Takes the editor's text into the box being edited before a click acts
+    /// on another, and says where box `index` is afterwards: the edit can
+    /// split its box into several, or take it away when emptied, and `None`
+    /// means box `index` was the one taken away.
+    fn settle(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let edited = self.selected;
+        let before = self.nodes.len();
+        self.commit(window, cx);
+        shifted(index, edited, before, self.nodes.len())
+    }
+
     /// Picks a box: its text goes in the editor, and what it passed on, if
     /// it ran, shows below.
-    fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(node) = self.nodes.get(index) else {
             return;
         };
@@ -344,7 +369,7 @@ impl DesignerView {
             node.at.x += px((NODE_WIDTH + GAP) * after as f32);
         }
         self.reset();
-        self.select(index, window, cx);
+        self.pick(index, window, cx);
     }
 
     /// Puts the boxes in order from left to right, which is the pipeline's
@@ -616,14 +641,20 @@ impl DesignerView {
                     .icon(Icon::new(IconName::Play))
                     .label("Run")
                     .tooltip("Run the Stages one at a time on a copy of the Session")
-                    .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.commit(window, cx);
+                        this.run(cx);
+                    })),
             )
             .children(held.then(|| {
                 Button::new("designer-run-held")
                     .small()
                     .label("Run Held Stage")
                     .tooltip("Run the Stage that waits, and the rest, for real")
-                    .on_click(cx.listener(|this, _, _, cx| this.run_held(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.commit(window, cx);
+                        this.run_held(cx);
+                    }))
             }))
             .child(
                 Button::new("designer-apply")
@@ -631,7 +662,8 @@ impl DesignerView {
                     .small()
                     .label("Apply to Prompt")
                     .tooltip("Put this pipeline in the Prompt Editor")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.commit(window, cx);
                         cx.emit(DesignerEvent::Apply(this.source()));
                     })),
             )
@@ -852,8 +884,11 @@ impl DesignerView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.take_hold(index, event, cx);
-                    this.select(index, window, cx);
+                    if let Some(index) = this.settle(index, window, cx) {
+                        this.take_hold(index, event, cx);
+                        this.pick(index, window, cx);
+                        this.input.update(cx, |input, cx| input.focus(window, cx));
+                    }
                 }),
             )
             .child(
@@ -883,9 +918,9 @@ impl DesignerView {
                             .xsmall()
                             .icon(Icon::new(IconName::Close))
                             .tooltip("Remove this Stage")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove(index, window, cx)
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.remove_picked(window, cx)),
+                            ),
                     ),
             )
             .child(
@@ -904,6 +939,18 @@ struct Line {
     from: Point<Pixels>,
     to: Point<Pixels>,
     carrying: Option<Instant>,
+}
+
+/// Where box `index` is after the edit to box `edited` was taken in, which
+/// took the boxes from `before` to `after`: the boxes past an edited one
+/// move along by as many as it grew, and `None` means box `index` was the
+/// edited one, emptied and taken away.
+fn shifted(index: usize, edited: Option<usize>, before: usize, after: usize) -> Option<usize> {
+    match edited {
+        Some(edited) if edited < index => (index + after).checked_sub(before),
+        Some(edited) if edited == index && after < before => None,
+        Some(_) | None => Some(index),
+    }
 }
 
 /// The order of boxes whose left edges are at `lefts`, from left to right;
@@ -1111,6 +1158,23 @@ mod tests {
         assert_eq!(start, from);
         assert_eq!(end, to);
         assert_eq!(middle, point(px(60.), px(40.)));
+    }
+
+    #[test]
+    fn a_box_moves_along_by_what_the_edit_before_it_added_or_took() {
+        let split_before = shifted(3, Some(1), 4, 6);
+        let emptied_before = shifted(3, Some(1), 4, 3);
+        let emptied_itself = shifted(1, Some(1), 4, 3);
+        let split_itself = shifted(1, Some(1), 4, 5);
+        let edited_after = shifted(1, Some(2), 4, 6);
+        let none_edited = shifted(2, None, 4, 4);
+
+        assert_eq!(split_before, Some(5));
+        assert_eq!(emptied_before, Some(2));
+        assert_eq!(emptied_itself, None);
+        assert_eq!(split_itself, Some(1));
+        assert_eq!(edited_after, Some(1));
+        assert_eq!(none_edited, Some(2));
     }
 
     #[test]

@@ -389,13 +389,13 @@ mod snapshot {
         }
     }
 
-    /// Clicks at each point `JAKE_SNAPSHOT_CLICKS` gives, as `x,y;x,y` in
-    /// window coordinates, with the left button or, for `x,y,right`, the
-    /// right one; `x,y,hover` only moves the mouse there, and
-    /// `x,y,althover` does with alt held. It waits after each for what it
-    /// starts.
-    async fn clicks(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
-        let Ok(spec) = std::env::var("JAKE_SNAPSHOT_CLICKS") else {
+    /// Clicks at each point the environment variable `name` gives, as
+    /// `x,y;x,y` in window coordinates, with the left button or, for
+    /// `x,y,right`, the right one; `x,y,hover` only moves the mouse there,
+    /// and `x,y,althover` does with alt held. It waits after each for what
+    /// it starts.
+    async fn clicks(handle: WindowHandle<Root>, name: &str, cx: &mut gpui::AsyncApp) {
+        let Ok(spec) = std::env::var(name) else {
             return;
         };
         for click in spec.split(';') {
@@ -460,13 +460,15 @@ mod snapshot {
         // Following the newest window, a click opens the window the drag
         // is for, so the clicks go first.
         if std::env::var("JAKE_SNAPSHOT_WINDOW").is_ok_and(|which| which == "last") {
-            clicks(handle, cx).await;
+            clicks(handle, "JAKE_SNAPSHOT_CLICKS", cx).await;
             drag(newest(handle, cx), cx).await;
         } else {
             drag(handle, cx).await;
-            clicks(handle, cx).await;
+            clicks(handle, "JAKE_SNAPSHOT_CLICKS", cx).await;
         }
         type_keys(handle, cx).await;
+        // Clicks after the keys, such as on a box after editing another.
+        clicks(handle, "JAKE_SNAPSHOT_LATER_CLICKS", cx).await;
     }
 
     pub fn start(handle: WindowHandle<Root>, workspace: Entity<Workspace>, cx: &mut App) {
