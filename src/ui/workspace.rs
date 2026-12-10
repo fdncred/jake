@@ -2041,6 +2041,8 @@ impl Workspace {
         // block's padding and rail, and room for the scrollbar.
         let panel = if self.scope.is_some() {
             px(super::scope::WIDTH)
+        } else if self.sources.is_some() {
+            px(super::sources::WIDTH)
         } else {
             px(0.)
         };

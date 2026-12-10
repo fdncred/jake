@@ -1508,7 +1508,9 @@ impl TableView {
                         cx.stop_propagation();
                         let explorer = this.explorer.is_some();
                         let double_click = cx.global::<Look>().nested_double_click;
-                        match Press::of(event, nested, explorer, double_click) {
+                        let secondary = event.modifiers.secondary(cx);
+                        let clicks = event.click_count;
+                        match Press::of(clicks, secondary, nested, explorer, double_click) {
                             Press::Open => this.open_nested(row, column, cx),
                             Press::Inspect => this.inspect(row, column, window, cx),
                             Press::Select => this.start_selection(
@@ -1851,26 +1853,27 @@ enum Press {
 }
 
 impl Press {
-    /// What `event` does on a cell.
+    /// What a press does on a cell.
     ///
     /// # Arguments
     ///
-    /// * `event` - The press.
+    /// * `clicks` - How many clicks it makes in a row.
+    /// * `secondary` - Whether cmd is held, or ctrl off macOS, which opens a
+    ///   nested value whatever `double_click` is.
     /// * `nested` - Whether the cell holds a list or record.
     /// * `explorer` - Whether the table is an Explorer's, which opens a nested
     ///   value at one click.
     /// * `double_click` - What the settings make a double-click on a nested
-    ///   value do. cmd-click opens one whatever it is.
+    ///   value do.
     fn of(
-        event: &MouseDownEvent,
+        clicks: usize,
+        secondary: bool,
         nested: bool,
         explorer: bool,
         double_click: NestedDoubleClick,
     ) -> Self {
-        let double = event.click_count == 2;
-        let opens = explorer
-            || event.modifiers.platform
-            || (double && double_click == NestedDoubleClick::Open);
+        let double = clicks == 2;
+        let opens = explorer || secondary || (double && double_click == NestedDoubleClick::Open);
         match (nested && opens, double && !explorer) {
             (true, _) => Self::Open,
             (false, true) => Self::Inspect,
@@ -2708,26 +2711,10 @@ mod tests {
         assert_eq!(view.summary(), "5 rows \u{00b7} 2 columns");
     }
 
-    /// A left press with `clicks` clicks, cmd held when `platform`.
-    fn press(clicks: usize, platform: bool) -> MouseDownEvent {
-        MouseDownEvent {
-            button: MouseButton::Left,
-            position: gpui::Point::default(),
-            modifiers: gpui::Modifiers {
-                platform,
-                ..gpui::Modifiers::default()
-            },
-            click_count: clicks,
-            first_mouse: false,
-        }
-    }
-
     #[test]
     fn a_double_click_on_a_nested_value_follows_the_setting() {
-        let double = press(2, false);
-
-        let inspected = Press::of(&double, true, false, NestedDoubleClick::Inspect);
-        let opened = Press::of(&double, true, false, NestedDoubleClick::Open);
+        let inspected = Press::of(2, false, true, false, NestedDoubleClick::Inspect);
+        let opened = Press::of(2, false, true, false, NestedDoubleClick::Open);
 
         assert_eq!(inspected, Press::Inspect);
         assert_eq!(opened, Press::Open);
@@ -2735,26 +2722,18 @@ mod tests {
 
     #[test]
     fn a_double_click_on_a_plain_value_inspects_it_either_way() {
-        let double = press(2, false);
-
         for choice in NestedDoubleClick::ALL {
-            assert_eq!(Press::of(&double, false, false, choice), Press::Inspect);
+            assert_eq!(Press::of(2, false, false, false, choice), Press::Inspect);
         }
     }
 
     #[test]
     fn cmd_click_and_an_explorer_open_a_nested_value_at_one_click() {
-        let click = press(1, false);
-        let cmd_click = press(1, true);
-
         for choice in NestedDoubleClick::ALL {
-            assert_eq!(Press::of(&cmd_click, true, false, choice), Press::Open);
-            assert_eq!(Press::of(&click, true, true, choice), Press::Open);
-            assert_eq!(Press::of(&click, true, false, choice), Press::Select);
-            assert_eq!(
-                Press::of(&press(2, false), false, true, choice),
-                Press::Select
-            );
+            assert_eq!(Press::of(1, true, true, false, choice), Press::Open);
+            assert_eq!(Press::of(1, false, true, true, choice), Press::Open);
+            assert_eq!(Press::of(1, false, true, false, choice), Press::Select);
+            assert_eq!(Press::of(2, false, false, true, choice), Press::Select);
         }
     }
 

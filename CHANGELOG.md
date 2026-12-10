@@ -40,6 +40,7 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 ### Fixed
 
 - Scrolling the Command Search list also scrolled the Transcript under it.
+- On Windows and Linux, ctrl-click on a list or record in a drawn table started a selection, and only the Windows or Super key opened the value. Ctrl-click now opens it as its own Block, as cmd-click does on macOS.
 - `open` of a SQLite file and `stor open` showed one line of text. Like any custom value, a database now shows as `nu` prints it, a record of its tables, while `$ans.last` keeps the database itself for `query db`. A Stage, a Live Entry and `print` show one the same way.
 - `rm` failed with "the current nu executable was not built with feature `trash_support`" when your config sets `rm.always_trash = true`, and `rm --trash` failed always. jake's Nushell now has trash support, as `nu` does.
 - On macOS, closing a window by its close button printed `handling active status change for window ...: window not found` in the terminal jake started from. The window had closed before news of it losing focus arrived; nothing was wrong, and jake no longer prints it.

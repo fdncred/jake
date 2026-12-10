@@ -18,7 +18,7 @@ use super::{Look, MonoText as _};
 use crate::sources::{Listing, Section, Source};
 
 /// How wide the panel is.
-const WIDTH: f32 = 380.;
+pub const WIDTH: f32 = 380.;
 
 /// How far each level of the tree is indented.
 const INDENT: f32 = 14.;
