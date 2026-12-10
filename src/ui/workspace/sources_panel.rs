@@ -40,7 +40,7 @@ impl Workspace {
                 &panel,
                 window,
                 |this, _, event: &SourcesEvent, window, cx| match event {
-                    SourcesEvent::Insert(text) => this.editor.update(cx, |editor, cx| {
+                    SourcesEvent::Insert(text) => this.caret().update(cx, |editor, cx| {
                         editor.insert(text, window, cx);
                         editor.focus(window, cx);
                     }),

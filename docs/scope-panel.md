@@ -17,8 +17,9 @@ changed, and a click on it folds the section.
 
 The filter field at the top lists only names containing what you type.
 
-Click a row to insert it into the prompt: `$x` for a variable, `$env.NAME`
-for an environment variable, or the name of a module or overlay.
+Click a row to insert it into the prompt, or into the Entry you are editing:
+`$x` for a variable, `$env.NAME` for an environment variable, or the name of
+a module or overlay.
 
 The panel follows the Session, so [Reruns](notebooks.md) change it too.
 [Live Entries](live-entries.md) and [Probes](stages.md) run on copies of the

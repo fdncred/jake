@@ -9,23 +9,25 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use gpui::assets::IconName;
+use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::notification::Notification;
-use gpui::component::{Selectable as _, WindowExt as _};
+use gpui::component::{Sizable as _, WindowExt as _};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, IntoElement, ParentElement, PathPromptOptions,
-    Styled, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement,
+    PathPromptOptions, Styled, Subscription, Window, div,
 };
 use nu_protocol::Value;
 use nu_protocol::engine::StateWorkingSet;
 use nuon::ToNuonConfig;
 
-use super::compare::PickBar;
+use super::rewind::Edit;
 use super::{BlockView, Entry, EntryKind, EntryState, Workspace, highlight_lines};
 use crate::copy::{self, Conversion};
 use crate::engine::{Snapshot, Status};
 use crate::format::Formatter;
 use crate::model::{Block, Body, EntryId, Line};
 use crate::notebook::{self, Notebook, Output, SavedEntry, Shown};
+use crate::ui::editor::{PromptEditor, PromptEvent};
 use crate::ui::text::TextKind;
 use crate::ui::{Look, icon_button};
 
@@ -50,6 +52,40 @@ impl Outdated {
     }
 }
 
+/// An Entry being edited where it stands.
+pub(super) struct Editing {
+    entry: EntryId,
+    /// Drawn in place of the Entry's source.
+    editor: Entity<PromptEditor>,
+    /// Whether this editor, not the prompt, had the keyboard last.
+    has_caret: bool,
+    _events: Subscription,
+}
+
+impl Editing {
+    /// The editor, to draw in the Entry.
+    pub(super) fn editor(&self) -> AnyElement {
+        self.editor.clone().into_any_element()
+    }
+}
+
+/// What Enter will do in an Entry being edited.
+///
+/// # Arguments
+///
+/// * `after` - How many Entries come after it, which run again with it.
+/// * `idle` - Whether nothing runs, since Enter does nothing until then.
+fn enter_hint(after: usize, idle: bool) -> String {
+    if !idle {
+        return "Enter works once nothing is running".into();
+    }
+    match after {
+        0 => "Enter runs it again in its place".into(),
+        1 => "Enter runs it again, then the Entry after it".into(),
+        after => format!("Enter runs it again, then the {after} Entries after it"),
+    }
+}
+
 /// Entries running again, one at a time.
 #[derive(Default)]
 pub(super) struct Reruns {
@@ -57,6 +93,8 @@ pub(super) struct Reruns {
     running: Option<EntryId>,
     /// The ones after it, in order.
     queue: VecDeque<EntryId>,
+    /// The Entry whose edit they run again for.
+    edited: Option<EntryId>,
 }
 
 /// A Block as a notebook, Markdown or an agent keeps it, read on the UI
@@ -245,8 +283,7 @@ impl Workspace {
         let id = entry.id;
         vec![
             icon_button(("edit", id.0), IconName::Pencil)
-                .selected(self.editing == Some(id))
-                .tooltip("Edit in the prompt; Enter runs it again with the Entries after it")
+                .tooltip("Edit here; Enter runs it again with the Entries after it")
                 .on_click(cx.listener(move |this, _, window, cx| this.edit_entry(id, window, cx)))
                 .into_any_element(),
             icon_button(("rerun", id.0), IconName::RotateCcw)
@@ -268,26 +305,94 @@ impl Workspace {
         )
     }
 
-    /// Puts an Entry's source in the prompt to edit; Enter runs it again.
+    /// The edit under way in an Entry, if it is the one being edited.
+    pub(super) fn editing_of(&self, entry: EntryId) -> Option<&Editing> {
+        self.editing
+            .as_ref()
+            .filter(|editing| editing.entry == entry)
+    }
+
+    /// The editor that had the keyboard last, which what is inserted from a
+    /// panel goes to: the one in an Entry being edited, or the prompt.
+    pub(super) fn caret(&self) -> &Entity<PromptEditor> {
+        match &self.editing {
+            Some(editing) if editing.has_caret => &editing.editor,
+            Some(_) | None => &self.editor,
+        }
+    }
+
+    /// Every editor: the prompt, and the one in an Entry being edited.
+    pub(super) fn editors(&self) -> impl Iterator<Item = &Entity<PromptEditor>> {
+        std::iter::once(&self.editor).chain(self.editing.as_ref().map(|editing| &editing.editor))
+    }
+
+    /// Notes which editor has the keyboard: the one in an Entry being
+    /// edited, or the prompt.
+    pub(super) fn editing_has_caret(&mut self, has_caret: bool) {
+        if let Some(editing) = &mut self.editing {
+            editing.has_caret = has_caret;
+        }
+    }
+
+    /// Turns an Entry's source into an editor where it stands.
     fn edit_entry(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.position(entry) else {
+        self.stop_editing(window, cx);
+        let (Some(index), Some(snapshot)) = (self.position(entry), self.snapshot.clone()) else {
             return;
         };
-        let source = self.entries[index].source_text.to_string();
-        self.editing = Some(entry);
-        self.set_prompt(&source, window, cx);
+        let source = self.entries[index].source_text.clone();
+        let editor = cx.new(|cx| PromptEditor::in_place(&source, snapshot, window, cx));
+        let events = cx.subscribe_in(
+            &editor,
+            window,
+            move |this, _, event, window, cx| match event {
+                PromptEvent::Submit(source) => this.submit_edit(source, window, cx),
+                PromptEvent::Changed => this.remeasure(entry),
+                PromptEvent::Focused => this.editing_has_caret(true),
+                PromptEvent::Cancel => this.stop_editing(window, cx),
+            },
+        );
+        // The list drops what scrolls out of sight, and the keyboard with
+        // it, unless it knows what can hold the keyboard there.
+        let keeps = Some(editor.focus_handle(cx));
+        self.list.splice_focusable(index..index + 1, [keeps]);
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        self.editing = Some(Editing {
+            entry,
+            editor,
+            has_caret: true,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Lets go of the Entry being edited, leaving it as it was, and gives
+    /// the keyboard back to the prompt when the edit had it.
+    fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.take() else {
+            return;
+        };
+        if let Some(index) = self.position(editing.entry) {
+            self.list.splice(index..index + 1, 1);
+        }
+        if editing.has_caret {
+            self.editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+        }
         cx.notify();
     }
 
     /// Runs the Entry being edited with its new source, and the Entries
-    /// after it. Returns `false` when no Entry is being edited.
-    pub(super) fn submit_edit(&mut self, source: String, cx: &mut Context<Self>) -> bool {
-        let Some(entry) = self.editing.take() else {
-            return false;
-        };
-        let source = source.trim_end().to_string();
-        self.rerun_from(entry, Some(source), true, cx);
-        true
+    /// after it. While something else runs it does nothing, as
+    /// [`Self::editing_hint`] says.
+    fn submit_edit(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.idle() {
+            return;
+        }
+        if let Some(entry) = self.editing.as_ref().map(|editing| editing.entry) {
+            self.stop_editing(window, cx);
+            self.rerun_from(entry, Some(source.trim_end().to_string()), true, cx);
+        }
     }
 
     /// Runs every Entry again, from the first.
@@ -303,7 +408,7 @@ impl Workspace {
 
     /// Runs `entry` again in its place, with `source` when it was edited,
     /// then with `and_after` the Entries after it, one at a time.
-    fn rerun_from(
+    pub(super) fn rerun_from(
         &mut self,
         entry: EntryId,
         source: Option<String>,
@@ -313,8 +418,16 @@ impl Workspace {
         let Some(index) = self.position(entry) else {
             return;
         };
+        let now = self.now();
+        let first = &mut self.entries[index];
+        let source = source.filter(|source| *source != first.source_text);
+        self.reruns.edited = source.as_ref().map(|_| entry);
         if let Some(source) = source {
-            self.entries[index].source_text = source.into();
+            let replaced = std::mem::replace(&mut first.source_text, source.into());
+            first.edits.get_or_insert_default().push(Edit {
+                replaced,
+                before: now,
+            });
         }
         let queue: VecDeque<EntryId> = if and_after {
             self.entries[index..]
@@ -359,7 +472,18 @@ impl Workspace {
         {
             self.selected_table = None;
         }
+        let now = self.now();
         let shown = &mut self.entries[index];
+        if shown.outdated == Some(Outdated::Waiting) {
+            // What an Entry above changed stays when an edit of this one is
+            // taken back.
+            for edit in shown.edits.iter_mut().flatten() {
+                edit.before.clone_from(&now);
+            }
+        }
+        if shown.state.went_well() || self.reruns.edited == Some(entry) {
+            shown.broken_by = self.reruns.edited;
+        }
         shown.start(self.prompt.clone(), self.snapshot.clone());
         shown.effects = None;
         shown.live = None;
@@ -370,8 +494,10 @@ impl Workspace {
         shown.result = None;
         shown.watchable = false;
         shown.outdated = None;
+        shown.rewound = None;
         let source = shown.source_text.to_string();
         self.reruns.running = Some(entry);
+        self.rewound_to = None;
         self.engine.eval_unrecorded(entry, source);
         self.list.remeasure_items(index..index + 1);
         self.start_ticker(cx);
@@ -397,36 +523,34 @@ impl Workspace {
         }
     }
 
-    /// Forgets the Entries waiting to run again and the one being edited,
-    /// as Clear and Restart do.
-    pub(super) fn drop_reruns(&mut self) {
+    /// Forgets the Entries waiting to run again, the edit under way and the
+    /// Entry rewound to, as Clear and Restart do.
+    pub(super) fn drop_reruns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reruns = Reruns::default();
-        self.editing = None;
+        self.rewound_to = None;
+        self.stop_editing(window, cx);
     }
 
-    /// The line above the prompt while an Entry is being edited.
-    pub(super) fn editing_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let entry = self.editing?;
+    /// What stands in an Entry's header in place of its buttons while it is
+    /// edited: what Enter will do, and Cancel.
+    pub(super) fn editing_hint(&self, entry: EntryId, cx: &mut Context<Self>) -> AnyElement {
         let after = self.kept_entries().filter(|later| later.id > entry).count();
-        let hint = match after {
-            0 => "Enter runs it again in its place".into(),
-            1 => "Enter runs it again, then the Entry after it".into(),
-            after => format!("Enter runs it again, then the {after} Entries after it").into(),
-        };
-        self.pick_bar(
-            PickBar {
-                id: "edit-cancel",
-                doing: "Editing",
-                entry,
-                hint,
-            },
-            |this, window, cx| {
-                this.editing = None;
-                this.editor
-                    .update(cx, |editor, cx| editor.set_text("", window, cx));
-            },
-            cx,
-        )
+        let look = cx.global::<Look>();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_color(look.palette.muted)
+            .child(div().text_color(look.palette.accent).child("Editing"))
+            .child(enter_hint(after, self.idle()))
+            .child(
+                Button::new("edit-cancel")
+                    .ghost()
+                    .xsmall()
+                    .label("Cancel")
+                    .on_click(cx.listener(|this, _, window, cx| this.stop_editing(window, cx))),
+            )
+            .into_any_element()
     }
 
     /// The Session, or `None` with a warning while nushell starts, since
@@ -589,7 +713,7 @@ impl Workspace {
 
     /// Fills the Transcript with a notebook's Entries.
     fn show_notebook(&mut self, entries: Vec<Opened>, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_transcript(cx);
+        self.clear_transcript(window, cx);
         for Opened {
             source,
             lines,
@@ -678,5 +802,21 @@ mod tests {
 
         assert_eq!(output, Output::Markdown("# Title".into()));
         assert_eq!(shown, Shown::Markdown("# Title".into()));
+    }
+
+    #[test]
+    fn the_hint_says_what_enter_runs_and_when_it_waits() {
+        let hints = [(0, true), (1, true), (3, true), (3, false)]
+            .map(|(after, idle)| enter_hint(after, idle));
+
+        assert_eq!(
+            hints,
+            [
+                "Enter runs it again in its place",
+                "Enter runs it again, then the Entry after it",
+                "Enter runs it again, then the 3 Entries after it",
+                "Enter works once nothing is running",
+            ]
+        );
     }
 }

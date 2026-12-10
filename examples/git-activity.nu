@@ -2,10 +2,10 @@
 # Who has been busy in a git repository, and on which days of the week.
 # It reads the git checkout it runs in, such as jake's own.
 #
-# In jake, from jake's folder, type `nu examples/git-activity.nu` in the prompt
+# In jake, from jake's folder, type `run examples/git-activity.nu` in the prompt
 # without pressing Enter, and press cmd-shift-g. The Pipeline Designer opens
-# the script to debug. Press Debug, then Step. Enter would run it as `nu`
-# does instead.
+# the script to debug. Press Debug, then Step. Enter would run it without
+# stopping instead.
 #
 # Things to try:
 # - The `git` box is an external command, so its stripe has its own color.

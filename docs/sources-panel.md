@@ -17,8 +17,9 @@ It has four sections, each shown when it has something in it:
 - **stor**: the tables of the in-memory database `stor` keeps.
 - **Dataframes**: the variables that hold a polars dataframe or lazyframe.
 
-Click a row to insert its code into the prompt. A chevron shows a row's
-parts, and a click on a section heading folds the section.
+Click a row to insert its code into the prompt, or into the Entry you are
+editing. A chevron shows a row's parts, and a click on a section heading
+folds the section.
 
 ```nu
 open orders.csv

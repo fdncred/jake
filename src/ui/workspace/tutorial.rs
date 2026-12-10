@@ -27,7 +27,11 @@ impl Workspace {
                 self.tutorial = Some((opened, view.downgrade()));
                 cx.subscribe_in(&view, window, |this, _, event, window, cx| {
                     match event {
-                        TutorialEvent::Try(source) => this.set_prompt(source, window, cx),
+                        TutorialEvent::Try(source) => {
+                            this.leave_agent_call();
+                            this.set_prompt(source, window, cx);
+                            cx.notify();
+                        }
                         TutorialEvent::SetUp => this.set_up_practice(window, cx),
                     }
                     window.activate_window();

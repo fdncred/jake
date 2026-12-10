@@ -553,25 +553,28 @@ let rate = 0.2
 open orders.nuon | select item price | first 4 | insert tax {|order| $order.price * $rate }
 ```
 
-The tax should be 25%. Click **Edit**, the pencil, on the first Entry. Change
-`0.2` to `0.25` and press Enter. jake runs it again in its place, and then
-the Entry after it.
+The tax should be 25%. Click **Edit**, the pencil, on the `let rate` Entry,
+and its line becomes an editor. Change `0.2` to `0.25` there and press Enter.
+jake runs it again in its place, then the Entry after it, and the tax in the
+table goes up.
 
-Now break something.
+Now break it. Click **Edit** on the same Entry, change `0.25` to
+`"a quarter"`, with the quotes, and press Enter. The table turns into an
+error, because a price can't be multiplied by text.
 
-```nu
-let rate = "a quarter"
-```
+Click **Rewind**, the double arrow, on that Entry. It takes your last edit
+back. The line says `let rate = 0.25` again, jake runs both Entries again,
+and the table returns. Click **Rewind** once more to take back the first edit
+too, and the rate is `0.2`.
 
-Click **Rewind**, the double arrow, on that Entry. The Session goes back to
-how it was before the mistake, and `$rate` is a number again.
+Rewind swaps one idea for another. To keep both, branch. Click **Branch from
+Here**, the forked line, on the table's Entry. A second jake window opens, set
+up as this one was just before the table ran, so `$rate` is already `0.2`.
 
-```nu
-$rate
-```
-
-**Branch from Here**, the forked line, opens a second window from that point.
-You can try another idea there and leave this one alone.
+In the second window, type `let rate = 0.1` and press Enter. Then press Up
+until the table's pipeline comes back, and press Enter. Now one window has
+the tax at 20% and the other at 10%, and a variable you change in one stays
+the same in the other. Close the second window when you're done.
 
 To keep your work, press cmd-shift-s to save the Transcript as a notebook.
 Then press cmd-shift-o and pick the file to see it come back. Opening it runs
@@ -595,19 +598,26 @@ big-orders 200
 
 It now works like any other command, with Tab, Signature Help and `help`.
 
-Commands you want to keep go in a script, a file ending in `.nu`. The
-practice folder has one with two bugs in it. Put this in the prompt, and
-press cmd-shift-g instead of Enter.
+Commands you want to keep go in a script, a file ending in `.nu`, and `run`
+runs it. This one should name two big spenders, Kofi and Ana.
+
+```nu
+run find-the-bug.nu
+```
+
+The list is empty, because the script has two bugs. Put the same line in the
+prompt again, and press cmd-shift-g this time instead of Enter.
 
 ```nu unfinished
-nu find-the-bug.nu
+run find-the-bug.nu
 ```
 
 The designer opens the script as a graph. Click **Debug**, then **Step**, and
 watch how many rows pass each dot. The box where the count drops too far
 holds the first bug. Click a dot to see its rows, and a box to change it.
 
-The report should name two big spenders, Kofi and Ana.
+**Save** writes your fixes to the script. Run it again, and the list names
+Kofi and Ana.
 
 More in [Debugging a script](designer.md#debugging-a-script).
 

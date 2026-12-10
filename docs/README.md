@@ -34,9 +34,9 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
   `compare` for two files of any formats.
 - [Questions and the Explorer](questions-and-explorer.md): `input`,
   `input list` and `explore`.
-- [Notebooks](notebooks.md): rerunning and editing Entries in place,
-  rewinding the Session, branching a second window, and saving the
-  Transcript.
+- [Notebooks](notebooks.md): rerunning and editing Entries in place, taking
+  edits back, rewinding the Session, branching a second window, and saving
+  the Transcript.
 - [The Scope Panel](scope-panel.md): the Session's variables, modules and
   environment.
 - [The Sources Panel](sources-panel.md): data files, SQLite tables, `stor`
@@ -69,7 +69,7 @@ features on. Each says at its top how to start it and what to try.
 
 Run the first five with `source` in jake, from jake's folder.
 `live-sensor.nu` runs in a terminal beside jake. The last four are for the
-debugger. Type `nu examples/<script>.nu` in the prompt and press
+debugger. Type `run examples/<script>.nu` in the prompt and press
 cmd-shift-g instead of Enter.
 
 ## Inside jake

@@ -1,10 +1,10 @@
 #!/usr/bin/env nu
 # Which items in a small shop are running low, and what restocking them costs.
 #
-# In jake, from jake's folder, type `nu examples/restock.nu` in the prompt
+# In jake, from jake's folder, type `run examples/restock.nu` in the prompt
 # without pressing Enter, and press cmd-shift-g. The Pipeline Designer opens
-# the script to debug. Press Debug, then Step. Enter would run it as `nu`
-# does instead.
+# the script to debug. Press Debug, then Step. Enter would run it without
+# stopping instead.
 #
 # Things to try:
 # - Debug, then Step Over line by line. The Code pane marks each line as the

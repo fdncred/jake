@@ -29,7 +29,7 @@ impl Workspace {
             let subscription =
                 cx.subscribe_in(&panel, window, |this, _, event: &ScopeEvent, window, cx| {
                     match event {
-                        ScopeEvent::Insert(text) => this.editor.update(cx, |editor, cx| {
+                        ScopeEvent::Insert(text) => this.caret().update(cx, |editor, cx| {
                             editor.insert(text, window, cx);
                             editor.focus(window, cx);
                         }),
@@ -55,14 +55,16 @@ impl Workspace {
         let Some(after) = self.snapshot.clone() else {
             return;
         };
-        let before = self
-            .entries
-            .iter()
-            .rev()
-            // A rewind changes the Session as an Entry does.
-            .filter(|entry| matches!(entry.kind, EntryKind::Pipeline | EntryKind::Rewind))
-            .find(|entry| matches!(entry.state, EntryState::Done { .. }))
-            .and_then(|entry| entry.snapshot.clone());
+        let last_run = || {
+            self.entries
+                .iter()
+                .rev()
+                .filter(|entry| entry.kind == EntryKind::Pipeline)
+                .find(|entry| matches!(entry.state, EntryState::Done { .. }))
+                .and_then(|entry| entry.snapshot.as_ref())
+        };
+        // A rewind changes the Session as an Entry does.
+        let before = self.before_rewind().or_else(last_run).cloned();
         let Some(open) = self.scope.as_mut() else {
             return;
         };

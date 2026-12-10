@@ -36,7 +36,7 @@ impl Workspace {
         let id = entry.id;
         Some(
             icon_button(("branch", id.0), IconName::GitBranch)
-                .tooltip("Branch from here: a new window on the Session as it was before this ran")
+                .tooltip("Branch from here: try something else in a second window, from just before this ran")
                 .on_click(cx.listener(move |this, _, window, cx| this.branch_from(id, window, cx)))
                 .into_any_element(),
         )

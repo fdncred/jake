@@ -112,6 +112,18 @@ enum EntryState {
 }
 
 impl EntryState {
+    /// Whether the Entry finished without an error.
+    fn went_well(self) -> bool {
+        matches!(
+            self,
+            Self::Done {
+                status: Status::Done,
+                exit_code: 0,
+                ..
+            }
+        )
+    }
+
     /// Where an Entry stands that went well and took `duration`.
     fn done(duration: Duration) -> Self {
         Self::Done {
@@ -135,9 +147,6 @@ enum EntryKind {
     /// window whose Session, as it was before the pipeline ran, this
     /// window's started from.
     Branch,
-    /// The Session made as it was before an Entry ran. Its snapshot is the
-    /// Session as it was before the rewind, until the rewind is undone.
-    Rewind,
 }
 
 /// An engine thread a workspace takes over.
@@ -198,6 +207,14 @@ struct Entry {
     /// Whether it goes Live, watching its directory, once it has run, as a
     /// file opened from outside jake does.
     watch_when_done: bool,
+    /// Set once the Session was rewound to before it ran.
+    rewound: Option<rewind::Rewound>,
+    /// What its edits replaced, oldest first, which Rewind puts back. `None`
+    /// until it is edited, and empty once every edit is taken back.
+    edits: Option<Vec<rewind::Edit>>,
+    /// The Entry whose edit this one last ran again for while it still went
+    /// well, so if it fails now, that edit broke it.
+    broken_by: Option<EntryId>,
     /// Whether an agent sent it.
     from_agent: bool,
     /// Whether its tables show nested values inside their cells, once the
@@ -242,6 +259,9 @@ impl Entry {
             ran_in: None,
             origin: None,
             watch_when_done: false,
+            rewound: None,
+            edits: None,
+            broken_by: None,
             from_agent: false,
             nesting: None,
         }
@@ -361,8 +381,11 @@ pub struct Workspace {
     pending_join: Option<join::PendingJoin>,
     /// Entries running again, one at a time.
     reruns: notebook::Reruns,
-    /// The Entry whose source the prompt is editing.
-    editing: Option<EntryId>,
+    /// The Entry being edited where it stands.
+    editing: Option<notebook::Editing>,
+    /// The Entry the Session was rewound to before, until an Entry runs or
+    /// the rewind is undone.
+    rewound_to: Option<EntryId>,
     /// The open Scope Panel.
     scope: Option<scope_panel::OpenScope>,
     /// The Sources Panel, while it is open.
@@ -434,12 +457,13 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe(&editor, |this, _, event: &PromptEvent, cx| match event {
                 PromptEvent::Submit(source) => {
-                    if !this.submit_agent_edit(source, cx) && !this.submit_edit(source.clone(), cx)
-                    {
+                    if !this.submit_agent_edit(source, cx) {
                         this.run(source.clone(), cx);
                     }
                 }
                 PromptEvent::Changed => this.schedule_analysis(cx),
+                PromptEvent::Focused => this.editing_has_caret(false),
+                PromptEvent::Cancel => {}
             }),
             cx.observe_window_appearance(window, |this, window, cx| {
                 if this.settings.theme == ThemeChoice::System {
@@ -475,6 +499,7 @@ impl Workspace {
             pending_join: None,
             reruns: notebook::Reruns::default(),
             editing: None,
+            rewound_to: None,
             scope: None,
             sources: None,
             tutorial: None,
@@ -598,7 +623,7 @@ impl Workspace {
             EngineEvent::Prompt(prompt) => {
                 self.prompt = *prompt;
             }
-            EngineEvent::Clear => self.clear_transcript(cx),
+            EngineEvent::Clear => self.clear_transcript(window, cx),
             // `exit` in a branch closes its window and leaves the rest.
             EngineEvent::Quit(_) if self.branched => window.remove_window(),
             EngineEvent::Quit(code) => {
@@ -693,8 +718,10 @@ impl Workspace {
             let snapshot = snapshot.clone();
             let _ = tutorial.update(cx, |tutorial, cx| tutorial.set_snapshot(snapshot, cx));
         }
-        self.editor
-            .update(cx, |editor, cx| editor.set_snapshot(snapshot, cx));
+        for editor in self.editors() {
+            let snapshot = snapshot.clone();
+            editor.update(cx, |editor, cx| editor.set_snapshot(snapshot, cx));
+        }
     }
 
     /// Reads `table.mode` and `table.abbreviated_row_count` from the config.
@@ -1765,6 +1792,7 @@ impl Workspace {
         entry.start(prompt, snapshot);
         entry.from_agent = from_agent;
         let id = entry.id;
+        self.rewound_to = None;
         self.list.scroll_to_end();
         id
     }
@@ -1822,12 +1850,12 @@ impl Workspace {
 
     /// Empties the Transcript, forgetting a result picked to compare or
     /// join.
-    fn clear_transcript(&mut self, cx: &mut Context<Self>) {
+    fn clear_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_reruns(window, cx);
         self.entries.clear();
         self.selected_table = None;
         self.comparing = None;
         self.joining = None;
-        self.drop_reruns();
         self.list.reset(0);
         cx.notify();
     }
@@ -1843,7 +1871,7 @@ impl Workspace {
     fn restart(&mut self, boot: BootOptions, window: &mut Window, cx: &mut Context<Self>) {
         self.comparing = None;
         self.joining = None;
-        self.drop_reruns();
+        self.drop_reruns(window, cx);
         self.abandon_agent_calls();
         self.engine.interrupt();
         self.engine.shutdown();
@@ -1854,6 +1882,10 @@ impl Workspace {
                 self._events = self.pump(events, window, cx);
                 self.phase = Phase::Booting;
                 for entry in &mut self.entries {
+                    // The Session each edit would put back is replaced.
+                    for edit in entry.edits.iter_mut().flatten() {
+                        edit.before = None;
+                    }
                     if let EntryState::Running(started) = entry.state {
                         entry.state = EntryState::Done {
                             status: Status::Interrupted,
@@ -1940,24 +1972,29 @@ impl Workspace {
         actions::install_menus(&self.settings, &mono.choices, cx);
         #[cfg(not(target_os = "macos"))]
         self.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx));
-        self.editor.update(cx, |editor, cx| editor.rehighlight(cx));
+        for editor in self.editors() {
+            editor.update(cx, |editor, cx| editor.rehighlight(cx));
+        }
         self.list.remeasure();
         cx.notify();
     }
 
     /// Opens the pipeline being typed, or an empty canvas, in the Pipeline
-    /// Designer, whose Apply puts its pipeline back in the Prompt Editor.
+    /// Designer, whose Apply puts its pipeline back in the editor.
     fn open_designer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(snapshot) = self.started(window, cx) else {
             return;
         };
-        let source = self.editor.read(cx).text(cx);
+        let source = self.caret().read(cx).text(cx);
         let record = self.settings.preview_effects;
         match crate::ui::designer::open(snapshot, source, record, cx) {
             Ok(designer) => cx
                 .subscribe_in(&designer, window, |this, _, event, window, cx| {
                     let crate::ui::designer::DesignerEvent::Apply(source) = event;
-                    this.set_prompt(source, window, cx);
+                    this.caret().update(cx, |editor, cx| {
+                        editor.set_text(source, window, cx);
+                        editor.focus(window, cx);
+                    });
                     window.activate_window();
                 })
                 .detach(),
@@ -2087,20 +2124,20 @@ impl Workspace {
             }
             return;
         }
-        if !self.editor.read(cx).has_selection(cx) && TextSelection::has_selection(window, cx) {
+        if !self.caret().read(cx).has_selection(cx) && TextSelection::has_selection(window, cx) {
             cx.stop_propagation();
             let text = TextSelection::selected_text(window, cx);
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
-    /// Whether Copy has something to take: table cells, or text in the
-    /// prompt editor or the transcript.
+    /// Whether Copy has something to take: table cells, or text in an
+    /// editor or the transcript.
     fn has_selection(&self, window: &mut Window, cx: &mut App) -> bool {
         self.selected_table
             .as_ref()
             .is_some_and(|table| table.read(cx).selection().is_some())
-            || self.editor.read(cx).has_selection(cx)
+            || self.caret().read(cx).has_selection(cx)
             || TextSelection::has_selection(window, cx)
     }
 
@@ -2214,15 +2251,18 @@ impl Workspace {
             if !entry.source_text.is_empty() {
                 match entry.kind {
                     EntryKind::Pipeline => out.push_str(&plain_text(&[indicator(&entry.prompt)])),
-                    // Its label, such as `Rewound to before`, so its source
-                    // doesn't read as a pipeline that ran.
-                    EntryKind::Comparison | EntryKind::Rewind | EntryKind::Branch => {
+                    // Its label, such as `Branched from before`, so its
+                    // source doesn't read as a pipeline that ran.
+                    EntryKind::Comparison | EntryKind::Branch => {
                         out.push_str(&plain_text(&entry.prompt.left));
                         out.push('\n');
                     }
                 }
                 out.push_str(&entry.source_text);
                 out.push('\n');
+            }
+            if let Some(rewound) = &entry.rewound {
+                out.push_str(&rewound.plain_text());
             }
             for block in &entry.blocks {
                 let whole_table = |view: &Entity<TableView>| copy::whole(view.read(cx).table());
@@ -2323,8 +2363,8 @@ impl Workspace {
                 duration,
             } => {
                 let (color, label) = match status {
-                    // A rewind or branch takes no time worth telling.
-                    Status::Done if matches!(entry.kind, EntryKind::Rewind | EntryKind::Branch) => {
+                    // A branch takes no time worth telling.
+                    Status::Done if entry.kind == EntryKind::Branch => {
                         (palette.faint, String::new())
                     }
                     Status::Done if exit_code == 0 => (palette.faint, format_duration(duration)),
@@ -2367,6 +2407,7 @@ impl Workspace {
         let compare_button = self.compare_button(entry.id, cx);
         let join_button = self.join_button(entry.id, cx);
         let live_bar = self.live_bar(entry.id, cx);
+        let rewound_strip = self.rewound_strip(entry, cx);
         let stage_output = entry.stage_output.as_ref();
         let blocks: Vec<AnyElement> = entry
             .shown_blocks(cx)
@@ -2401,6 +2442,13 @@ impl Workspace {
             })
             .collect();
         let entry_id = entry.id.0;
+        let editing = self.editing_of(entry.id);
+        // As the prompt's, since typing goes here.
+        let rail = if editing.is_some() {
+            palette.accent
+        } else {
+            rail
+        };
         div()
             .id(("entry", entry_id))
             .px(px(GUTTER))
@@ -2448,15 +2496,19 @@ impl Workspace {
                                         .gap_2()
                                         .text_size(look.font_size * 0.8)
                                         .children(Self::agent_badge(entry.from_agent, &look))
-                                        .children(compare_button)
-                                        .children(join_button)
-                                        .children(live_button)
-                                        .children(effects_button)
-                                        .children(stages_button)
-                                        .children(notebook_buttons)
-                                        .children(rewind_button)
-                                        .children(branch_button)
-                                        .child(chip),
+                                        .map(|this| match editing {
+                                            Some(_) => this.child(self.editing_hint(entry.id, cx)),
+                                            None => this
+                                                .children(compare_button)
+                                                .children(join_button)
+                                                .children(live_button)
+                                                .children(effects_button)
+                                                .children(stages_button)
+                                                .children(notebook_buttons)
+                                                .children(rewind_button)
+                                                .children(branch_button)
+                                                .child(chip),
+                                        }),
                                 ),
                         )
                         .child(
@@ -2478,9 +2530,15 @@ impl Workspace {
                                         ),
                                     )
                                 })
-                                .child(self.render_lines(format!("s{entry_id}"), &source, &look)),
+                                .child(match editing {
+                                    Some(editing) => editing.editor(),
+                                    None => {
+                                        self.render_lines(format!("s{entry_id}"), &source, &look)
+                                    }
+                                }),
                         )
                     })
+                    .children(rewound_strip)
                     .children(live_bar)
                     .children(entry.stages.clone())
                     .children(entry.effects.clone())
@@ -2561,7 +2619,11 @@ impl Workspace {
                         icon_button("clear", IconName::Eraser)
                             .small()
                             .tooltip("Clear the transcript")
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_transcript(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.clear_transcript(window, cx)
+                                }),
+                            ),
                     )
                     .child(div().w(px(1.)).h(px(18.)).mx_1().bg(palette.border))
                     .child(
@@ -2642,7 +2704,6 @@ impl Workspace {
                 .children(self.agent_card(window, cx))
                 .children(self.comparing_bar(cx))
                 .children(self.joining_bar(cx))
-                .children(self.editing_bar(cx))
                 .children(self.live_stages.clone())
                 .children(self.prompt_effects_row(window, cx))
                 .child(
@@ -2848,13 +2909,13 @@ impl Render for Workspace {
                 }
             }))
             // A click no view inside takes, which would focus the workspace,
-            // focuses the prompt editor instead, so typing starts at once.
+            // focuses the editor typed in last, so typing goes on at once.
             // Views that keep focus, such as a Terminal Block, prevent default
             // first; preventing it here stops the workspace taking focus.
             .on_any_mouse_down(cx.listener(|this, _, window, cx| {
                 if !window.default_prevented() {
                     window.prevent_default();
-                    this.editor
+                    this.caret()
                         .update(cx, |editor, cx| editor.focus(window, cx));
                 }
             }))
@@ -2923,8 +2984,8 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &actions::CopyOrInterrupt, window, cx| {
                     if this.has_selection(window, cx) {
-                        // From the focused element, so the prompt editor
-                        // copies its own selection and the transcript its.
+                        // From the focused element, so an editor copies its
+                        // own selection and the transcript its.
                         window.dispatch_action(Box::new(Copy), cx);
                     } else {
                         this.interrupt(cx);
@@ -2964,7 +3025,9 @@ impl Render for Workspace {
                 },
             ))
             .on_action(
-                cx.listener(|this, _: &actions::ClearTranscript, _, cx| this.clear_transcript(cx)),
+                cx.listener(|this, _: &actions::ClearTranscript, window, cx| {
+                    this.clear_transcript(window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &actions::ToggleTheme, window, cx| {
                 this.toggle_theme(window, cx)

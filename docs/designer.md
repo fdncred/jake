@@ -9,8 +9,9 @@ the Prompt Editor.
 
 Open it with the waypoints button in the toolbar, **Session > Open Pipeline
 Designer** or cmd-shift-g. It starts with the pipeline in the Prompt
-Editor, or an empty canvas when there is none. It opens in a window of its
-own, on the Session as it was when you opened it.
+Editor, or in the [Entry you are editing](notebooks.md#rerunning-and-editing),
+or an empty canvas when there is none. It opens in a window of its own, on
+the Session as it was when you opened it.
 
 ## Building a pipeline
 
@@ -52,16 +53,17 @@ write files run anyway, recording what they would write, as an
 stopped, and the rest, for real.
 
 **Apply to Prompt** puts the pipeline in the Prompt Editor of the window
-that opened the designer, where Enter runs it.
+that opened the designer, or in the Entry you are editing there. Enter then
+runs it.
 
 ## Debugging a script
 
 **Open Script...** in the toolbar opens a Nushell script to step through,
 in place of the canvas, and **Pipeline** goes back. Opening the designer
-while the Prompt Editor holds a script, such as `nu build.nu --release`,
+while the Prompt Editor holds a script, such as `run build.nu --release`,
 opens that script with those arguments. The `examples` folder of jake's
 repository has scripts to try it on. From jake's folder, type
-`nu examples/find-the-bug.nu` in the prompt and press cmd-shift-g. See
+`run examples/find-the-bug.nu` in the prompt and press cmd-shift-g. See
 [Trying it out](README.md#trying-it-out) for the others.
 
 ![The script debugger waiting in find-the-bug.nu before its insert: the graph of main's pipelines above, the Code pane with line 28 marked, the three rows that reached the insert in the Data pane, and the Variables pane with $shipped opened to its rows](images/script-debugger.png)

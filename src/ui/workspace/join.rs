@@ -163,7 +163,7 @@ impl Workspace {
                 entry: self.joining?,
                 hint: "pick Join on another Entry".into(),
             },
-            |this, _, _| this.joining = None,
+            |this| this.joining = None,
             cx,
         )
     }

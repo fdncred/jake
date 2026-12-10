@@ -53,9 +53,10 @@ a window beside jake, or [read them here](docs/tutorial.md).
   in the window.
 - Entries can be rerun or edited in place, and the Transcript saves as a
   [notebook](docs/notebooks.md).
-  [Rewind](docs/notebooks.md#rewinding-the-session) puts the Session back to
-  before an Entry ran, and [Branch from Here](docs/notebooks.md#branching)
-  tries another approach in a second window.
+  [Rewind](docs/notebooks.md#taking-back-an-edit) takes an edit back and
+  recalculates, or puts the Session back to before an Entry ran, and
+  [Branch from Here](docs/notebooks.md#branching) tries another approach in a
+  second window.
 - The [Scope Panel](docs/scope-panel.md) lists variables, modules and `$env`,
   marking what the last Entry changed.
 - The [Sources Panel](docs/sources-panel.md) lists the data files, SQLite

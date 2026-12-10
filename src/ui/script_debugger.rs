@@ -1496,9 +1496,9 @@ fn pane(title: SharedString, body: AnyElement, look: &Look) -> AnyElement {
         .into_any_element()
 }
 
-/// The script a Prompt holds, as `nu script.nu args` or `script.nu args`,
-/// and the arguments after it: what the designer opens to debug when it
-/// opens on such a Prompt.
+/// The script a Prompt holds, as `run script.nu args`, `nu script.nu args`
+/// or `script.nu args`, and the arguments after it: what the designer opens
+/// to debug when it opens on such a Prompt.
 ///
 /// # Arguments
 ///
@@ -1511,7 +1511,10 @@ fn pane(title: SharedString, body: AnyElement, look: &Look) -> AnyElement {
 /// that exists.
 pub fn script_in(text: &str, cwd: &Path) -> Option<(PathBuf, String)> {
     let text = text.trim();
-    let text = text.strip_prefix("nu ").map_or(text, str::trim_start);
+    let text = ["run ", "nu "]
+        .iter()
+        .find_map(|runner| text.strip_prefix(runner))
+        .map_or(text, str::trim_start);
     let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
     let first = first.trim_matches(['"', '\'', '`']);
     if !first.ends_with(".nu") {
@@ -1636,14 +1639,16 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("a directory");
         std::fs::write(directory.join("build.nu"), "def main [] {}").expect("writes");
 
+        let with_run = script_in("run build.nu --release fast", &directory);
         let with_nu = script_in("nu build.nu --release fast", &directory);
         let bare = script_in("  './build.nu'  ", &directory);
-        let missing = script_in("nu other.nu", &directory);
+        let missing = script_in("run other.nu", &directory);
         let pipeline = script_in("ls | where size > 1kb", &directory);
         std::fs::remove_dir_all(&directory).expect("cleans up");
 
         let path = directory.join("build.nu");
-        assert_eq!(with_nu, Some((path.clone(), "--release fast".into())));
+        assert_eq!(with_run, Some((path.clone(), "--release fast".into())));
+        assert_eq!(with_nu, with_run);
         assert_eq!(bare, Some((path, String::new())));
         assert_eq!(missing, None);
         assert_eq!(pipeline, None);

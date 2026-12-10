@@ -324,6 +324,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Leaves the agent's call being edited as the agent sent it, so Enter
+    /// runs what is put in the prompt next as an Entry of its own.
+    pub(super) fn leave_agent_call(&mut self) {
+        if let Some(card) = self.card_mut() {
+            card.editing = false;
+        }
+    }
+
     /// Runs `source` for the agent when the person is editing its call.
     ///
     /// # Returns
