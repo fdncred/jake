@@ -12,12 +12,14 @@ use gpui::base::input::{
     EditorState, Enter, Escape, FoldRange, HighlightStyleResolver, IndentInline, InputEdit,
     InputEvent, InputHighlighter, MoveDown, MoveUp, OutdentInline, Rope,
 };
+use gpui::component::Sizable as _;
 use gpui::component::input::Editor;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, UnderlineStyle, Window, div, px,
+    Anchor, AnyElement, AppContext as _, AvailableSpace, Context, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Task, UnderlineStyle,
+    Window, anchored, canvas, div, point, px, size,
 };
 use nu_cli::{CompletionEngine, NuHighlighter, NuValidator};
 use reedline::{Highlighter as _, Suggestion, ValidationResult, Validator as _};
@@ -33,6 +35,9 @@ use crate::model::{Line, Span, TextStyle};
 const MAX_HIGHLIGHT_BYTES: usize = 64 * 1024;
 /// The most lines the editor grows to before it scrolls.
 const MAX_LINES: usize = 12;
+/// How far the smallest editor sets its text in: 4px of padding, and 6px
+/// where line numbers would go.
+const TEXT_INSET: f32 = 10.;
 /// The most completions shown at once.
 const MENU_ROWS: usize = 10;
 
@@ -43,6 +48,10 @@ pub enum PromptEvent {
     Submit(String),
     /// The text changed.
     Changed,
+    /// The keyboard came to the editor.
+    Focused,
+    /// Esc gave up editing an Entry in place.
+    Cancel,
 }
 
 /// The open completion menu.
@@ -78,6 +87,9 @@ pub struct PromptEditor {
     examples_for: Option<String>,
     /// The bytes the parse error covers, which the highlighter underlines.
     problem: Rc<RefCell<Option<Range<usize>>>>,
+    /// Whether it edits an Entry where the Entry stands, instead of being
+    /// the prompt.
+    in_place: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -138,8 +150,36 @@ impl PromptEditor {
             helped: None,
             examples_for: None,
             problem,
+            in_place: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// An editor that stands in an Entry in place of its source. Its text
+    /// stays when Enter submits it, and Esc gives the edit up.
+    ///
+    /// # Arguments
+    ///
+    /// * `source` - The Entry's source.
+    /// * `snapshot` - The Session it highlights and completes against.
+    /// * `window` - The window.
+    /// * `cx` - The view's context.
+    pub fn in_place(
+        source: &str,
+        snapshot: Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut editor = Self::new(window, cx);
+        editor.in_place = true;
+        // Scroll bars would lie over the Entry's result, under the line. The
+        // text still scrolls to follow the caret.
+        editor.state.update(cx, |state, _| {
+            state.set_scrollbar_renderer(Some(Rc::new(|_, _, _| Empty.into_any_element())));
+        });
+        editor.set_snapshot(snapshot, cx);
+        editor.set_text(source, window, cx);
+        editor
     }
 
     /// Gives the editor the session it highlights and completes against.
@@ -286,7 +326,8 @@ impl PromptEditor {
                 cx.emit(PromptEvent::Changed);
                 cx.notify();
             }
-            InputEvent::PressEnter { shift: true, .. } | InputEvent::Focus | InputEvent::Blur => {}
+            InputEvent::Focus => cx.emit(PromptEvent::Focused),
+            InputEvent::PressEnter { shift: true, .. } | InputEvent::Blur => {}
         }
     }
 
@@ -309,7 +350,9 @@ impl PromptEditor {
         self.walk = None;
         self.draft.clear();
         self.menu = None;
-        self.set_text("", window, cx);
+        if !self.in_place {
+            self.set_text("", window, cx);
+        }
         cx.emit(PromptEvent::Submit(text));
     }
 
@@ -404,12 +447,16 @@ impl PromptEditor {
         }
     }
 
-    /// Closes the completion menu, or else clears the text, and Signature
-    /// Help with it. The clear is an edit, so cmd-z brings the text back.
+    /// Closes the completion menu, or else gives up an edit in place or
+    /// clears the prompt, and Signature Help with it. The clear is an edit,
+    /// so cmd-z brings the text back.
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             cx.stop_propagation();
             cx.notify();
+        } else if self.in_place {
+            cx.stop_propagation();
+            cx.emit(PromptEvent::Cancel);
         } else if !self.state.read(cx).value().is_empty() {
             cx.stop_propagation();
             self.walk = None;
@@ -505,7 +552,7 @@ impl PromptEditor {
         menu: &CompletionMenu,
         look: &Look,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let palette = &look.palette;
         let first = menu.selected.saturating_sub(MENU_ROWS - 1);
         let rows = menu
@@ -557,10 +604,7 @@ impl PromptEditor {
                     )
             });
         div()
-            .absolute()
-            .bottom_full()
-            .left_0()
-            .mb_1()
+            .occlude()
             .min_w(px(280.))
             .max_w(px(720.))
             .p_1()
@@ -584,7 +628,39 @@ impl PromptEditor {
                         menu.items.len()
                     )),
             )
+            .into_any_element()
     }
+}
+
+/// Draws `popup` over the rest of the window, above the editor this is laid
+/// over, or under it where there is more room there. An editor scrolled out
+/// of sight shows none.
+fn floating(popup: AnyElement) -> impl IntoElement {
+    canvas(
+        // Runs once the editor's place in the window is known, in the part
+        // of a frame where drawing can be put off until everything else is
+        // drawn. Nothing clips what is drawn then.
+        |editor, window, cx| {
+            if !window.content_mask().bounds.intersects(&editor) {
+                return;
+            }
+            let mut popup = anchored()
+                .anchor(Anchor::BottomLeft)
+                .attach(editor, Anchor::TopLeft)
+                .offset(point(px(0.), px(-4.)))
+                .child(popup)
+                .into_any_element();
+            let room = size(
+                AvailableSpace::Definite(window.viewport_size().width),
+                AvailableSpace::MinContent,
+            );
+            popup.layout_as_root(room, window, cx);
+            window.defer_draw(popup, window.element_offset(), 1, None);
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// The longest text every suggestion starts with, when it is longer than
@@ -615,15 +691,28 @@ impl Render for PromptEditor {
         }
         let look = cx.global::<Look>().clone();
         let lines = (self.state.read(cx).value().matches('\n').count() + 1).min(MAX_LINES);
-        let height = look.line_height() * lines as f32 + px(4.);
-        let menu = self.menu.clone();
-        let show_help = menu.is_none() && self.state.read(cx).focus_handle(cx).is_focused(window);
-        let help = show_help.then(|| self.render_help(&look, cx)).flatten();
+        let editor = Editor::new(&self.state).appearance(false);
+        let editor = if self.in_place {
+            // Its text stands where the Entry's source stood, line for line.
+            editor
+                .xsmall()
+                .line_height(look.line_height())
+                .h(look.line_height() * lines as f32)
+        } else {
+            editor.h(look.line_height() * lines as f32 + px(4.))
+        };
+        let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
+        let popup = match &self.menu {
+            Some(menu) => Some(self.render_menu(menu, &look, cx)),
+            None if focused => self.render_help(&look, cx),
+            None => None,
+        };
         div()
             .id("prompt-editor")
             .relative()
             .flex_1()
             .min_w_0()
+            .when(self.in_place, |this| this.ml(px(-TEXT_INSET)))
             .capture_action(cx.listener(Self::on_move_up))
             .capture_action(cx.listener(Self::on_move_down))
             .capture_action(cx.listener(Self::on_tab))
@@ -631,17 +720,14 @@ impl Render for PromptEditor {
             .capture_action(cx.listener(Self::on_enter))
             .capture_action(cx.listener(Self::on_escape))
             .capture_any_mouse_down(cx.listener(Self::on_scrub_down))
-            .child(Editor::new(&self.state).appearance(false).h(height))
+            .child(editor)
             .children(self.render_scrub(window, cx))
-            .when_some(menu, |this, menu| {
-                this.child(self.render_menu(&menu, &look, cx))
-            })
-            .children(help)
+            .children(popup.map(floating))
     }
 }
 
 impl PromptEditor {
-    /// The popup above the editor: the parse error, then Signature Help.
+    /// The popup by the editor: the parse error, then Signature Help.
     fn render_help(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let help = self.help.as_ref()?;
         let palette = &look.palette;
@@ -664,10 +750,7 @@ impl PromptEditor {
             .map(|signature| self.render_signature(signature, look, cx));
         Some(
             div()
-                .absolute()
-                .bottom_full()
-                .left_0()
-                .mb_1()
+                .occlude()
                 .max_w(px(720.))
                 .px_3()
                 .py_2()

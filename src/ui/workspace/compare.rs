@@ -9,7 +9,7 @@ use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{Selectable as _, Sizable as _};
 use gpui::{
     AnyElement, App, AppContext as _, Context, IntoElement, ParentElement, SharedString, Styled,
-    Window, div,
+    div,
 };
 
 use super::{BlockView, EntryKind, EntryState, Workspace};
@@ -209,7 +209,7 @@ impl Workspace {
                 entry: pick.entry,
                 hint: "pick Compare on another Entry".into(),
             },
-            |this, _, _| this.comparing = None,
+            |this| this.comparing = None,
             cx,
         )
     }
@@ -219,7 +219,7 @@ impl Workspace {
     pub(super) fn pick_bar(
         &self,
         bar: PickBar,
-        cancel: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cancel: impl Fn(&mut Self) + 'static,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let source: SharedString = self.entries[self.position(bar.entry)?]
@@ -246,8 +246,8 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .label("Cancel")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cancel(this, window, cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cancel(this);
                             cx.notify();
                         })),
                 )

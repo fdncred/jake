@@ -8,16 +8,21 @@ later.
 
 Each finished Entry has four buttons beside its time: Edit, Rerun, Rewind
 and Branch from Here. **Rerun**, the circular arrow, runs it again in its
-place. **Edit**, the pencil, puts its source in the Prompt Editor. Press
-Enter there and jake runs the edited pipeline in the Entry's place, then
-reruns every Entry after it, top to bottom, so later results follow the
+place. **Edit**, the pencil, turns its source into an editor right where it
+is. Press Enter there and jake runs the edited pipeline in the Entry's place,
+then reruns every Entry after it, top to bottom, so later results follow the
 change.
 
-![Editing the first of three Entries; the line above the prompt says Enter will rerun the two after it](images/notebook-edit.png)
+![Editing the first of three Entries where it stands; its header says Enter will rerun the two after it](images/notebook-edit.png)
 
-While you edit, a line above the prompt names the Entry and says what Enter
-will do. **Cancel** lets the edit go. **Session > Run Every Entry Again**
-reruns the whole Transcript from the first Entry.
+The editor highlights, completes and shows Signature Help as the Prompt
+Editor does, and shift-Enter starts a new line. While you edit, the Entry's
+header says what Enter will do. Esc or **Cancel** puts the Entry back as it
+was. The Prompt Editor keeps what you were typing, and you can use it without
+losing the edit.
+
+**Session > Run Every Entry Again** reruns the whole Transcript from the
+first Entry.
 
 ## What a Rerun changes
 
@@ -37,9 +42,22 @@ halfway up, and what it set is still in place for the next Entry you type.
 This is the opposite choice from [Live Entries](live-entries.md), which run
 on a copy and change nothing.
 
+## Taking back an edit
+
+**Rewind**, the double arrow beside Rerun, takes back an Entry's last edit.
+The source it had before returns to its line, and jake runs it again in its
+place, then every Entry after it. So if an edit fills the Entries below with
+errors, one click puts the line and the results right. What the edit did to
+the Session, such as a `cd` or a change to `$env`, goes too.
+
+You can also click Rewind on an Entry the edit broke, where the error is.
+Hover over the button to see which source comes back. Each click takes back
+one more edit, and the button is grey once the first source is back. After
+you restart Nushell, the earlier source runs on the new Session.
+
 ## Rewinding the Session
 
-**Rewind**, the double arrow beside Rerun, makes the Session as it was before
+On an Entry you never edited, **Rewind** makes the Session as it was before
 the Entry ran: its variables, `$env`, working directory, custom commands,
 modules and overlays. It undoes a `let` that shadowed a table you still
 needed, or a broken `$env.PATH`, without restarting and loading your config
@@ -47,11 +65,14 @@ again.
 
 ![Rewinding to before let users = 5, after which $users is the table again](images/rewind.png)
 
-A Rewind Entry at the end of the Transcript says what was rewound. Nothing in
-the Transcript is removed or run. The Entries after the one you rewound to
-keep their output, and the next pipeline you type runs on the Session as it
-was. **Undo** on the Rewind Entry puts the Session back as it was before the
-rewind.
+A box under the Entry's source then says what went back. It lists each
+variable that is different, with the value it has now and the one it had,
+then modules, overlays and commands, then the names of what changed in
+`$env`. Nothing in the Transcript is removed or run. The Entries after the
+one you rewound to keep their output, and the next pipeline you type runs on
+the Session as it was. **Undo** in the box puts the Session back as it was
+before the rewind. The box goes away then, or when the Entry runs again. One
+Entry has it at a time, so a rewind to another Entry moves it there.
 
 Only the Session rewinds. Files an Entry wrote, `stor` tables, background
 jobs and plugin processes stay as they are. Rewind and Undo wait while
@@ -59,10 +80,12 @@ anything runs.
 
 ## Branching
 
-**Branch from Here**, the forked line beside Rewind, opens a second window
-whose Session starts as this one was before the Entry ran. Try another
-approach there and keep the first. The two windows run apart, each with its
-own variables, `$env`, definitions, Transcript and Stop button.
+Branch when you want to try a second idea and keep the first. **Branch from
+Here**, the forked line beside Rewind, opens a second window that starts as
+this one was just before the Entry ran, with the same variables, `$env`,
+definitions and directory. Run something different there, and compare the two
+windows. Each has its own Session, Transcript and Stop button from then on,
+so what you set in one doesn't reach the other.
 
 ![A branch's window, started from before let users = $users | where name != bo, where $users is still all three rows](images/branch.png)
 

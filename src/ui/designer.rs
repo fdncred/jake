@@ -207,7 +207,7 @@ impl Drop for DesignerView {
 
 impl DesignerView {
     /// A designer for `source`, its last pipeline's Stages laid out in a
-    /// row, or for the script it names, as `nu build.nu`, to debug.
+    /// row, or for the script it names, as `run build.nu`, to debug.
     ///
     /// # Arguments
     ///

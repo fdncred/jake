@@ -5,15 +5,23 @@ use std::collections::{BTreeMap, HashMap};
 
 use nu_engine::scope::ScopeData;
 use nu_protocol::engine::{EngineState, Stack};
-use nu_protocol::{Span, Value};
+use nu_protocol::{Config, DeclId, Span, Value};
 
 use crate::refine::shorten;
 
 /// The environment variable every Entry sets, which would always be marked.
 const VOLATILE: &str = "CMD_DURATION_MS";
 
+/// How the last Entry ended, which it sets too. Going back to another
+/// Session changes both without telling a person anything.
+const EXIT_CODE: &str = "LAST_EXIT_CODE";
+
 /// The most characters of a value an Item shows.
 const PREVIEW_CHARS: usize = 120;
+
+/// The most bindings [`restored`] gives a line each, and the most it names
+/// in `$env`.
+const RESTORED: usize = 8;
 
 /// Which kind of binding an Item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -97,6 +105,28 @@ struct Binding {
     value: Option<Value>,
 }
 
+impl Binding {
+    /// What a sentence calls it.
+    fn title(&self) -> String {
+        match self.section {
+            Section::Variables | Section::Environment => self.name.clone(),
+            Section::Modules => format!("The module {}", self.name),
+            Section::Overlays => format!("The overlay {}", self.name),
+        }
+    }
+
+    /// Its value on one line, cut short, with quotes around a string so it
+    /// doesn't read as part of a sentence.
+    fn preview(&self, config: &Config) -> Option<String> {
+        let value = self.value.as_ref()?;
+        let text = one_line(&value.to_abbreviated_string(config));
+        Some(match value {
+            Value::String { .. } => format!("\"{text}\""),
+            _ => text,
+        })
+    }
+}
+
 /// Lists what a Session holds, marking what is new or different since
 /// `before`.
 ///
@@ -152,6 +182,103 @@ pub fn items(
             }
         })
         .collect()
+}
+
+/// Says what is different once the Session is one kept from before again.
+///
+/// # Arguments
+///
+/// * `from` - The Session that was left.
+/// * `to` - The Session that is back.
+///
+/// # Returns
+///
+/// A line for each variable, module, overlay and command, such as `$rate is
+/// 0.25 again. It was "a quarter".`, then one that names what differs in
+/// `$env`, where prompt hooks may change something on every Entry.
+pub fn restored(from: (&EngineState, &Stack), to: (&EngineState, &Stack)) -> Vec<String> {
+    let config = to.1.get_config(to.0);
+    let mut left: BTreeMap<(Section, String), Binding> = bindings(from.0, from.1)
+        .into_iter()
+        .map(|binding| ((binding.section, binding.name.clone()), binding))
+        .collect();
+    let mut lines = Vec::new();
+    let mut environment = Vec::new();
+    for binding in bindings(to.0, to.1) {
+        let old = left.remove(&(binding.section, binding.name.clone()));
+        if old.as_ref().is_some_and(|old| old.value == binding.value) {
+            continue;
+        }
+        let (title, now) = (binding.title(), binding.preview(&config));
+        let was = old.and_then(|old| old.preview(&config));
+        lines.push(match (binding.section, now, was) {
+            (Section::Environment, ..) => {
+                environment.push(binding.name);
+                continue;
+            }
+            // Such as two lists as long as each other.
+            (_, Some(now), Some(was)) if now == was => format!("{title} is as it was before."),
+            (_, Some(now), Some(was)) => format!("{title} is {now} again. It was {was}."),
+            (_, Some(now), None) => format!("{title} is {now} again."),
+            (_, None, _) => format!("{title} is back."),
+        });
+    }
+    for gone in left.into_values() {
+        match gone.section {
+            Section::Environment => environment.push(gone.name),
+            Section::Variables | Section::Modules | Section::Overlays => {
+                lines.push(format!("{} is gone.", gone.title()));
+            }
+        }
+    }
+    let mut commands: BTreeMap<Vec<u8>, DeclId> =
+        from.0.get_decls_sorted(false).into_iter().collect();
+    for (name, id) in to.0.get_decls_sorted(false) {
+        let what = match commands.remove(&name) {
+            // A command defined again gets a new id, but after a rewind that
+            // can be the id of one rewound past, so the code has to match.
+            Some(old) if old == id && code(from.0, id) == code(to.0, id) => continue,
+            Some(_) => "as it was before",
+            None => "back",
+        };
+        lines.push(format!(
+            "The command {} is {what}.",
+            String::from_utf8_lossy(&name)
+        ));
+    }
+    lines.extend(
+        commands
+            .into_keys()
+            .map(|name| format!("The command {} is gone.", String::from_utf8_lossy(&name))),
+    );
+    let more = lines.len().saturating_sub(RESTORED);
+    if more > 0 {
+        lines.truncate(RESTORED);
+        lines.push(format!("{more} more changed."));
+    }
+    environment.retain(|name| ![VOLATILE, EXIT_CODE].contains(&name.as_str()));
+    let more = environment.len().saturating_sub(RESTORED);
+    environment.truncate(RESTORED);
+    match (environment.is_empty(), more) {
+        (true, _) => {}
+        (false, 0) => lines.push(format!("Put back in $env: {}.", environment.join(", "))),
+        (false, more) => lines.push(format!(
+            "Put back in $env: {} and {more} more.",
+            environment.join(", ")
+        )),
+    }
+    lines
+}
+
+/// The code a `def` or an alias runs, or `None` for a command that is not
+/// written in nushell.
+fn code(engine_state: &EngineState, id: DeclId) -> Option<&[u8]> {
+    let command = engine_state.get_decl(id);
+    let span = match command.block_id() {
+        Some(block) => engine_state.get_block(block).span,
+        None => command.as_alias().map(|alias| alias.wrapped_call.span),
+    };
+    span.map(|span| engine_state.get_span_contents(span))
 }
 
 /// Every binding a Session holds, by section.
@@ -269,6 +396,109 @@ mod tests {
             find(&items, Section::Environment, "CMD_DURATION_MS").change,
             None
         );
+    }
+
+    #[test]
+    fn going_back_names_what_changed_and_what_it_was() {
+        let (after, before) = test_snapshots_after(&[
+            "let rate = 0.25; $env.JAKE_K = 1",
+            "let rate = 'a quarter'; let extra = 5; $env.JAKE_K = 2; module jake_tools { }",
+        ]);
+        let (after, before) = (
+            (after.engine_state.as_ref(), after.stack.as_ref()),
+            (before.engine_state.as_ref(), before.stack.as_ref()),
+        );
+
+        assert_eq!(
+            restored(after, before),
+            [
+                "$rate is 0.25 again. It was \"a quarter\".",
+                "$extra is gone.",
+                "The module jake_tools is gone.",
+                "Put back in $env: JAKE_K.",
+            ]
+        );
+        assert_eq!(
+            restored(before, after),
+            [
+                "$extra is 5 again.",
+                "$rate is \"a quarter\" again. It was 0.25.",
+                "The module jake_tools is back.",
+                "Put back in $env: JAKE_K.",
+            ]
+        );
+    }
+
+    #[test]
+    fn going_back_past_an_entry_that_changed_nothing_says_nothing() {
+        let (after, before) = test_snapshots_after(&["let a = 1", "$a + 1"]);
+
+        let lines = restored(
+            (&after.engine_state, &after.stack),
+            (&before.engine_state, &before.stack),
+        );
+
+        assert_eq!(lines, Vec::<String>::new());
+    }
+
+    #[test]
+    fn going_back_names_commands() {
+        let (after, before) = test_snapshots_after(&[
+            "def greet [] { 'hi' }",
+            "def greet [] { 'changed' }; def extra [] { 1 }",
+        ]);
+
+        let lines = restored(
+            (&after.engine_state, &after.stack),
+            (&before.engine_state, &before.stack),
+        );
+
+        assert_eq!(
+            lines,
+            [
+                "The command greet is as it was before.",
+                "The command extra is gone.",
+            ]
+        );
+    }
+
+    /// After a rewind, the next definition gets the id that the one rewound
+    /// past had.
+    #[test]
+    fn a_command_that_took_anothers_id_is_still_different() {
+        for (one, other) in [
+            ("def greet [] { 'hi' }", "def greet [] { 'yo' }"),
+            ("alias greet = echo hi", "alias greet = echo yo"),
+        ] {
+            let ((from, _), (to, _)) =
+                (test_snapshots_after(&[one]), test_snapshots_after(&[other]));
+
+            let lines = restored(
+                (&from.engine_state, &from.stack),
+                (&to.engine_state, &to.stack),
+            );
+
+            assert!(
+                lines.contains(&"The command greet is as it was before.".to_string()),
+                "{other}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn going_back_counts_what_it_does_not_name() {
+        let many: String = (0..RESTORED + 3)
+            .map(|index| format!("let v{index} = 1; "))
+            .collect();
+        let (after, before) = test_snapshots_after(&["", &many]);
+
+        let lines = restored(
+            (&after.engine_state, &after.stack),
+            (&before.engine_state, &before.stack),
+        );
+
+        assert_eq!(lines.len(), RESTORED + 1);
+        assert_eq!(lines[RESTORED], "3 more changed.");
     }
 
     #[test]

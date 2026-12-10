@@ -110,7 +110,7 @@ Editor.
 | Key | Action |
 | --- | --- |
 | Enter | Run the pipeline, or start a new line while a bracket or quote is open |
-| Up, Down | History, from the first or last line of the editor |
+| Up, Down | History, from the first or last line of the prompt |
 | Tab, shift-Tab | Complete, and cycle through the menu |
 | ctrl-c, cmd-. | Interrupt. Off macOS, ctrl-c copies instead when something is selected |
 | cmd-k, ctrl-l | Clear the Transcript |
@@ -126,7 +126,7 @@ Editor.
 | cmd-shift-b | Show or hide the Sources Panel |
 | cmd-shift-g | Open the Pipeline Designer |
 | cmd-shift-p | Search commands |
-| Esc | Close the completion menu, or else clear the prompt. cmd-z brings the text back |
+| Esc | Close the completion menu, or else clear the prompt. cmd-z brings the text back. In an Entry you are editing, let the edit go |
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
 | cmd-l (ctrl-shift-l off macOS) | Focus the Prompt Editor |

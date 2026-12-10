@@ -53,10 +53,10 @@ the Entry's buttons, in this order:
 | Live | Reruns the pipeline every few seconds or when files change | [Live Entries](live-entries.md) |
 | Effects | Shows what running the pipeline again would change, without changing it | [Effects](effects.md) |
 | Stages | Shows what each command of the pipeline passed on | [Stages](stages.md) |
-| Edit (pencil) | Puts the source in the prompt to change and run again in place | [Notebooks](notebooks.md) |
+| Edit (pencil) | Turns the source into an editor where it is; Enter runs it again, then the Entries after it | [Notebooks](notebooks.md) |
 | Rerun (circular arrow) | Runs the Entry again in its place | [Notebooks](notebooks.md) |
-| Rewind (double arrow) | Makes the Session as it was before the Entry ran | [Notebooks](notebooks.md#rewinding-the-session) |
-| Branch from Here (forked line) | Opens a second window on the Session as it was before the Entry ran | [Notebooks](notebooks.md#branching) |
+| Rewind (double arrow) | Takes back the last edit and runs it again, then the Entries after it. On an Entry never edited, makes the Session as it was before it ran | [Notebooks](notebooks.md#taking-back-an-edit) |
+| Branch from Here (forked line) | Opens a second window that starts from just before the Entry ran, to try something else and keep this | [Notebooks](notebooks.md#branching) |
 
 An Entry only gets the buttons that make sense for it. Stages needs more
 than one command. Effects needs a command that writes, deletes, moves or

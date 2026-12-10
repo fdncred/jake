@@ -65,16 +65,18 @@ that tells them apart.
 _Avoid_: diff
 
 **Rerun**:
-An Entry run again in its place, with its source as it was or edited, on the
-Session as it is now. Unlike a Live Entry's runs, it changes the Session, as
-typing the pipeline again would, but it adds no history.
+An Entry run again in its place, with its source as it was or edited there,
+on the Session as it is now. Unlike a Live Entry's runs, it changes the
+Session, as typing the pipeline again would, but it adds no history.
 _Avoid_: Replay, re-execute
 
 **Rewind**:
-The Session made as it was before an Entry ran, from the copy of it each
-Entry keeps: variables, `$env`, working directory and definitions. Files,
-`stor`, background jobs and plugin processes don't rewind. A Rewind Entry
-records it, with Undo.
+An Entry's last edit taken back: its source and the Session as they were
+before the edit, then a Rerun of it and the Entries after it. On an Entry
+never edited, the Session made as it was before the Entry ran, which the
+Entry then says, with Undo. The Session comes from the copy each Entry keeps:
+variables, `$env`, working directory and definitions. Files, `stor`,
+background jobs and plugin processes don't rewind.
 _Avoid_: Checkpoint, restore point, time travel
 
 **Branch**:

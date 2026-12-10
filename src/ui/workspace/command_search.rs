@@ -29,7 +29,7 @@ impl Workspace {
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event: &SearchEvent, window, cx| {
                 if let SearchEvent::Chosen(name) = event {
-                    this.editor
+                    this.caret()
                         .update(cx, |editor, cx| editor.insert_command(name, window, cx));
                 }
                 this.close_command_search(window, cx);
@@ -44,7 +44,7 @@ impl Workspace {
 
     fn close_command_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.command_search = None;
-        self.editor
+        self.caret()
             .update(cx, |editor, cx| editor.focus(window, cx));
         cx.notify();
     }

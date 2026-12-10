@@ -153,8 +153,9 @@ whole script as `nu` would, so files it writes are written.
 
 Each Entry also keeps a copy of the Session as it was before it ran.
 [Rewind](notebooks.md#rewinding-the-session) makes that copy the Session
-again. [Branch from Here](notebooks.md#branching) starts a second Session
-thread from it, in a window of its own.
+again, and after an edit it then reruns the source from before.
+[Branch from Here](notebooks.md#branching) starts a second Session thread
+from it, in a window of its own.
 
 ## Pictures
 
