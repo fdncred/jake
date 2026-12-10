@@ -124,7 +124,7 @@ impl EffectKind {
 /// What a write would put in its file.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
-    /// Text, at most [`COMPARE_BYTES`] of it.
+    /// Text, at most `COMPARE_BYTES` of it.
     Text(String),
     /// Binary data this many bytes long.
     Binary(usize),
@@ -252,7 +252,7 @@ fn key(engine_state: &EngineState) -> usize {
 
 /// Marks `engine_state`, a Probe's own copy of the Session, so jake's
 /// commands know they run in a Probe: nothing they show reaches the
-/// Transcript, and with a `recorder`, the commands in [`RECORDED`] and
+/// Transcript, and with a `recorder`, the commands in `RECORDED` and
 /// external programs only record what they would do.
 ///
 /// # Arguments

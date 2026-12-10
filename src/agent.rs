@@ -117,7 +117,7 @@ impl Call {
         self.connection == connection && self.request == *request
     }
 
-    /// Answers the agent with `text`, cut short past [`REPLY_LIMIT`].
+    /// Answers the agent with `text`, cut short past `REPLY_LIMIT`.
     ///
     /// # Arguments
     ///

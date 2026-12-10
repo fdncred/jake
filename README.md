@@ -18,14 +18,25 @@ Copying always gives you text.
   `table` prints them. Hover a header for a profile of the column.
 - Right-click a cell or header, and jake
   [writes a `where`, `sort-by` or `select`](docs/tables.md#refining-a-result)
-  into the prompt for you to run.
+  into the prompt for you to run. A
+  [Value Checklist](docs/tables.md#value-checklists), a
+  [pivot](docs/tables.md#pivots-and-frequencies), a
+  [join](docs/tables.md#joining-two-tables) or an
+  [edited cell](docs/tables.md#inspecting-a-cell) writes its code the same
+  way.
+- Hold alt over a cell to mark
+  [the code that made it](docs/tables.md#where-a-value-came-from).
 - [`chart`](docs/charts.md) draws a pipeline's rows as bars, a line, a
   histogram or a scatter.
 - Text marked as [Markdown](docs/markdown.md) is drawn formatted.
 - `vim`, `htop`, `less` and progress bars run in a
   [terminal inside their Entry](docs/terminals.md).
 - The [Stage Strip](docs/stages.md) shows what each command of a pipeline
-  passed on.
+  passed on, and a [Row Trace](docs/stages.md#tracing-a-row) follows one row
+  through it. Alt-drag a number in the prompt to
+  [scrub](docs/stages.md#scrubbing-a-literal) it and watch the counts change.
+- [Effects](docs/effects.md) shows what a pipeline would write, delete, move
+  or send, without doing it.
 - The [Pipeline Designer](docs/designer.md) draws a pipeline as boxes on a
   canvas, to add, edit and reorder Stages, and runs it with the data moving
   from box to box. It also steps through a whole script, element by
@@ -33,11 +44,15 @@ Copying always gives you text.
 - [Live Entries](docs/live-entries.md) rerun on a timer or when files change,
   and mark the cells that changed.
 - [Comparisons](docs/comparisons.md) show what differs between two results,
-  row by row.
+  row by row, and [`compare`](docs/comparisons.md#comparing-two-files)
+  compares two files whatever their formats.
 - [`input`, `input list` and `explore`](docs/questions-and-explorer.md) work
   in the window.
 - Entries can be rerun or edited in place, and the Transcript saves as a
   [notebook](docs/notebooks.md).
+  [Rewind](docs/notebooks.md#rewinding-the-session) puts the Session back to
+  before an Entry ran, and [Branch from Here](docs/notebooks.md#branching)
+  tries another approach in a second window.
 - The [Scope Panel](docs/scope-panel.md) lists variables, modules and `$env`,
   marking what the last Entry changed.
 - The [Sources Panel](docs/sources-panel.md) lists the data files, SQLite
@@ -51,6 +66,8 @@ Copying always gives you text.
   waits for you on a card that shows what it would change.
 - Results [copy and export](docs/copying-and-saving.md) as JSON, NUON, CSV,
   TSV or Markdown, and most Blocks save as PNG pictures.
+- `jake orders.csv` [opens a data file](docs/copying-and-saving.md#files) as
+  a table that reloads when the file changes.
 
 <img src="docs/images/refine-menu.png" width="604" alt="The right-click menu for a cell of ls, offering where, sort-by, reject, select and get">
 
@@ -58,7 +75,10 @@ Copying always gives you text.
 
 The [documentation](docs/README.md) covers each of these, and
 [how jake runs Nushell](docs/how-jake-runs-nushell.md) inside itself.
-[GLOSSARY.md](GLOSSARY.md) defines the words jake uses.
+[GLOSSARY.md](GLOSSARY.md) defines the words jake uses. The
+[`examples`](examples) folder has scripts to try the table tools, Stages,
+Effects, the Sources Panel, `compare` and the script debugger on, each with
+its steps at the top. See [Trying it out](docs/README.md#trying-it-out).
 
 ## Install
 
@@ -87,9 +107,9 @@ cargo binstall --git https://github.com/fdncred/jake jake
 binstall looks for the release that matches the version in `Cargo.toml` on
 `main`. If there is none, it builds from source, as below.
 
-On Linux, jake adds itself to your app launcher when it starts: it writes
+On Linux, jake adds itself to your app launcher when it starts. It writes
 `jake.desktop` to `~/.local/share/applications` and its icon to
-`~/.local/share/icons/hicolor` (under `$XDG_DATA_HOME` when that is set).
+`~/.local/share/icons/hicolor`, under `$XDG_DATA_HOME` when that is set.
 Wayland shows jake's icon only through that entry. jake rewrites the entry
 if you run it from somewhere else. To uninstall, delete those files too.
 
@@ -99,7 +119,7 @@ if you run it from somewhere else. To uninstall, delete those files too.
 cargo run --release
 ```
 
-Linux needs a few development packages first; see
+Linux needs a few development packages first. See
 [Development](docs/development.md). jake builds against Nushell's `main`
 branch, so it runs and loads config the same way a `nu` built from main does.
 
@@ -118,7 +138,7 @@ Not done yet:
   have, and `explore --peek` doesn't return a cell.
 - The `display_output` hook doesn't run, and `print -n` doesn't hold its line
   open.
-- Past Entries keep the full prompt; the transient prompt isn't used.
+- Past Entries keep the full prompt. The transient prompt isn't used.
 - Terminal Blocks don't report the mouse to programs, so scrolling in `vim`
   or `less` scrolls the Transcript.
 - A command that ignores interrupts can't be stopped. Restart starts a fresh

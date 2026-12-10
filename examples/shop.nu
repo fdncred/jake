@@ -19,7 +19,7 @@
 #
 # The Cell Inspector
 # - Double-click an item cell to inspect it under the table. Get writes
-#   `$orders | get 0.item` into the prompt, for Enter to run; edit the value
+#   `$orders | get 0.item` into the prompt, for Enter to run. Edit the value
 #   and press Enter, and the prompt gets the `update` that changes it.
 # - Double-click a ship cell to inspect its record the same way, and click
 #   Open there to see it as its own Block. Settings > Double-Click Nested
@@ -27,21 +27,21 @@
 #
 # Cell Origin
 # - Run `$orders | insert total {|order| $order.price * $order.quantity }`
-#   and hold alt over a total cell: jake marks the code that made it.
+#   and hold alt over a total cell. jake marks the code that made it.
 #
 # Joins
 # - Click Join on the `$orders` Entry, then Join with on a `$customers`
 #   Entry. The builder pairs customer_id with id and counts 18 of the 20
-#   orders matching; Keep Anti shows the 2 whose customer isn't on the list.
+#   orders matching. Keep Anti shows the 2 whose customer isn't on the list.
 #
 # Nested values
 # - Run `$orders | group-by category --to-table`. Each category's orders
-#   show inside its cell; hold the pointer over a ship record in them to
+#   show inside its cell. Hold the pointer over a ship record in them to
 #   peek at it. Click Nested under the table to fold them, and again to
 #   open them.
 # - Click Stages on `$orders | where status != cancelled | group-by category
 #   --to-table | update items { group-by status | update cells { get price
-#   | math sum } } | flatten items` and pick the chips in turn: the groups
+#   | math sum } } | flatten items` and pick the chips in turn. The groups
 #   show what they hold at each Stage.
 #
 # Rewind and Branch

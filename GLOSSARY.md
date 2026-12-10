@@ -46,11 +46,29 @@ Entry was submitted. Each result replaces the last, with the cells that
 changed marked.
 _Avoid_: Watch, auto-refresh, polling
 
+**Agent Entry**:
+An Entry a coding agent ran through `jake mcp`, marked Agent. Source that
+could change something outside jake, define commands or set `$env` waits
+first on a card, where the person runs, edits or declines it.
+_Avoid_: tool call, bot entry
+
 **Comparison**:
 An Entry showing what differs between the results of two other Entries:
 rows added, removed and changed, matched by a key column when there is one,
 or lines added and removed. Nothing runs to make it, so it is not history.
 _Avoid_: Diff, delta
+
+**Structural Comparison**:
+What `compare` finds between two values: each path whose value was added,
+removed or changed, with records matched by key and list rows by a column
+that tells them apart.
+_Avoid_: diff
+
+**Rerun**:
+An Entry run again in its place, with its source as it was or edited, on the
+Session as it is now. Unlike a Live Entry's runs, it changes the Session, as
+typing the pipeline again would, but it adds no history.
+_Avoid_: Replay, re-execute
 
 **Rewind**:
 The Session made as it was before an Entry ran, from the copy of it each
@@ -65,11 +83,11 @@ Entry ran, and runs apart from it after. Files, `stor` and plugin processes
 are shared.
 _Avoid_: Fork, clone
 
-**Rerun**:
-An Entry run again in its place, with its source as it was or edited, on the
-Session as it is now. Unlike a Live Entry's runs, it changes the Session, as
-typing the pipeline again would, but it adds no history.
-_Avoid_: Replay, re-execute
+**Notebook**:
+A Transcript saved to a file: each Entry's source and the output it showed.
+Opening one shows that output without running anything, until its Entries
+are rerun.
+_Avoid_: Session file, workbook, cells
 
 **Scope Panel**:
 A panel beside the Transcript listing what the Session holds: its variables,
@@ -84,10 +102,7 @@ database and dataframes held in variables. A click inserts the code that opens
 one.
 _Avoid_: Data explorer, schema tree, database browser
 
-**Picture**:
-A PNG of one Block drawn whole, as the Transcript draws it, under the source
-of the Entry it belongs to.
-_Avoid_: Screenshot, image export
+## Help while typing
 
 **Signature Help**:
 The popup above the Prompt Editor naming the command around the caret, its
@@ -95,16 +110,16 @@ parameters with the one being typed marked, and its examples, headed by the
 first parse error when there is one.
 _Avoid_: Tooltip, hint, intellisense
 
+**Column Completion**:
+Tab after a command that takes columns, such as `where`, offering the columns
+of the data reaching it, or after `where column ==` the column's values. A
+Probe of the pipeline before the caret's Stage finds them.
+_Avoid_: schema completion
+
 **Command Search**:
 A searchable list of every command the Session knows, which puts the one
 picked in the prompt.
 _Avoid_: Palette, launcher
-
-**Notebook**:
-A Transcript saved to a file: each Entry's source and the output it showed.
-Opening one shows that output without running anything, until its Entries
-are rerun.
-_Avoid_: Session file, workbook, cells
 
 ## Output
 
@@ -125,12 +140,19 @@ Not `table --expand`, which draws Nested Tables.
 _Avoid_: Maximize, unfold
 
 **Nested Value**:
-A list or record inside a Table cell, shown as `[table N rows]`; opening it
-adds it as its own titled Block, or in an Explorer takes the Table's place.
+A list or record inside a Table cell, shown as `[table N rows]`,
+`[list N items]` or `{record N fields}`. It can be peeked at, drawn inside
+its cell as a Nested Table, or opened as its own titled Block, or in an
+Explorer in the Table's place.
+
+**Nested Table**:
+A Nested Value drawn as a Table inside its cell, as `table --expand` or the
+Nested button asks.
+_Avoid_: expanded table
 
 **Explorer**:
-A Table opened by `explore`: a Nested Value opens in its place at one click,
-and the Trail above it leads back.
+A Table opened by `explore`, where one click opens a Nested Value in its
+place and the Trail above it leads back.
 _Avoid_: Pager
 
 **Trail**:
@@ -138,14 +160,10 @@ The line above an Explorer naming each level opened, from `top` down, each a
 link back to its level.
 _Avoid_: Breadcrumbs, path
 
-**Nested Table**:
-A Nested Value drawn as a Table inside its cell, as `table --expand` asks.
-_Avoid_: expanded table
-
 **Table View**:
 How a table Block shows its value: Drawn, as a Card or in Lines, or Text,
-exactly as `table` prints it. Every table Block can switch between the two;
-a setting picks which one it opens as.
+exactly as `table` prints it. Every table Block can switch between the two,
+and a setting picks which one it opens as.
 _Avoid_: mode, render
 
 **Table Width**:
@@ -186,8 +204,10 @@ one column of values and, except for a histogram, one along the bottom. It
 can switch back to the table it was drawn from.
 _Avoid_: plot, graph
 
+## Working with a result
+
 **Refinement**:
-A command a right-click on a result's header or cell writes, such as
+A command jake writes from a click on a result, such as
 `where status == failed`, added to the end of the Entry's pipeline in the
 Prompt Editor. It is never run until the user presses Enter.
 _Avoid_: Filter, quick action
@@ -197,6 +217,11 @@ A column's distinct values with their counts, to check and uncheck, opened
 from a result's header. Apply writes a Refinement: `where column in [...]`,
 `not-in` when that is shorter, or a range.
 _Avoid_: AutoFilter, filter dropdown
+
+**Frequency**:
+A column's values counted, most common first, as `histogram column` writes
+them.
+_Avoid_: value counts
 
 **Pivot Builder**:
 A panel below a result's table that picks columns to group by, one to spread
@@ -212,33 +237,64 @@ key column on each side and which rows to keep. Apply writes a Refinement:
 the rows with no match.
 _Avoid_: merge, lookup, VLOOKUP
 
-**Frequency**:
-A column's values counted, most common first, as `histogram column` writes
-them.
-_Avoid_: value counts
-
-**Column Completion**:
-Tab after a command that takes columns, such as `where`, offering the columns
-of the data reaching it, or after `where column ==` the column's values. A
-Probe of the pipeline before the caret's Stage finds them.
-_Avoid_: schema completion
-
-**Structural Comparison**:
-What `compare` finds between two values: each path whose value was added,
-removed or changed, with records matched by key and list rows by a column
-that tells them apart.
-_Avoid_: diff
+**Cell Inspector**:
+One cell of a drawn table opened under it: its cell path, type and whole
+value, with ways to copy it, and on a result, Refinements that `get` or
+`update` that cell.
+_Avoid_: Cell editor, detail view
 
 **Cell Origin**:
 The code that made a cell's value, which jake marks in the Entry's source
 while alt is held over the cell.
 _Avoid_: lineage, blame
 
-**Agent Entry**:
-An Entry a coding agent ran through `jake mcp`, marked Agent. Source that
-could change something outside jake, define commands or set `$env` waits
-first on a card, where the person runs, edits or declines it.
-_Avoid_: tool call, bot entry
+## Stages
+
+**Stage**:
+One command of a pipeline, between its pipes. Only the last pipeline of an
+Entry's source has Stages. The statements before it are its prelude.
+_Avoid_: Step, segment, part
+
+**Stage Strip**:
+A row of an Entry's Stages, each with what it passed on, such as "120 rows".
+Under an Entry it opens from the Stages button. Above the Prompt Editor it
+previews the pipeline being typed.
+_Avoid_: Inspector, breadcrumb
+
+**Probe**:
+Running a pipeline's Stages again, one at a time, on a copy of the Session,
+to see what each passed on. Nothing a Probe runs reaches the Transcript,
+history or `$ans`.
+_Avoid_: Preview run, dry run
+
+**Safe Stage**:
+A Stage whose commands only read and compute, so a Probe runs it without
+asking. A custom command is judged by its body. A Stage that writes, prints,
+waits, reaches the network or runs a plugin or external program isn't safe,
+and neither is any Stage after it. Those run only when clicked, except that
+a Stage that only writes can run as an Effect Probe.
+
+**Effect Probe**:
+A Probe in which the commands that change things outside jake, such as
+`save`, `rm` and `http post`, record what they would change instead of
+changing it. It stops at an external program, and does not start when the
+source has something it cannot record, such as `exec` or a redirection.
+_Avoid_: Dry run, simulation, what-if
+
+**Effect**:
+One change an Effect Probe recorded, such as writing `data.csv` or deleting
+three paths.
+_Avoid_: Side effect, action
+
+**Row Trace**:
+Following one row of a Stage's output through the Stages after it, to see
+where it ends up or which Stage dropped it and why.
+_Avoid_: lineage, provenance
+
+**Scrub**:
+Alt-dragging a number, size, duration or date literal in the Prompt Editor,
+which steps it in its own unit and reruns the preview from its Stage.
+_Avoid_: slider, spinner
 
 **Pipeline Designer**:
 A window that draws a pipeline's Stages as boxes joined from left to right,
@@ -253,59 +309,6 @@ being debugged, where the Pipeline Designer records what passes and the run
 can wait.
 _Avoid_: tap, probe point
 
-**Row Trace**:
-Following one row of a Stage's output through the Stages after it, to see
-where it ends up or which Stage dropped it and why.
-_Avoid_: lineage, provenance
-
-**Scrub**:
-Alt-dragging a number, size, duration or date literal in the Prompt Editor,
-which steps it in its own unit and reruns the preview from its Stage.
-_Avoid_: slider, spinner
-
-**Cell Inspector**:
-One cell of a drawn table opened under it: its cell path, type and whole
-value, with ways to copy it, and on a result, Refinements that `get` or
-`update` that cell.
-_Avoid_: Cell editor, detail view
-
-## Stages
-
-**Stage**:
-One command of a pipeline, between its pipes. Only the last pipeline of an
-Entry's source has Stages; statements before it are its prelude.
-_Avoid_: Step, segment, part
-
-**Stage Strip**:
-A row of an Entry's Stages, each with what it passed on, such as "120 rows".
-Under an Entry it opens from the Stages button; above the Prompt Editor it
-previews the pipeline being typed.
-_Avoid_: Inspector, breadcrumb
-
-**Probe**:
-Running a pipeline's Stages again, one at a time, on a copy of the Session,
-to see what each passed on. Nothing a Probe runs reaches the Transcript,
-history or `$ans`.
-_Avoid_: Preview run, dry run
-
-**Safe Stage**:
-A Stage whose commands only read and compute, so a Probe runs it without
-asking. A Stage that writes, prints, waits, reaches the network or runs a
-custom command or external program, and every Stage after it, runs only when
-clicked.
-
-**Effect Probe**:
-A Probe in which the commands that change things outside jake, such as
-`save`, `rm` and `http post`, record what they would change instead of
-changing it. It stops at an external program, and does not start when the
-source has something it cannot record, such as `exec` or a redirection.
-_Avoid_: Dry run, simulation, what-if
-
-**Effect**:
-One change an Effect Probe recorded, such as writing `data.csv` or deleting
-three paths.
-_Avoid_: Side effect, action
-
 ## Copying
 
 **Text Layer**:
@@ -317,10 +320,15 @@ The setting that decides how selected Table cells become text: as `table`
 prints them, as aligned plain text, or as tab-separated values.
 
 **Copy As**:
-Converting the Result to a named format (table text, JSON, NUON, CSV, TSV or
-Markdown) and putting it on the clipboard.
+Converting the Result to table text, JSON, NUON, CSV, TSV or Markdown and
+putting it on the clipboard.
 
 **Result**:
 The value Copy As and Export act on: the selected cells if there are any,
 otherwise the newest Block that holds a value.
 _Avoid_: Output, last value
+
+**Picture**:
+A PNG of one Block drawn whole, as the Transcript draws it, under the source
+of the Entry it belongs to.
+_Avoid_: Screenshot, image export

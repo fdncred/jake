@@ -45,8 +45,8 @@ Two more things wait for you, since they outlive the call:
   `$env.config.hooks` and `$env.PROMPT_COMMAND` can hold code that runs at
   the next prompt.
 
-`print` runs at once; its text shows in the agent's Entry. Calls wait while
-anything runs, so each is judged on the Session it will run on.
+`print` runs at once, and its text shows in the agent's Entry. Calls wait
+while anything runs, so each is judged on the Session it will run on.
 
 Reading is not gated. An agent can read any file you can, your
 environment and your history, and gets back what it read. Turn Agents on
@@ -69,7 +69,7 @@ or disconnects, its card goes away.
 ## What the agent gets back
 
 Values come back as NUON, and errors, text and Markdown as text, up to
-64 KiB; past that the result is cut, with a note saying so. A call that
+64 KiB. Past that the result is cut, with a note saying so. A call that
 fails, or that you stop, comes back as an error.
 
 The agent's Entries don't go into history. The variables it makes show in
@@ -87,6 +87,6 @@ up on a tool call after a while. For Claude Code, raise the limit with the
 - Only the first window serves agents. Windows opened with
   [Branch from Here](notebooks.md#branching) don't.
 - jake offers only `evaluate`. `nu --mcp` also has `list_commands`,
-  `command_help` and a `$history` of past results; with jake, `help commands`
-  and `help <name>` run at once instead.
+  `command_help` and a `$history` of past results. With jake,
+  `help commands` and `help <name>` run at once instead.
 - The relay is the only way in. There is no HTTP transport.

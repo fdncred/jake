@@ -29,7 +29,7 @@ with the row number it has there, until a Stage drops it. Then it says why:
   because size is 300 B.
 - A `first`, `skip` or other Stage that keeps rows by place says which row
   it was going in, such as row 1 of 2.
-- A `group-by` puts the row into a group; the trace says which and follows
+- A `group-by` puts the row into a group. The trace says which, and follows
   that group from there.
 - A Stage that makes one value of all the rows, such as `length`, ends the
   trace with that value.
@@ -66,18 +66,17 @@ A Stage that writes, prints, waits, uses the network, or runs a plugin or an
 external program isn't safe, and neither is any Stage after it. Neither is
 `history --clear`, nor a Stage that runs a closure it didn't write, such as
 `each $env.config.hooks.pre_prompt.0`, since that closure's code isn't there
-to check. Their chips
-say **run** instead of a count, and they run, with whatever they do, only
-when you click them.
+to check. Their chips say **run** instead of a count, and they run, with
+whatever they do, only when you click them.
 
 With **Settings > Features > Preview Past Writes** on, the default, a Stage
 whose only unsafe commands are ones like `save`, `rm` and `http post` runs
-anyway, as an [Effect Probe](effects.md) runs it: it records what it would
+anyway, as an [Effect Probe](effects.md) runs it. It records what it would
 change and changes nothing. Its chip says what that is, such as **would
 write data.csv (replaces it)**, and the Stages after it run too. Any other
 unsafe Stage, such as one with an external program, `sleep` or `http get`,
-still waits for a click, and once clicked runs for real. `print` in a Probe sends
-nothing to the Transcript, even when you run that Stage on purpose.
+still waits for a click, and once clicked runs for real. `print` in a Probe
+sends nothing to the Transcript, even when you run that Stage on purpose.
 
 A Probe keeps at most 10,000 items of a list and 1 MiB of a byte stream.
 Stages after a list that was cut see only what was kept.
@@ -113,12 +112,12 @@ drag:
   written in binary units, such as `1kib`, doubles instead.
 - Durations climb 1sec, 2sec, 5sec, 10sec, 15sec, 30sec, 1min, 2min and on
   through hours, days and weeks.
-- Dates step a day at a time; whole numbers step by one, and other numbers
+- Dates step a day at a time. Whole numbers step by one, and other numbers
   by their last decimal place.
 
 <img src="images/scrub.png" width="550" alt="The preview after scrubbing 100b up to 1kb in where size > 1kb, with 2 rows left">
 
 Alt without a drag still adds a cursor, as it does anywhere else in the
-editor. Scrubbing can't make the preview write a file: it stops at the
-first Stage that isn't safe, as it always does. **Settings > Features >
-Scrub Literals** turns it off.
+editor. Scrubbing can't make the preview write a file, since the preview
+stops at the first Stage that isn't safe, as it always does.
+**Settings > Features > Scrub Literals** turns it off.

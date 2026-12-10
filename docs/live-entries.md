@@ -21,7 +21,7 @@ carry into the next.
 That makes a Live Entry answer "what does this pipeline show now?" without
 disturbing anything else. It runs on a background thread while you keep
 working, so your next Entry doesn't wait for it. Runs of one Live Entry never
-overlap; the next waits for the last to finish.
+overlap. The next waits for the last to finish.
 
 ## Things to know
 

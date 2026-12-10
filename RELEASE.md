@@ -146,7 +146,7 @@ git push origin --delete $"v($v)"
 - `cargo binstall --git` clones `main` and reads the version and
   `[package.metadata.binstall]` from its `Cargo.toml`, then downloads the
   archive for the user's platform from that version's GitHub release. The
-  archive names and layout there must match what dist builds: the binary
+  archive names and layout there must match what dist builds. The binary
   sits in a folder named after the archive, except in the Windows zips,
   which have no folder. binstall's `quick-install` strategy is turned off,
   because it finds binaries by crate name and its `jake` is the other crate.

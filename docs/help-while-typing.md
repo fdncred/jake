@@ -43,7 +43,7 @@ message heads the Signature Help popup. jake doesn't report errors in the
 token you are typing, or text left unfinished by an open bracket or quote,
 until you move on.
 
-Esc clears the prompt, and the popup with it; cmd-z brings the text back.
+Esc clears the prompt, and the popup with it. cmd-z brings the text back.
 **Settings > Signature Help** turns the popup and the underline off
 together.
 

@@ -2,7 +2,7 @@
 # Which items in a small shop are running low, and what restocking them costs.
 #
 # In jake, from jake's folder, type `nu examples/restock.nu` in the prompt
-# without pressing Enter, and press cmd-shift-g: the Pipeline Designer opens
+# without pressing Enter, and press cmd-shift-g. The Pipeline Designer opens
 # the script to debug. Press Debug, then Step. Enter would run it as `nu`
 # does instead.
 #
@@ -11,7 +11,7 @@
 #   run reaches it. Each `let` puts its variable on the graph, wired to every
 #   box that reads it, and in the Variables pane, where its chevron opens it
 #   to its rows and fields.
-# - Step into `low-stock` and `restock-cost`: their bodies are the frames the
+# - Step into `low-stock` and `restock-cost`. Their bodies are the frames the
 #   dashed wires point at. Step Out takes you back to `main`.
 # - Type `--threshold 8` next to `main` in the toolbar, then Debug again.
 # - Pick the `sort-by` box and take `--reverse` out of its source in the

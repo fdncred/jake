@@ -7,11 +7,11 @@
 #
 # The Stage Strip
 # - Run `$requests | where status == 200 and took > 200ms | sort-by took --reverse | first 3`
-#   and click Stages: each chip names a command and what it passed on.
+#   and click Stages. Each chip names a command and what it passed on.
 #
 # Row Trace
 # - Click the `$requests` chip, right-click the POST /api/orders row with
-#   status 500, and pick Trace Row: the `where` dropped it, and the trace
+#   status 500, and pick Trace Row. The `where` dropped it, and the trace
 #   says which part of its condition was false. Try the /health row too.
 #
 # Scrubbing

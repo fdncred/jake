@@ -52,11 +52,11 @@ first and last rows around a "... N more rows" divider, as `nu` does.
 ## Nested values
 
 A cell holding a list or record shows as `[table N rows]`, `[list N items]`
-or `{record N fields}`. Hold the pointer over it for a moment to peek: a card
-shows where the value sits, such as `[0].items`, and its first 10 rows or
-fields. Double-click it to [inspect it](#inspecting-a-cell), as any other
-cell, and click **Open** there to open the nested value as its own titled
-Block. Cmd-click opens it straight away. **Settings > Double-Click Nested
+or `{record N fields}`. Hold the pointer over it for a moment to peek at it.
+A card shows where the value sits, such as `[0].items`, and its first 10
+rows or fields. Double-click it to [inspect it](#inspecting-a-cell), as any
+other cell, and click **Open** there to open the nested value as its own
+titled Block. Cmd-click opens it straight away. **Settings > Double-Click Nested
 Values > Open it as its own Block** makes a double-click open it too. In an
 [Explorer](questions-and-explorer.md#the-explorer) one click opens it in the
 table's place instead.
@@ -70,9 +70,8 @@ again to fold them back.
 jake turns Nested on by itself when the whole value is known and its nested
 values would add 40 rows or fewer, as the output of a `group-by` often does.
 An Explorer leaves it off until you turn it on, since it opens one level at
-a click.
-Once you turn it on or off for an Entry, the Entry's tables follow your
-choice, so it holds as you pick one Stage after another. A table drawn with
+a click. Once you turn it on or off for an Entry, the Entry's tables follow
+your choice, so it holds as you pick one Stage after another. A table drawn with
 `table --expand` has its nested values open already, so it has no Nested.
 
 ## Value Checklists
@@ -102,16 +101,16 @@ ls | where size >= 1kb and size <= 10kb
 ```
 
 The search field has the keyboard as the menu opens, so typing narrows the
-list, and **Select all** checks or unchecks what it finds; it shows a dash
-when only some are checked. At most 200 values are listed at once; search
-for the rest. When some rows lack the column, the code reads it as `type?`,
-so those rows don't stop the `where`.
+list, and **Select all** checks or unchecks what it finds. It shows a dash
+when only some are checked. At most 200 values are listed at once, so
+search for the rest. When some rows lack the column, the code reads it as
+`type?`, so those rows don't stop the `where`.
 
 **Sort ascending** and **Sort descending** at the top write `sort-by type`
 or `sort-by type --reverse`. **Cancel**, Escape or a click outside the menu
 closes it without writing anything.
 
-Turn the funnels off with **Settings > Features > Column Funnels**; the
+Turn the funnels off with **Settings > Features > Column Funnels**. The
 header menu still opens the checklist.
 
 ## Pivots and frequencies
@@ -136,7 +135,7 @@ table, or pick **Pivot by** from a header's menu to start from that column.
 - **Measure** picks the columns to work out **With**: `sum`, `avg`, `min`,
   `max` or `distinct`, which counts the different values.
 
-A column is in one row at a time; clicking it in another row moves it.
+A column is in one row at a time, and clicking it in another row moves it.
 **Apply** writes plain Nushell, which runs anywhere `nu` does:
 
 ```nu
@@ -159,7 +158,7 @@ how many groups the pipeline makes before you press Enter.
 
 To pair the rows of one result with another's, click **Join** on the first
 Entry, then **Join with** on the second. A line above the Prompt Editor
-names the first while you pick; **Cancel** there, or **Joining** on it,
+names the first while you pick. **Cancel** there, or **Joining** on it,
 forgets it. The Join Builder opens under the second Entry.
 
 <img src="images/join.png" width="1150" alt="The Join Builder pairing users with their orders by id and user_id">
@@ -212,7 +211,7 @@ Nushell for you, as a [refinement](#refining-a-result) does:
 - **Get** adds `get 0.note` to the pipeline.
 - Edit the box and press Enter, or click **Set**, to add `update 0.note`
   with the new value. A string is edited as its own text and quoted for
-  you; anything else is edited as Nushell, such as `42` or `{ripe: false}`.
+  you. Anything else is edited as Nushell, such as `42` or `{ripe: false}`.
 
 The right-click menu's **Copy Cell** copies a cell without opening it. Both
 items are in the menu of every drawn table, not just results.

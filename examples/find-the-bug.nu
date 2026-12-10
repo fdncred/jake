@@ -3,15 +3,15 @@
 # it names nobody. There are two bugs.
 #
 # In jake, from jake's folder, type `nu examples/find-the-bug.nu` in the prompt
-# without pressing Enter, and press cmd-shift-g: the Pipeline Designer opens
+# without pressing Enter, and press cmd-shift-g. The Pipeline Designer opens
 # the script to debug. Press Debug, then Step. Enter would run it as `nu`
 # does instead.
 #
 # Debug it and Step through. The dot after each box says how many rows passed
 # it, so the box where the count drops too far holds the first bug. Click the
-# dots on either side of a box to compare the rows in the Data pane: that
-# finds the second. Fix each from the box's properties in the inspector,
-# press Enter, and Debug again. Save writes the fixes back to this file.
+# dots on either side of a box to compare the rows in the Data pane. That
+# finds the second. Fix each in the box's fields in the inspector, press
+# Enter, and Debug again. Save writes the fixes back to this file.
 
 const ORDERS = [
     [customer, status, price, quantity];

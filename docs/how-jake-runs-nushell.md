@@ -14,9 +14,10 @@ Prompt Editor --source--> Session thread --events--> UI thread --> Blocks
 ## One Session, one thread
 
 The Session is one Nushell `EngineState` and `Stack`, owned by a dedicated
-thread, the Session thread. The UI sends it requests to run, interrupt or rerun, and
-receives events back on a channel: a Block to add, a Block that grew, the
-Entry finished, the prompt changed. Evaluation never blocks drawing.
+thread, the Session thread. The UI sends it requests to run, interrupt or
+rerun, and receives events back on a channel: a Block to add, a Block that
+grew, the Entry finished, the prompt changed. Evaluation never blocks
+drawing.
 
 After each Entry the Session thread sends the UI a read-only copy of the
 Session, cheap to clone because Nushell's tables are shared. The UI works from
@@ -43,9 +44,9 @@ A few things differ because jake is a GUI app:
   shown in the Transcript, and copied to the original stderr for whoever
   launched jake.
 - No output is a terminal, but jake draws colors itself, so
-  `use_ansi_coloring: auto` means on: jake sets `$env.config.use_ansi_coloring`
-  to `true`, which stays when a hook or Entry changes `$env.config`. An
-  explicit `false` stays off.
+  `use_ansi_coloring: auto` means on. jake sets
+  `$env.config.use_ansi_coloring` to `true`, which stays when a hook or
+  Entry changes `$env.config`. An explicit `false` stays off.
 - `PAGER` and `GIT_PAGER` default to `cat` unless set. Windows has no `cat`,
   so there only `GIT_PAGER` does.
 - On Windows a release build has no console. jake keeps a hidden one, an
@@ -66,8 +67,8 @@ own report.
 
 Some Nushell commands assume a terminal. jake swaps in its own versions of
 `print`, `clear`, `term size`, `table`, `run-external`, `input` and
-`input list`, and adds `chart` and `explore`. Each wrapper keeps the
-original's signature and help, so `help print`, completions and existing
+`input list`, and adds `chart`, `explore` and `compare`. Each wrapper keeps
+the original's signature and help, so `help print`, completions and existing
 scripts read as they do in `nu`. Only what reaches the screen changes.
 
 | Command | In jake |
@@ -80,6 +81,19 @@ scripts read as they do in `nu`. Only what reaches the screen changes.
 | `input`, `input list` | Ask the UI with an Ask Block and wait for the answer |
 | `explore` | Marks its input for the Explorer and returns at once |
 | `chart` | At the end of a Screen-bound pipeline, marks the value to be drawn as a chart; elsewhere passes it on |
+| `compare` | jake's own: two values compared by structure, as a table of differences |
+
+jake also wraps each command an [Effect Probe](effects.md) records, such as
+`save`, `rm` and `http post`. Outside an Effect Probe the wrapper runs the
+command as it is. Inside one, it records what the command would do and
+passes on nothing. All of these go in before the standard library, plugins
+and `config.nu` load, so custom commands, closures and std modules call
+jake's versions too.
+
+jake also runs each Entry with `$env.config.rm.always_trash` on, so `rm`
+moves what it deletes to the Trash unless given `--permanent`. With
+[rm Moves to Trash](settings-and-keys.md#settings) off, your config
+decides.
 
 ## From value to Block
 
@@ -116,17 +130,31 @@ them. When the program exits, the Block becomes its final screen as text. See
 
 ## Copies of the Session
 
-Three features run a pipeline again, and they differ in where:
+Besides an Entry's own run, these features run a pipeline or a script, and
+they differ in where:
 
 | Feature | Runs on | Changes the Session | Adds history |
 | --- | --- | --- | --- |
 | [Rerun](notebooks.md) | The Session itself, on its own thread | Yes, as typing it would | No |
 | [Live Entry](live-entries.md) | A copy taken when the Entry was submitted, on a background thread | No | No |
 | [Probe](stages.md) | A copy taken when the Entry was submitted, one Stage at a time; only Safe Stages run unasked | No | No |
+| [Effect Probe](effects.md) | A copy, where the commands that change things record what they would do | No | No |
+| [Pipeline Designer](designer.md) Run | A copy taken when the designer opened, one Stage at a time, as a Probe | No | No |
+| [Script debugging](designer.md#debugging-a-script) | A copy taken when the designer opened, running the whole script for real | No | No |
+
+A Row Trace is a Probe on its Entry's copy, as the Stage Strip is. Stage
+previews and Column Completion probe the copy of the Session the UI holds
+from the last Entry.
 
 The copies are why a Live Entry can tick while you type, and why opening the
 Stage Strip can't delete a file. The cost is that they repeat side effects
-when you do let them run.
+when you do let them run. Script debugging is the exception. It runs the
+whole script as `nu` would, so files it writes are written.
+
+Each Entry also keeps a copy of the Session as it was before it ran.
+[Rewind](notebooks.md#rewinding-the-session) makes that copy the Session
+again. [Branch from Here](notebooks.md#branching) starts a second Session
+thread from it, in a window of its own.
 
 ## Pictures
 
@@ -139,12 +167,22 @@ data bars, charts and theme included.
 
 | Path | What it holds |
 | --- | --- |
-| `src/engine` | The Session thread: boot, running Entries, the replaced commands, terminals, questions |
+| `src/engine` | The Session thread: boot, running Entries, the replaced commands, `compare`, terminals, questions |
 | `src/model.rs` | Entries and Block bodies, before anything is measured or painted |
 | `src/format.rs` | Values laid out the way `table` lays them out |
-| `src/ui` | The window: Transcript, tables, text, charts, Stage Strip, Scope Panel, Prompt Editor |
+| `src/ui` | The window and what it draws: Transcript, tables, charts, panels, builders, Prompt Editor, Pipeline Designer |
 | `src/stages.rs`, `src/live.rs` | Probes and Live Entries |
-| `src/diff.rs` | Comparisons and the cells a Live rerun changed |
+| `src/effects.rs` | Effect Probes and the commands they record |
+| `src/trace.rs`, `src/origin.rs`, `src/scrub.rs` | Row Trace, Cell Origin and Scrub |
+| `src/refine.rs`, `src/checklist.rs`, `src/pivot.rs`, `src/join.rs` | Refinements, and the Value Checklist, Pivot Builder and Join Builder that write them |
+| `src/profile.rs`, `src/chart.rs` | Column profiles, and which columns a chart plots |
+| `src/completion.rs`, `src/help.rs` | Column Completion and Signature Help |
+| `src/scope.rs`, `src/sources.rs` | What the Scope Panel and the Sources Panel list |
+| `src/diff.rs`, `src/structure.rs` | Comparisons, the cells a Live rerun changed, and Structural Comparisons |
+| `src/script.rs` | Script debugging: a script's pipelines as a graph, run with Junctions between their elements |
+| `src/agent.rs` | The MCP server behind `jake mcp` |
+| `src/launch.rs` | What `jake FILE` and `jake compare` run |
 | `src/copy.rs` | The text under the graphics, and Copy As |
 | `src/notebook.rs` | The notebook file format |
+| `src/settings.rs` | jake's settings and the settings file |
 | `crates/jake-term` | The pseudo-terminal and screen emulator |

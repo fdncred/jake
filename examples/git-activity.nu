@@ -3,16 +3,16 @@
 # It reads the git checkout it runs in, such as jake's own.
 #
 # In jake, from jake's folder, type `nu examples/git-activity.nu` in the prompt
-# without pressing Enter, and press cmd-shift-g: the Pipeline Designer opens
+# without pressing Enter, and press cmd-shift-g. The Pipeline Designer opens
 # the script to debug. Press Debug, then Step. Enter would run it as `nu`
 # does instead.
 #
 # Things to try:
-# - The `git` box is an external command; its stripe has its own color.
+# - The `git` box is an external command, so its stripe has its own color.
 #   `complete` takes its output whole, so the dot between them never waits.
-# - Click the dot after `lines`, then the one after `split column`: the Data
+# - Click the dot after `lines`, then the one after `split column`. The Data
 #   pane shows plain text turning into a table.
-# - Type `--repo /tmp` next to `main` in the toolbar, then Debug again: /tmp
+# - Type `--repo /tmp` next to `main` in the toolbar, then Debug again. /tmp
 #   isn't a checkout, so the `catch` frame runs.
 # - Once the run ends, the Data pane shows what the script printed and its
 #   result. The last dot, after `first 5`, shows them again later.

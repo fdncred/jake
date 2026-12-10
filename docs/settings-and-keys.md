@@ -20,7 +20,7 @@ The **Settings** menu sets:
 
 The settings button at the end of the toolbar opens the same settings, all
 but the appearance and the Font, side by side in a dialog. Each change is
-saved as you make it; Escape or the close button closes the dialog.
+saved as you make it. Escape or the close button closes the dialog.
 
 **Settings > Features** turns off the parts of jake that act without being
 asked:
@@ -37,7 +37,8 @@ asked:
   runs a Probe to find. See
   [Column Completion](help-while-typing.md#column-completion).
 - **Scrub Literals**: alt-drag a number, size, duration or date in the
-  Prompt Editor to step it. See [Scrubbing a literal](stages.md#scrubbing-a-literal).
+  Prompt Editor to step it. See
+  [Scrubbing a literal](stages.md#scrubbing-a-literal).
 - **Reload Opened Files**: a file jake opens from a file manager or its
   command line reloads when it changes. See
   [Files](copying-and-saving.md#files).
@@ -46,8 +47,9 @@ asked:
 - **Agents**: a coding agent can run Nushell in the first window through
   `jake mcp`. Off until you turn it on. See [Agents](agents.md).
 
-It also opens jake's own settings file. **Session > Edit config.nu** and
-**Edit env.nu** open your Nushell config, the same files `nu` loads.
+**Settings > Open Settings File** opens jake's own settings file.
+**Session > Edit config.nu** and **Edit env.nu** open your Nushell config,
+the same files `nu` loads.
 
 The settings file is `settings.json` in jake's configuration directory:
 
@@ -77,7 +79,8 @@ The settings file is `settings.json` in jake's configuration directory:
   "column_completion": true,
   "scrub": true,
   "reload_opened_files": true,
-  "cell_origin": true
+  "cell_origin": true,
+  "agents": false
 }
 ```
 
@@ -106,10 +109,10 @@ Editor.
 
 | Key | Action |
 | --- | --- |
-| Enter | Run the pipeline; an unfinished one (an open bracket or quote) continues on a new line |
+| Enter | Run the pipeline, or start a new line while a bracket or quote is open |
 | Up, Down | History, from the first or last line of the editor |
-| Tab, shift-Tab | Complete; cycle through the menu |
-| ctrl-c, cmd-. | Interrupt; off macOS, ctrl-c copies instead when something is selected |
+| Tab, shift-Tab | Complete, and cycle through the menu |
+| ctrl-c, cmd-. | Interrupt. Off macOS, ctrl-c copies instead when something is selected |
 | cmd-k, ctrl-l | Clear the Transcript |
 | cmd-o | Open data file |
 | cmd-e | Export result |
@@ -123,7 +126,7 @@ Editor.
 | cmd-shift-b | Show or hide the Sources Panel |
 | cmd-shift-g | Open the Pipeline Designer |
 | cmd-shift-p | Search commands |
-| Esc | Close the completion menu, or else clear the prompt (cmd-z brings it back) |
+| Esc | Close the completion menu, or else clear the prompt. cmd-z brings the text back |
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
 | cmd-l (ctrl-shift-l off macOS) | Focus the Prompt Editor |

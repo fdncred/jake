@@ -17,12 +17,13 @@ own, on the Session as it was when you opened it.
 - **Add** a command by clicking it in the palette on the left, which adds a
   box after the last one, or by dragging it onto the canvas, which puts it
   where you drop it. The palette lists every command the Session knows,
-  the common ones first; type in its search to narrow it to the commands
-  whose names match, and press Enter to add the first.
-- **Edit** a box by clicking it and typing: its text is in the field under
-  the canvas. Enter keeps the change, as does doing anything else in the
-  designer. Text with pipes in it becomes a box for each Stage, and an
-  empty box goes away.
+  the common ones first, and hovering one shows what it does. Type in its
+  search to narrow it to the commands whose names match, and press Enter
+  to add the first.
+- **Edit** a box by clicking it and typing in the field under the canvas.
+  Enter keeps the change, as does doing anything else in the designer.
+  Text with pipes in it becomes a box for each Stage, and an empty box goes
+  away.
 - **Move** a box by dragging it. The pipeline runs from left to right, so
   dragging a box past another changes their order, and the numbers on the
   boxes follow.
@@ -56,11 +57,12 @@ that opened the designer, where Enter runs it.
 ## Debugging a script
 
 **Open Script...** in the toolbar opens a Nushell script to step through,
-in place of the canvas; **Pipeline** goes back. Opening the designer while
-the Prompt Editor holds a script, such as `nu build.nu --release`, opens
-that script with those arguments. The `examples` folder of jake's
-repository has scripts to try it on: from jake's folder, type
-`nu examples/find-the-bug.nu` in the prompt and press cmd-shift-g.
+in place of the canvas, and **Pipeline** goes back. Opening the designer
+while the Prompt Editor holds a script, such as `nu build.nu --release`,
+opens that script with those arguments. The `examples` folder of jake's
+repository has scripts to try it on. From jake's folder, type
+`nu examples/find-the-bug.nu` in the prompt and press cmd-shift-g. See
+[Trying it out](README.md#trying-it-out) for the others.
 
 ![The script debugger waiting in find-the-bug.nu before its insert: the graph of main's pipelines above, the Code pane with line 28 marked, the three rows that reached the insert in the Data pane, and the Variables pane with $shipped opened to its rows](images/script-debugger.png)
 
@@ -82,10 +84,10 @@ expression.
 The wires of the picked box are bright, and the others faint.
 
 **Debug** runs the script for real, as `nu` runs it, on a copy of the
-Session: the script, then its `main` with the arguments in the field
-beside **main**. Files it writes are written and programs it starts run;
-a box outlined in amber changes things outside jake. The run waits at the
-first junction it reaches.
+Session. It runs the script, then its `main` with the arguments in the
+field beside **main**. Files it writes are written and programs it starts
+run. A box outlined in amber changes things outside jake. The run waits at
+the first junction it reaches.
 
 - **Step** (F11) waits at the next junction reached, inside a closure or
   custom command when the next box calls one.
@@ -101,7 +103,7 @@ Debug and Restart read the script again, so changes made in an editor
 since show in the run, unless it was changed in the debugger.
 
 **Pause each time this pipeline starts** in the inspector, or F9, sets a
-breakpoint on the picked box's pipeline, and its first dot turns red:
+breakpoint on the picked box's pipeline, and its first dot turns red.
 Continue then waits each time that pipeline starts, as on every pass of a
 loop. Breakpoints last from one run to the next, until a change adds or
 removes a pipeline.
@@ -122,11 +124,11 @@ A chevron opens a list or record to its items or fields, the first 100 of
 them, and what is open stays open from one step to the next. Click any row
 to see its value in the Data pane.
 
-The last dot, after the last box of `main`, or of the script when it has
-no `main` and no `main` subcommands, shows the script's **Output** in the Data pane: what it
-printed, its errors and its result. The Data pane shows the Output by
-itself once the run ends, and a click on the status in the toolbar shows
-it at any time.
+The last dot comes after the last box of `main`, or of the script when it
+has no `main` and no `main` subcommands. It holds the script's **Output**,
+which is what it printed, its errors and its result. The Data pane shows
+the Output by itself once the run ends, and a click on the status in the
+toolbar shows it at any time.
 
 Drag the borders between the graph, the inspector and the panes below to
 resize them. A bigger window gives its room to the graph, and the panes
@@ -141,13 +143,13 @@ of `first 2`, and its source.
 
 Change an argument or the source and press Enter, or click elsewhere, to
 take the edit in. The graph is drawn again from the changed script and the
-toolbar marks it **edited**; Debug then runs it as changed. **Save** writes
+toolbar marks it **edited**. Debug then runs it as changed. **Save** writes
 it over the script's file, and nothing else does. An edit that doesn't
 parse stays in its field with the parser's error under it. The script
 can't change while it runs, so Stop first.
 
 A flag that takes no value, such as `--reverse`, and an argument that
-spans lines show without a field: change those in the source.
+spans lines show without a field. Change those in the source.
 
 A junction keeps a copy of the first 1,000 rows of a list, or the first
 megabyte of a stream, and passes everything on as it comes. Where the run
@@ -157,10 +159,10 @@ have needed fewer, as with a `first 3` after it. Elsewhere it copies them
 as they pass, and the script runs as it does in `nu`.
 
 A dot that stays dim and empty is a junction that never waits, because
-watching there would change what the script does: after an external program, after a
-redirection such as `o> out.txt`, and before `complete` and the other
-commands that take a program's output. An `if` condition runs without
-junctions.
+watching there would change what the script does. That is the dot after an
+external program, after a redirection such as `o> out.txt`, and before
+`complete` and the other commands that take a program's output. An `if`
+condition runs without junctions.
 
 ## Limits
 
@@ -168,4 +170,4 @@ The boxes make one pipeline, in a line. A box can't feed two others, and
 two can't join into one.
 
 A script being debugged can't be answered when it asks for input with
-`input`; the run stops there.
+`input`. The run stops there.

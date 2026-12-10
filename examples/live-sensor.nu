@@ -8,7 +8,7 @@
 #
 # Things to try:
 # - In that window, run `open readings.json | where temperature > 21` and
-#   make it Live, rerunning when files change: it keeps up with the file too.
+#   make it Live, rerunning when files change. It keeps up with the file too.
 # - Settings > Features > Reload Opened Files turns the reloading off.
 
 def main [--readings: int = 60] {

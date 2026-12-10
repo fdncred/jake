@@ -2,7 +2,7 @@
 //! `build.rs` embeds it. macOS and Linux get it here, at startup.
 
 /// The app id the window reports. Wayland and X11 match it to `jake.desktop`,
-/// the desktop entry [`install_desktop_entry`] writes, to find the icon.
+/// the desktop entry `install_desktop_entry` writes, to find the icon.
 pub const APP_ID: &str = "jake";
 
 /// Sets the icon of the Dock tile and the app switcher. jake runs as a bare

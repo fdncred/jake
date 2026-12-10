@@ -1,6 +1,6 @@
 # A shop's back-office folder that needs tidying: old logs, last quarter's
 # reports and a price list due a rise. Each command here writes, deletes,
-# moves or records something, so try Effects on them: it shows what a
+# moves or records something, so try Effects on them. Effects shows what a
 # pipeline would change, and changes nothing.
 #
 # In jake, run `source examples/tidy-up.nu` from jake's folder. It makes the
@@ -15,7 +15,7 @@
 #   `archive-reports q3` the reports it would move, `note "call the
 #   supplier"` that it would add to notes.txt, and `log-visit /pricing` the
 #   stor table it would insert into.
-# - Run `reprice 10` for real, then click Effects on its Entry: it shows
+# - Run `reprice 10` for real, then click Effects on its Entry. It shows
 #   what running it again would change now, another 10%.
 # - Type `open prices.json | where stock == 0 | save -f sold-out.json`. The
 #   chip of the save says it would write sold-out.json, a new file, before

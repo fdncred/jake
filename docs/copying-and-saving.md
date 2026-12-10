@@ -35,7 +35,7 @@ cmd-shift-c copies it as table text.
   **Settings > Features > Reload Opened Files** leaves it as a plain Entry.
   On Linux, jake's desktop entry offers it for CSV, TSV, JSON, YAML, TOML,
   XML, spreadsheets and SQLite. On macOS this needs jake installed as an
-  app, which it isn't yet; a file dropped on a bundled jake opens the same
+  app, which it isn't yet. A file dropped on a bundled jake opens the same
   way. `jake --help` lists what the command line takes.
 - **File > Export Result As** (cmd-e) writes the Result with `save`, in the
   format the file's extension names. A `.png` name saves a Picture instead.

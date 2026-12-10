@@ -109,7 +109,7 @@ other variables, in the order the snapshot uses them:
 | `JAKE_SNAPSHOT_SAVE=path` | Saves a notebook, script, Markdown or Picture, as the extension says |
 | `JAKE_SNAPSHOT_CLIPBOARD=1` | Saves what was copied next to the PNG, then restores your clipboard |
 
-Points are in the window's logical pixels; the PNG is at the display's
+Points are in the window's logical pixels. The PNG is at the display's
 scale, so twice as large on a Retina screen. An unfocused window doesn't
 redraw on its own. Once the lines have run, the snapshot draws a frame,
 waits 200 ms for work that frame started, such as parsing a long Markdown

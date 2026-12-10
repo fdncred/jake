@@ -12,8 +12,8 @@ The toolbar sits at the right end of the title bar. Its buttons, left to
 right, open a data file, export the Result, copy the Result as a format you
 pick, stop the running pipeline, clear the Transcript, show or hide the
 [Scope Panel](scope-panel.md) or the [Sources Panel](sources-panel.md),
-switch between light and dark, and open the
-[Settings dialog](settings-and-keys.md#settings).
+open the [Pipeline Designer](designer.md), switch between light and dark,
+and open the [Settings dialog](settings-and-keys.md#settings).
 
 On Windows and Linux the title bar also holds the menus. jake's name opens
 About and Quit, and the File through Window menus follow it.
@@ -27,19 +27,26 @@ the Blocks of its output.
 A rail down the left edge of the Entry turns green while it runs and red if
 it fails. The chip at the top right counts the running time, then shows how
 long the pipeline took and its exit code when that isn't 0. Next to it are
-the Entry's buttons:
+the Entry's buttons, in this order:
 
 | Button | What it does | Page |
 | --- | --- | --- |
 | Compare | Picks this result to compare with another | [Comparisons](comparisons.md) |
+| Join | Picks this result to join with another | [Tables](tables.md#joining-two-tables) |
 | Live | Reruns the pipeline every few seconds or when files change | [Live Entries](live-entries.md) |
+| Effects | Shows what running the pipeline again would change, without changing it | [Effects](effects.md) |
 | Stages | Shows what each command of the pipeline passed on | [Stages](stages.md) |
 | Edit (pencil) | Puts the source in the prompt to change and run again in place | [Notebooks](notebooks.md) |
-| Rerun (arrow) | Runs the Entry again in its place | [Notebooks](notebooks.md) |
+| Rerun (circular arrow) | Runs the Entry again in its place | [Notebooks](notebooks.md) |
+| Rewind (double arrow) | Makes the Session as it was before the Entry ran | [Notebooks](notebooks.md#rewinding-the-session) |
+| Branch from Here (forked line) | Opens a second window on the Session as it was before the Entry ran | [Notebooks](notebooks.md#branching) |
 
 An Entry only gets the buttons that make sense for it. Stages needs more
-than one command, and a pipeline that calls `input` or `explore`, or ran a
-program in a terminal, has no Live button.
+than one command. Effects needs a command that writes, deletes, moves or
+sends. A pipeline that calls `input` or `explore`, or ran a program in a
+terminal, has no Live button. Rewind shows only while nothing runs. An Entry
+a coding agent ran is marked **Agent** before its buttons. See
+[Agents](agents.md).
 
 ## Blocks
 
@@ -64,8 +71,11 @@ Block before it, the way lines printed one after another read in a terminal.
 ![An error report in the Transcript](images/error.png)
 
 Under each Block a footer counts its rows, columns or lines and holds its
-buttons. **Text** and **Drawn** switch a table's view, **Chart** draws it as
-a chart, and **Source** and **Preview** switch a Markdown Block.
+buttons. **Text** and **Drawn** switch a table's view. **Nested** draws the
+table's [nested values](tables.md#nested-values) inside their cells,
+**Chart** draws it as a chart, and **Pivot** opens the
+[Pivot Builder](tables.md#pivots-and-frequencies). **Source** and
+**Preview** switch a Markdown Block.
 
 A Block taller than about two thirds of the Transcript scrolls inside that
 height, and its top or bottom edge fades while more rows lie past it.
