@@ -185,4 +185,5 @@ data bars, charts and theme included.
 | `src/copy.rs` | The text under the graphics, and Copy As |
 | `src/notebook.rs` | The notebook file format |
 | `src/settings.rs` | jake's settings and the settings file |
+| `src/tutorial.rs` | The tutorial's lessons, read from `docs/tutorial.md`, and its practice folder |
 | `crates/jake-term` | The pseudo-terminal and screen emulator |

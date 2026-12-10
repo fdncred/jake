@@ -1,0 +1,9 @@
+name: desk-shop
+version: 12
+currency: EUR
+shipping:
+  free_over: 100
+  carriers: [CTT, DHL]
+features:
+  - { id: reviews, on: true }
+  - { id: gift-cards, on: false }

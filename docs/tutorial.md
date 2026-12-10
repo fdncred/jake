@@ -1,0 +1,657 @@
+# Tutorial
+
+This tutorial teaches jake and Nushell together, in short
+lessons. It follows a small online shop through its orders, customers and
+stock.
+
+<img src="images/tutorial.png" width="400" alt="The tutorial's window at the lesson on new columns, with code to click">
+
+jake has it built in. Pick **Help > Tutorial**, or click the book button in
+the toolbar, and the lessons open in a window beside jake. Click a code block
+there to put it in jake's prompt. The lessons here are the same ones.
+
+On Windows and Linux, read ctrl for cmd. On a Mac, alt is the option key.
+
+## Getting started
+
+jake runs Nushell, a shell whose commands pass tables to each other instead
+of text. You type at the bottom of jake's window, and results stack up above.
+
+First, click **Set Up Practice Folder** at the top of this window. It writes
+some sample files to a folder of their own and moves jake there, so nothing
+in this tutorial touches your files. Click it again whenever you want a fresh
+start or come back another day. It puts the files back as they were and
+removes anything you added to that folder.
+
+Now click this block to put it in jake's prompt, and press Enter.
+
+```nu
+ls
+```
+
+`ls` lists the folder as a table. Each row is a file, and each column has a
+name you can use in the next command.
+
+What you ran is an **Entry**. The bar on its left is green while it runs and
+turns red if it fails, and the far right says how long it took. The record of
+everything you run is the **Transcript**.
+
+Every block in these lessons works this way. You can also type them
+yourself, which is the better way to learn them.
+
+More in [The window](the-window.md).
+
+## Pipelines
+
+A pipe, `|`, hands one command's output to the next. This sorts the files by
+size, biggest first, and keeps three.
+
+```nu
+ls | sort-by size --reverse | first 3
+```
+
+Read it left to right. `sort-by` takes the name of a column, and `--reverse`
+is a flag that turns the order around.
+
+Sizes are real values, not text, so Nushell can compare them with units.
+
+```nu
+ls | where size > 500b
+```
+
+You can keep adding commands. `length` counts the rows that reach it.
+
+```nu
+ls | where size > 500b | length
+```
+
+Press Up in an empty prompt to bring back what you ran before. cmd-k clears
+the Transcript when it gets long.
+
+## Opening data
+
+`open` reads a file and turns it into a table, picking the format by the
+file's extension.
+
+```nu
+open orders.nuon
+```
+
+NUON is Nushell's own data format. JSON, YAML, TOML, CSV, spreadsheets and
+SQLite files open the same way.
+
+```nu
+open customers.json
+```
+
+jake can write these for you. Press cmd-shift-b to open the **Sources
+Panel**, which lists the data files in this folder. Click `customers.json`
+there, and the code that opens it lands in the prompt. Press cmd-shift-b
+again to close the panel.
+
+A table taller than its space scrolls. **Expand** under it gives it more
+room, and **Text** shows it as `nu` would print it in a terminal.
+
+More in [The Sources Panel](sources-panel.md).
+
+## Help while you type
+
+Put this in the prompt, and don't press Enter yet. Press Tab instead.
+
+```nu unfinished
+open orders.nuon | where sta
+```
+
+jake ran the part before `where` to learn which columns reach it, and
+completed `status`. Now type a space, `==` and another space, and press Tab
+again. The menu lists the values in that column, with how many rows hold
+each. Pick one and press Enter.
+
+The card over the prompt is **Signature Help**. It shows what the command at
+the caret takes and what each part means. Click **Examples** on it for code
+to start from.
+
+When you don't know a command's name, press cmd-shift-p and type part of it,
+such as `split`. `help` explains any command in full.
+
+```nu
+help sort-by
+```
+
+More in [Help while typing](help-while-typing.md).
+
+## Filtering rows
+
+`where` keeps the rows its condition is true for. Join conditions with `and`
+and `or`.
+
+```nu
+open orders.nuon | where price > 100 and status != cancelled
+```
+
+`select` keeps columns, and `reject` drops them.
+
+```nu
+open orders.nuon | select item price status
+```
+
+jake writes these from clicks too. In the result above, try each of these:
+
+- Right-click a `price` cell to keep the rows above or below it.
+- Right-click the `price` header to sort by it.
+- Hover over the `status` header and click its funnel. Uncheck `cancelled`
+  and `returned`, then click **Apply**.
+
+Each one puts a pipeline in the prompt for you to read, change and run. It's
+a good way to learn how Nushell says something.
+
+More in [Tables](tables.md#refining-a-result).
+
+## Variables and types
+
+`let` names a value. `$` reads it back.
+
+```nu
+let stock = open stock.csv
+```
+
+```nu
+$stock | sort-by on_hand
+```
+
+The order looks wrong. 120 comes before 18, and 9 comes last. Ask Nushell
+what it has.
+
+```nu
+$stock | describe
+```
+
+Every column is a `string`. A CSV file doesn't say what its fields are, so
+Nushell leaves them as text, and text sorts letter by letter. Convert the
+columns you want to treat as numbers.
+
+```nu
+let stock = $stock | into int on_hand reorder_at | into float unit_cost
+```
+
+```nu
+$stock | where $it.on_hand < $it.reorder_at | sort-by on_hand
+```
+
+`$it` is the row being tested. These three items need reordering.
+
+Press cmd-shift-e to open the **Scope Panel**, which lists your variables
+with their types. The one your last Entry changed has a bar beside it.
+
+More in [The Scope Panel](scope-panel.md).
+
+## New columns
+
+`insert` adds a column. The code in braces is a closure, a piece of code that
+runs once for each row. Here the row goes by the name `order`.
+
+```nu
+open orders.nuon | insert total {|order| $order.price * $order.quantity } | select item price quantity total
+```
+
+Hold alt, the option key on a Mac, and move the pointer over a cell in the
+`total` column. jake marks the code that made that value. This is **Cell
+Origin**, and it helps most in a long pipeline someone else wrote.
+
+`update` changes a column that is already there.
+
+```nu
+open orders.nuon | update price {|order| $order.price * 1.1 | math round --precision 2 } | select item price
+```
+
+Now double-click any `item` cell. The **Cell Inspector** opens under the
+table with the whole value and its path. **Get** writes the code that fetches
+it. If you edit the value and press Enter, jake writes the `update` that
+makes the change.
+
+More in [Tables](tables.md#inspecting-a-cell).
+
+## Values inside values
+
+A cell can hold a record, a list or a whole table. Each order has a `ship`
+record with a city, a country and a carrier. Reach inside it with dots.
+
+```nu
+open orders.nuon | get ship.city | uniq
+```
+
+```nu
+open orders.nuon | where ship.country == Portugal | select item ship
+```
+
+`group-by` gathers rows into groups. With `--to-table`, each group's rows
+become a table inside a cell.
+
+```nu
+open orders.nuon | group-by category --to-table
+```
+
+**Nested** under the table folds those inner tables to a summary and opens
+them again. Hold the pointer over a `ship` summary for a moment to peek
+inside. Double-click one and click **Open** to see it as a table of its own.
+
+More in [Nested values](tables.md#nested-values).
+
+## Groups and totals
+
+To sum each category, work on the inner table of each group.
+
+```nu
+open orders.nuon | group-by category --to-table | insert total {|group| $group.items | get price | math sum } | select category total
+```
+
+`math` has `avg`, `min`, `max`, `median` and others.
+
+You don't have to remember that shape. Run the orders again.
+
+```nu
+open orders.nuon
+```
+
+- Right-click the `category` header and pick **Frequency** to count each
+  value.
+- Click **Pivot** under the table. Set **Group by** to `category`,
+  **Across** to `status` and **Measure** to `price` with `sum`. Click **Apply**
+  and press Enter.
+- Hover over the `price` header for its profile, with the lowest and highest
+  values and how the rest spread.
+
+More in [Pivots and frequencies](tables.md#pivots-and-frequencies).
+
+## Charts
+
+End a pipeline with `chart` to draw it.
+
+```nu
+open orders.nuon | chart bar --x item --y price
+```
+
+The menus along the top change the kind of chart and its columns. Leave them
+out of the command and jake picks from the data.
+
+```nu
+open orders.nuon | select placed price | chart
+```
+
+A column of dates makes a line. **Table** under the chart goes back to the
+rows, and every table has a **Chart** button.
+
+**Settings > Data Bars** is a lighter option. It draws a bar behind each
+number in a table.
+
+More in [Charts](charts.md).
+
+## Joining tables
+
+An order knows its customer by number. `join` pairs each order with the
+customer whose `id` matches its `customer_id`.
+
+```nu
+open orders.nuon | join (open customers.json) customer_id id | select item price name tier
+```
+
+The parentheses run a pipeline inside another one.
+
+Let jake build it this time. Run these two.
+
+```nu
+open orders.nuon
+```
+
+```nu
+open customers.json
+```
+
+1. Click **Join** on the orders Entry, then **Join with** on the customers.
+2. jake pairs `customer_id` with `id` and counts the rows that match.
+3. Set **Keep** to **Anti** and click **Apply**. Press Enter.
+
+You get the two orders whose customer isn't on the list.
+
+More in [Joining two tables](tables.md#joining-two-tables).
+
+## Seeing inside a pipeline
+
+When a pipeline gives the wrong answer, look at what each command passed on.
+
+```nu
+open orders.nuon | where status == shipped and price > 50 | sort-by price --reverse | first 2
+```
+
+Each chip under the pipeline is one command, with the rows it passed on. If
+you don't see them, click **Stages** on the Entry. Click a chip to see its
+rows.
+
+Four orders were shipped and two are showing. To find out why, click the
+first chip, right-click the `footrest` row and pick **Trace Row**. The trace
+names the part of the `where` that was false. Then trace the `laptop stand`,
+which was dropped by a different command.
+
+The same counts appear above the prompt as you type. Put this in the prompt
+without running it.
+
+```nu
+open orders.nuon | where placed >= 2026-11-20 and price > 50
+```
+
+Hold alt and drag the date sideways. It moves a day at a time, and the counts
+follow. This is called **scrubbing**, and it works on numbers, sizes and
+durations too.
+
+More in [Stages](stages.md).
+
+## The Pipeline Designer
+
+The Pipeline Designer draws a pipeline as boxes. Put this in the prompt, and
+press cmd-shift-g instead of Enter.
+
+```nu
+open orders.nuon | where status == delivered | group-by category | transpose category orders
+```
+
+1. Click **Run** and watch the data move from box to box.
+2. Click a box to see what it passed on.
+3. Click the `where` box, change `delivered` to `pending` in the field under
+   the canvas, and press Enter. Run it again.
+4. Search the palette on the left for `first` and click it to add a box.
+5. Click **Apply to Prompt** to bring the pipeline back to jake.
+
+Nothing you do on the canvas changes your Session until you run the pipeline
+in jake.
+
+More in [The Pipeline Designer](designer.md).
+
+## Changing files safely
+
+`save` writes a file. Put this in the prompt, but don't run it yet.
+
+```nu
+open orders.nuon | where status == cancelled | save --force cancelled.json
+```
+
+Click **Effects** above the prompt. jake works out what the pipeline would
+change without changing it. Here it would make one new file. Now press Enter
+to make it.
+
+This one writes different rows to the same file. Check its Effects before you
+run it, and you'll see the rows it would replace.
+
+```nu
+open orders.nuon | where status == returned | save --force cancelled.json
+```
+
+Without `--force`, `save` refuses to replace a file. Try Effects on a delete
+as well.
+
+```nu
+rm cancelled.json
+```
+
+In jake, `rm` moves files to the Trash unless you add `--permanent`.
+
+More in [Effects](effects.md).
+
+## Databases
+
+Nushell can write a table into a SQLite database, and read one with SQL.
+`reject` drops the nested `ship` column first, since SQLite has no type for
+it.
+
+```nu
+open orders.nuon | reject ship | into sqlite shop.db --table-name orders
+```
+
+```nu
+open shop.db | query db "select category, sum(price * quantity) as total from orders group by category"
+```
+
+You can also skip the SQL and use the commands you know.
+
+```nu
+open shop.db | get orders | where category == lighting
+```
+
+Press cmd-shift-b for the Sources Panel. It now lists `shop.db`, and the
+chevrons open it to its tables and their columns. Click a column to write the
+query that selects it.
+
+More in [The Sources Panel](sources-panel.md).
+
+## Comparing results
+
+What would change if every pending order shipped? Run the orders as they are,
+then as they would be.
+
+```nu
+open orders.nuon
+```
+
+```nu
+open orders.nuon | update status {|order| if $order.status == pending { "shipped" } else { $order.status } }
+```
+
+Click **Compare** on the first Entry and **Compare with** on the second. jake
+matches the rows by `id` and shows the four that differ, as they were and as
+they are now.
+
+`compare` does the same for two values, even from files in different formats.
+
+```nu
+open shop.yaml | compare (open shop.json)
+```
+
+Each row names one difference and where it is. The order of the keys doesn't
+matter.
+
+More in [Comparisons](comparisons.md).
+
+## Live results
+
+A **Live** Entry runs itself again, on a timer or when a file changes. Run
+this, click **Live** on its Entry, and pick **Run when files here change**.
+
+```nu
+open stock.csv | into int on_hand | sort-by on_hand
+```
+
+Now sell one of everything, and watch that table while you press Enter.
+
+```nu
+open stock.csv | update on_hand {|row| ($row.on_hand | into int) - 1 } | collect | save --force stock.csv
+```
+
+The table updates and marks the cells that changed. Run it a few more times.
+`collect` reads the whole file before `save` replaces it, since Nushell won't
+write to a file it is still reading.
+
+Click **Stop** on the Live Entry when you're done.
+
+More in [Live Entries](live-entries.md).
+
+## Going back and trying again
+
+Run these two.
+
+```nu
+let rate = 0.2
+```
+
+```nu
+open orders.nuon | select item price | first 4 | insert tax {|order| $order.price * $rate }
+```
+
+The tax should be 25%. Click **Edit**, the pencil, on the first Entry. Change
+`0.2` to `0.25` and press Enter. jake runs it again in its place, and then
+the Entry after it.
+
+Now break something.
+
+```nu
+let rate = "a quarter"
+```
+
+Click **Rewind**, the double arrow, on that Entry. The Session goes back to
+how it was before the mistake, and `$rate` is a number again.
+
+```nu
+$rate
+```
+
+**Branch from Here**, the forked line, opens a second window from that point.
+You can try another idea there and leave this one alone.
+
+To keep your work, press cmd-shift-s to save the Transcript as a notebook.
+Opening it later runs nothing until you ask.
+
+More in [Notebooks](notebooks.md).
+
+## Your own commands
+
+`def` makes a command. This one takes a number.
+
+```nu
+def big-orders [over: number] {
+    open orders.nuon | where price > $over | select item price
+}
+```
+
+```nu
+big-orders 200
+```
+
+It now works like any other command, with Tab, Signature Help and `help`.
+
+Commands you want to keep go in a script, a file ending in `.nu`. The
+practice folder has one with two bugs in it. Put this in the prompt, and
+press cmd-shift-g instead of Enter.
+
+```nu unfinished
+nu find-the-bug.nu
+```
+
+The designer opens the script as a graph. Click **Debug**, then **Step**, and
+watch how many rows pass each dot. The box where the count drops too far
+holds the first bug. Click a dot to see its rows, and a box to change it.
+
+The report should name two big spenders, Kofi and Ana.
+
+More in [Debugging a script](designer.md#debugging-a-script).
+
+## Questions, exploring and programs
+
+A pipeline can stop and ask you something. The question shows in its Entry.
+
+```nu waits
+let name = input "What's your name? "; $"Hello, ($name)"
+```
+
+```nu waits
+open customers.json | get name | input list --fuzzy "Who's calling?"
+```
+
+Type to narrow the list, and press Enter to choose.
+
+`explore` opens data you can walk into. Click a nested value to go in, and
+the trail above the table to come back out.
+
+```nu
+open customers.json | explore
+```
+
+Programs that aren't part of Nushell run too. Ones that draw on the whole
+screen, such as `vim`, `less` or `htop`, get a terminal inside their Entry.
+If you have `vim`, try `vim notes.md`, and type `:q` to leave.
+
+More in [Questions and the Explorer](questions-and-explorer.md) and
+[Programs in a terminal](terminals.md).
+
+## Sharing what you made
+
+`open` would split a Markdown file into its parts. With `--raw` it stays
+whole, and jake draws it formatted.
+
+```nu
+open --raw notes.md
+```
+
+Any table can become Markdown, or another format with `to json`, `to csv` and
+the rest.
+
+```nu
+open orders.nuon | first 5 | select item price status | to md
+```
+
+Run a table to copy from.
+
+```nu
+open orders.nuon | first 5 | select item price status
+```
+
+- Drag across some cells and press cmd-c to copy them.
+- **Edit > Copy Result As** copies the result as JSON, CSV and more.
+- cmd-e saves the result to a file, in the format its extension names.
+- **File > Save Result as PNG** saves a picture of it.
+
+jake also starts from another shell. `jake orders.csv` opens a file as a
+table that reloads when the file changes, and `jake compare old.yaml new.json`
+shows how two files differ.
+
+More in [Copying and saving](copying-and-saving.md) and
+[Markdown](markdown.md).
+
+## Making it yours
+
+The last button in the toolbar opens the settings. You can change how
+tables look, turn features off, and have Stages open after every run.
+cmd-shift-d switches between light and dark.
+
+**Session > Edit config.nu** opens your Nushell config, the same one `nu`
+uses. Commands and aliases you put there are ready each time jake starts, and
+cmd-shift-r restarts Nushell to load them now.
+
+One setting worth trying there lets `$ans.last` hold your last result, so you
+can carry on from it without running it again. Here it is for this Session
+only.
+
+```nu
+$env.config.max_last_result_size = 10mb
+```
+
+```nu
+[3 1 2]
+```
+
+```nu
+$ans.last | sort
+```
+
+If you use a coding agent such as Claude Code, it can run Nushell in jake's
+window. Turn on **Settings > Features > Agents** first. Anything that would
+change something outside jake waits for you to allow it. See
+[Agents](agents.md).
+
+## Where to go next
+
+You've now used most of what jake does. Point it at something of your own.
+
+```nu
+cd ~
+```
+
+- The [documentation](README.md) has a page for each feature.
+- The [example scripts](README.md#trying-it-out) have more data to practice
+  on.
+- [The Nushell Book](https://www.nushell.sh/book/) covers the language in
+  full.
+
+`help commands` lists every command, and it's a table, so you know how to
+search it.
+
+```nu
+help commands | where name =~ "str" | select name description
+```

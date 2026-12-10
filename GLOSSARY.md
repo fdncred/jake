@@ -102,6 +102,16 @@ database and dataframes held in variables. A click inserts the code that opens
 one.
 _Avoid_: Data explorer, schema tree, database browser
 
+**Tutorial**:
+The lessons that teach jake and Nushell together, in a window beside jake's.
+A click on a lesson's code puts it in the Prompt Editor.
+_Avoid_: Guide, walkthrough, tour
+
+**Practice Folder**:
+The folder of sample files the Tutorial's lessons work in, which jake writes
+and can put back as it was.
+_Avoid_: Sandbox, playground
+
 ## Help while typing
 
 **Signature Help**:

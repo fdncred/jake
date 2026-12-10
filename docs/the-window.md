@@ -12,11 +12,27 @@ The toolbar sits at the right end of the title bar. Its buttons, left to
 right, open a data file, export the Result, copy the Result as a format you
 pick, stop the running pipeline, clear the Transcript, show or hide the
 [Scope Panel](scope-panel.md) or the [Sources Panel](sources-panel.md),
-open the [Pipeline Designer](designer.md), switch between light and dark,
-and open the [Settings dialog](settings-and-keys.md#settings).
+open the [Pipeline Designer](designer.md), open the [tutorial](#the-tutorial),
+switch between light and dark, and open the
+[Settings dialog](settings-and-keys.md#settings).
 
 On Windows and Linux the title bar also holds the menus. jake's name opens
-About and Quit, and the File through Window menus follow it.
+About and Quit, and the File through Help menus follow it.
+
+## The tutorial
+
+The book button, or **Help > Tutorial**, opens the [tutorial](tutorial.md) in
+a window beside jake's. When the screen has no room there, jake's window is
+made narrower to fit both, as long as that leaves it wide enough to use.
+
+Click a lesson's code to put it in the prompt, in place of what is there.
+Nothing runs until you press Enter. **Back** and **Next** turn the lessons,
+and the menu at the top left goes to any of them.
+
+**Set Up Practice Folder** writes the lessons' sample files and runs `cd` to
+their folder, `jake/tutorial` in your user cache folder. Clicking it again
+puts the files back as they were and removes everything else in that folder.
+Closing jake's window closes the tutorial too.
 
 ## The Transcript
 

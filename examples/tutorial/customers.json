@@ -1,0 +1,8 @@
+[
+  { "id": 1, "name": "Ana Silva", "tier": "gold", "contact": { "email": "ana@example.com", "city": "Lisbon" } },
+  { "id": 2, "name": "Kofi Mensah", "tier": "silver", "contact": { "email": "kofi@example.com", "city": "Accra" } },
+  { "id": 3, "name": "Mei Tanaka", "tier": "gold", "contact": { "email": "mei@example.com", "city": "Osaka" } },
+  { "id": 4, "name": "Luis Ortega", "tier": "bronze", "contact": { "email": "luis@example.com", "city": "Madrid" } },
+  { "id": 5, "name": "Priya Nair", "tier": "silver", "contact": { "email": "priya@example.com", "city": "Pune" } },
+  { "id": 6, "name": "Sam Okafor", "tier": "bronze", "contact": { "email": "sam@example.com", "city": "Lagos" } }
+]

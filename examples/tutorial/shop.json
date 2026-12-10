@@ -1,0 +1,10 @@
+{
+  "version": 13,
+  "name": "desk-shop",
+  "currency": "EUR",
+  "shipping": { "free_over": 80, "carriers": ["CTT", "DHL", "SEUR"] },
+  "features": [
+    { "id": "gift-cards", "on": true },
+    { "id": "reviews", "on": true }
+  ]
+}

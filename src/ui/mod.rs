@@ -19,6 +19,7 @@ mod table;
 mod terminal;
 mod text;
 mod trace;
+mod tutorial;
 mod workspace;
 
 use std::cell::Cell;

@@ -28,6 +28,7 @@ gpui::actions!(
         ToggleScope,
         ToggleSources,
         OpenDesigner,
+        OpenTutorial,
         SearchCommands,
         CopyOrInterrupt,
         CopyAsText,
@@ -395,6 +396,7 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
         ]),
+        Menu::new("Help").items([MenuItem::action("Tutorial", OpenTutorial)]),
     ]
 }
 

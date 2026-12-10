@@ -82,6 +82,26 @@ When Nushell main changes its version, change the `nu-*` versions in
 `Cargo.toml` to match. A `config.nu` written for a much newer or older `nu`
 can report errors at startup.
 
+## The tutorial
+
+`docs/tutorial.md` is both a page of these docs and the text of jake's
+Tutorial window, compiled in. Each `##` heading starts a lesson. A code block
+fenced as `nu` can be clicked there, and the word after `nu` says what comes
+next:
+
+| Fence | What the code needs |
+| --- | --- |
+| `nu` | Enter runs it |
+| `nu waits` | Enter runs it, then it waits for an answer, as `input` does |
+| `nu unfinished` | Something other than Enter, such as Tab |
+
+`tests/tutorial.rs` runs the plain `nu` blocks of each lesson in order, in a
+new Session and a fresh practice folder, so a lesson can't lean on an earlier
+one. It parses the `nu waits` blocks without running them. The practice files
+are in `examples/tutorial`, apart from `find-the-bug.nu`, which is the example
+script. Write keys as `cmd-`. The window shows them as `ctrl-` on Windows and
+Linux.
+
 ## Snapshot mode
 
 Building with `--features snapshot` adds a mode that runs pipelines, saves

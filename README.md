@@ -12,6 +12,9 @@ Copying always gives you text.
 
 ![jake's window with a table and a bar chart in the Transcript](docs/images/window.png)
 
+New to jake or to Nushell? Pick **Help > Tutorial** and follow its lessons in
+a window beside jake, or [read them here](docs/tutorial.md).
+
 ## What it does
 
 - [Tables](docs/tables.md) are drawn as Cards or in Lines, or exactly as

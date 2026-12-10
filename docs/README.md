@@ -1,14 +1,17 @@
 # jake documentation
 
 These pages describe what jake does with your pipelines and what you can do
-with its window. They don't teach Nushell. Where jake behaves as `nu` does,
-they say so and move on.
+with its window. The [tutorial](tutorial.md) teaches jake and Nushell
+together. The other pages don't teach Nushell. Where jake behaves as `nu`
+does, they say so and move on.
 
 The capitalized words, such as Entry, Block, Stage and Session, have exact
 meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
 
 ## Using jake
 
+- [Tutorial](tutorial.md): short lessons to follow in jake, which
+  **Help > Tutorial** opens in a window beside it.
 - [The window](the-window.md): the Transcript, Entries and Blocks, the Prompt
   Editor and the status bar.
 - [Tables](tables.md): Drawn and Text views, `table` flags, nested values,

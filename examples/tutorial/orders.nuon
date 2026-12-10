@@ -1,0 +1,43 @@
+[
+    [id, customer_id, placed, item, category, price, quantity, status, ship];
+    [1, 1, 2026-11-02, "standing desk", furniture, 420.00, 1, delivered,
+        {city: Lisbon, country: Portugal, carrier: CTT}]
+    [2, 2, 2026-11-03, "desk lamp", lighting, 35.50, 2, delivered,
+        {city: Accra, country: Ghana, carrier: DHL}]
+    [3, 3, 2026-11-04, "monitor arm", accessories, 89.00, 1, delivered,
+        {city: Osaka, country: Japan, carrier: Yamato}]
+    [4, 1, 2026-11-06, "cable tray", accessories, 18.75, 3, delivered,
+        {city: Lisbon, country: Portugal, carrier: CTT}]
+    [5, 4, 2026-11-07, "office chair", furniture, 310.00, 1, returned,
+        {city: Madrid, country: Spain, carrier: SEUR}]
+    [6, 5, 2026-11-09, "floor lamp", lighting, 64.00, 1, delivered,
+        {city: Pune, country: India, carrier: BlueDart}]
+    [7, 7, 2026-11-10, webcam, electronics, 59.90, 1, cancelled,
+        {city: Nairobi, country: Kenya, carrier: DHL}]
+    [8, 3, 2026-11-12, keyboard, electronics, 129.00, 1, delivered,
+        {city: Osaka, country: Japan, carrier: Yamato}]
+    [9, 2, 2026-11-14, footrest, furniture, 45.00, 1, shipped,
+        {city: Accra, country: Ghana, carrier: DHL}]
+    [10, 5, 2026-11-15, "usb hub", electronics, 24.99, 2, delivered,
+        {city: Pune, country: India, carrier: BlueDart}]
+    [11, 1, 2026-11-18, bookshelf, furniture, 150.00, 1, shipped,
+        {city: Porto, country: Portugal, carrier: CTT}]
+    [12, 4, 2026-11-19, "desk mat", accessories, 22.00, 2, delivered,
+        {city: Madrid, country: Spain, carrier: SEUR}]
+    [13, 3, 2026-11-21, "led strip", lighting, 19.50, 4, returned,
+        {city: Osaka, country: Japan, carrier: Yamato}]
+    [14, 7, 2026-11-22, headphones, electronics, 199.00, 1, pending,
+        {city: Nairobi, country: Kenya, carrier: DHL}]
+    [15, 5, 2026-11-24, monitor, electronics, 249.00, 2, shipped,
+        {city: Mumbai, country: India, carrier: BlueDart}]
+    [16, 2, 2026-11-25, "plant stand", furniture, 38.00, 1, pending,
+        {city: Accra, country: Ghana, carrier: DHL}]
+    [17, 1, 2026-11-27, "ring light", lighting, 42.00, 1, cancelled,
+        {city: Lisbon, country: Portugal, carrier: CTT}]
+    [18, 3, 2026-11-28, "laptop stand", accessories, 54.00, 1, shipped,
+        {city: Kyoto, country: Japan, carrier: Yamato}]
+    [19, 4, 2026-11-29, mouse, electronics, 39.00, 1, pending,
+        {city: Madrid, country: Spain, carrier: SEUR}]
+    [20, 5, 2026-11-30, "drawer unit", furniture, 175.00, 1, pending,
+        {city: Pune, country: India, carrier: BlueDart}]
+]

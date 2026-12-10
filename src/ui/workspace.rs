@@ -66,6 +66,7 @@ mod save_png;
 mod scope_panel;
 mod settings_dialog;
 mod sources_panel;
+mod tutorial;
 
 /// Height of the status bar.
 const STATUS_BAR_HEIGHT: f32 = 28.;
@@ -336,6 +337,8 @@ pub struct Workspace {
     scope: Option<scope_panel::OpenScope>,
     /// The Sources Panel, while it is open.
     sources: Option<sources_panel::OpenSources>,
+    /// The tutorial's window, which may have closed since.
+    tutorial: Option<gpui::WindowHandle<gpui::component::Root>>,
     /// The open Command Search.
     command_search: Option<command_search::OpenSearch>,
     /// The menus, drawn in the title bar where the OS has no menu bar of
@@ -449,6 +452,7 @@ impl Workspace {
             editing: None,
             scope: None,
             sources: None,
+            tutorial: None,
             command_search: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
@@ -2685,6 +2689,16 @@ impl Workspace {
                             ),
                     )
                     .child(
+                        Button::new("tutorial")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(gpui::assets::IconName::BookOpen))
+                            .tooltip("Learn jake and Nushell in a tutorial beside this window")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_tutorial(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("theme")
                             .ghost()
                             .small()
@@ -3002,6 +3016,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &actions::OpenDesigner, window, cx| {
                 this.open_designer(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::OpenTutorial, window, cx| {
+                this.open_tutorial(window, cx)
             }))
             .on_action(cx.listener(|this, _: &actions::ToggleSources, window, cx| {
                 this.toggle_sources(window, cx)
