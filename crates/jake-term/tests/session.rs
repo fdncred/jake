@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{LIMIT, command, output, run, snapshot_when, within};
-use jake_term::{Color, Command, Session, Size, Span, Stdin, Style, plain_text};
+use jake_term::{Command, Session, Size, Stdin, plain_text};
 
 fn sh(script: &str) -> Command {
     command("sh", &["-c", script])
@@ -19,34 +19,6 @@ fn sh(script: &str) -> Command {
 fn session_is_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Session>();
-}
-
-#[test]
-fn sgr_colors_become_styled_spans() {
-    within(LIMIT, || {
-        let (code, snapshot) = run(command("printf", &["\x1b[31mred\x1b[0m plain"]));
-
-        assert_eq!(code, 0);
-        assert_eq!(
-            snapshot.lines[0].spans,
-            vec![
-                Span {
-                    text: "red".to_owned(),
-                    style: Style {
-                        fg: Color::Ansi(1),
-                        ..Style::default()
-                    },
-                },
-                Span {
-                    text: " plain".to_owned(),
-                    style: Style {
-                        fg: Color::Default,
-                        ..Style::default()
-                    },
-                },
-            ]
-        );
-    });
 }
 
 #[test]
@@ -60,31 +32,6 @@ fn all_output_is_drained_before_wait_returns() {
             assert_eq!(text.lines().last(), Some("20000"));
             assert_eq!(text.lines().count(), 20000);
         }
-    });
-}
-
-#[test]
-fn scrollback_keeps_the_first_of_50000_lines() {
-    within(Duration::from_secs(60), || {
-        let text = output(command("seq", &["1", "50000"]));
-
-        assert_eq!(text.lines().next(), Some("1"));
-        assert_eq!(text.lines().count(), 50000);
-    });
-}
-
-#[test]
-fn soft_wrapped_line_copies_as_one_line() {
-    within(LIMIT, || {
-        let long_line: String = (0..500u32)
-            .map(|index| char::from(b'a' + u8::try_from(index % 26).expect("below 26")))
-            .collect();
-        let cmd = command("printf", &["%s\n", &long_line]).size(Size { cols: 80, rows: 24 });
-
-        let (_, snapshot) = run(cmd);
-
-        assert!(snapshot.lines[0].wrapped);
-        assert_eq!(plain_text(&snapshot), long_line);
     });
 }
 

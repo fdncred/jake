@@ -84,9 +84,6 @@ impl Help {
         let Some(before) = source.get(..caret) else {
             return Self::default();
         };
-        if source.trim().is_empty() {
-            return Self::default();
-        }
         let mut working_set = StateWorkingSet::new(engine_state);
         let offset = working_set.next_span_start();
         let block = nu_parser::parse(&mut working_set, None, source.as_bytes(), false);

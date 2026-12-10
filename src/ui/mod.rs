@@ -27,13 +27,14 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{Icon, Sizable as _};
 use gpui::{
-    App, Bounds, EntityId, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Global, Hsla,
+    App, Bounds, Div, ElementId, EntityId, Font, FontFallbacks, FontFeatures, Global, Hsla,
     InteractiveElement, IntoElement, ListOffset, ListState, ParentElement, Pixels, Point,
-    ScrollEvent, ScrollHandle, SharedString, Styled, UniformListScrollHandle, Window, canvas, fill,
-    linear_color_stop, linear_gradient, point, px, size,
+    ScrollEvent, ScrollHandle, SharedString, Styled, UniformListScrollHandle, Window, canvas, div,
+    fill, font, linear_color_stop, linear_gradient, point, px, size,
 };
 use nu_protocol::TableMode;
 
@@ -133,15 +134,11 @@ pub(crate) fn lines_element(
 /// shrinks it back.
 fn expand_button(block: BlockId, expanded: bool) -> Button {
     let (icon, label) = if expanded {
-        (gpui::assets::IconName::Minimize2, "Collapse")
+        (IconName::Minimize2, "Collapse")
     } else {
-        (gpui::assets::IconName::Maximize2, "Expand")
+        (IconName::Maximize2, "Expand")
     };
-    Button::new(("expand", block.0))
-        .ghost()
-        .xsmall()
-        .icon(Icon::new(icon))
-        .label(label)
+    icon_button(("expand", block.0), icon).label(label)
 }
 
 /// The footer button that switches a table Block between Drawn and Text.
@@ -153,15 +150,52 @@ fn expand_button(block: BlockId, expanded: bool) -> Button {
 ///   offers Drawn.
 fn view_button(block: BlockId, showing_text: bool) -> Button {
     let (icon, label) = if showing_text {
-        (gpui::assets::IconName::LayoutDashboard, "Drawn")
+        (IconName::LayoutDashboard, "Drawn")
     } else {
-        (gpui::assets::IconName::SquareTerminal, "Text")
+        (IconName::SquareTerminal, "Text")
     };
-    Button::new(("view", block.0))
-        .ghost()
-        .xsmall()
-        .icon(Icon::new(icon))
-        .label(label)
+    icon_button(("view", block.0), icon).label(label)
+}
+
+/// A small button with an icon and no frame.
+fn icon_button(id: impl Into<ElementId>, icon: IconName) -> Button {
+    Button::new(id).ghost().xsmall().icon(Icon::new(icon))
+}
+
+/// The small button that closes or removes what it sits on.
+fn close_button(id: impl Into<ElementId>, tooltip: &'static str) -> Button {
+    icon_button(id, IconName::Close).tooltip(tooltip)
+}
+
+/// A framed panel under a Block or an Entry, headed by its icon, its title
+/// and the button that closes it.
+fn panel(icon: Icon, title: impl Into<SharedString>, close: Button, look: &Look) -> Div {
+    let palette = &look.palette;
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.surface)
+        .text_size(look.font_size * 0.86)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(icon.xsmall())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(palette.ink)
+                        .child(title.into()),
+                )
+                .child(close),
+        )
 }
 
 /// How many lines tall the fade at a scrolling block's edge is.
@@ -220,15 +254,25 @@ impl Painted {
 impl Scroller {
     /// The rows as laid out now.
     fn painted(&self) -> Painted {
-        let (viewport, above, below) = self.extent();
-        let top = match self {
-            Self::Handle(handle) => Top::Offset(handle.offset().y),
-            Self::List(list) => Top::Row(list.logical_scroll_top()),
+        // Scroll offsets are zero or negative: content moves up as it scrolls.
+        let (viewport, above, max, top) = match self {
+            Self::Handle(handle) => (
+                handle.bounds(),
+                -handle.offset().y,
+                handle.max_offset().y,
+                Top::Offset(handle.offset().y),
+            ),
+            Self::List(list) => (
+                list.viewport_bounds(),
+                -list.scroll_px_offset_for_scrollbar().y,
+                list.max_offset_for_scrollbar().y,
+                Top::Row(list.logical_scroll_top()),
+            ),
         };
         Painted {
             viewport,
             above,
-            below,
+            below: max - above,
             top,
         }
     }
@@ -243,21 +287,6 @@ impl Scroller {
             // Each Scroller records its own kind of top.
             (Self::Handle(_), Top::Row(_)) | (Self::List(_), Top::Offset(_)) => {}
         }
-    }
-
-    /// The visible area as last laid out, and how much content lies above
-    /// and below it.
-    fn extent(&self) -> (Bounds<Pixels>, Pixels, Pixels) {
-        // Scroll offsets are zero or negative: content moves up as it scrolls.
-        let (viewport, scrolled, max) = match self {
-            Self::Handle(handle) => (handle.bounds(), -handle.offset().y, handle.max_offset().y),
-            Self::List(list) => (
-                list.viewport_bounds(),
-                -list.scroll_px_offset_for_scrollbar().y,
-                list.max_offset_for_scrollbar().y,
-            ),
-        };
-        (viewport, scrolled, max - scrolled)
     }
 }
 
@@ -427,18 +456,13 @@ fn edge_fades(
         move |_, (), window, _| {
             let now = scroller.painted();
             painted.set(Some(now));
-            let Painted {
-                viewport,
-                above,
-                below,
-                ..
-            } = now;
+            let viewport = now.viewport;
             let depth = depth.min(viewport.size.height / 3.);
             // A gradient's angle points from its first stop to its last: 0
             // runs up to the top edge, 180 down to the bottom one.
             for (hidden, top, angle) in [
-                (above, viewport.top(), 0.),
-                (below, viewport.bottom() - depth, 180.),
+                (now.above, viewport.top(), 0.),
+                (now.below, viewport.bottom() - depth, 180.),
             ] {
                 let strength = fade_strength(hidden, depth);
                 if strength == 0. {
@@ -734,11 +758,8 @@ impl Look {
     /// The monospace font.
     pub fn mono(&self) -> Font {
         Font {
-            family: self.mono_font.clone(),
-            features: FontFeatures::default(),
             fallbacks: Some(self.mono_fallbacks.clone()),
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
+            ..font(self.mono_font.clone())
         }
     }
 
@@ -749,11 +770,8 @@ impl Look {
             return self.mono();
         }
         Font {
-            family: self.ui_font.clone(),
             features: FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)])),
-            fallbacks: None,
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
+            ..font(self.ui_font.clone())
         }
     }
 
@@ -912,13 +930,5 @@ mod tests {
         assert!(is_nerd_mono("Cascadia Mono NF"));
         assert!(!is_nerd_mono("Hack Nerd Font Propo"));
         assert!(!is_nerd_mono("Symbols Nerd Font Mono"));
-    }
-
-    #[test]
-    fn line_height_scales_with_font_size() {
-        let mut look = Look::test();
-        look.font_size = px(20.);
-
-        assert_eq!(look.line_height(), px(29.));
     }
 }

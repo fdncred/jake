@@ -11,7 +11,6 @@ use anyhow::{Context, Result};
 use nu_cli::{StartupFileKind, eval_config_contents_with_kind, gather_parent_env_vars};
 use nu_config::{CliOverrides, ConfigFileKind, SystemEnv, resolve_paths};
 use nu_engine::convert_env_values;
-use nu_parser::parse;
 use nu_protocol::engine::{EngineState, Stack, StateWorkingSet};
 use nu_protocol::{
     Config, IntoValue, PipelineData, Record, Signals, Span, Type, UseAnsiColoring, Value,
@@ -87,6 +86,8 @@ pub(crate) fn boot(
     engine_state = nu_cmd_plugin::add_plugin_command_context(engine_state);
     engine_state = nu_cli::add_cli_context(engine_state);
     commands::add_jake_commands(&mut engine_state, bridge)?;
+    // Commands that use https fail without one. Only the first call counts.
+    nu_command::tls::CRYPTO_PROVIDER.default();
 
     engine_state.set_signals(Signals::new(interrupt));
     engine_state.is_interactive = true;
@@ -186,7 +187,14 @@ fn start_directory(cwd: &Path) -> std::path::PathBuf {
 /// `default_env.nu` or `default_config.nu`, which every session evaluates
 /// before the user's own file.
 fn eval_default(engine_state: &mut EngineState, stack: &mut Stack, kind: ConfigFileKind) {
-    eval_snippet(engine_state, stack, kind.default(), kind.default_path());
+    nu_cli::eval_source(
+        engine_state,
+        stack,
+        kind.default().as_bytes(),
+        kind.default_path(),
+        PipelineData::empty(),
+        false,
+    );
     if let Err(err) = engine_state.merge_env(stack) {
         report_shell_error(Some(stack), engine_state, &err);
     }
@@ -194,19 +202,12 @@ fn eval_default(engine_state: &mut EngineState, stack: &mut Stack, kind: ConfigF
 
 /// The user's `env.nu` or `config.nu`, when it exists.
 fn eval_user_file(engine_state: &mut EngineState, stack: &mut Stack, kind: ConfigFileKind) {
-    let resolved = match kind {
-        ConfigFileKind::Config => &engine_state.config_dirs.config_file,
-        ConfigFileKind::Env => &engine_state.config_dirs.env_file,
+    let dirs = &engine_state.config_dirs;
+    let (path, startup_kind) = match kind {
+        ConfigFileKind::Config => (&dirs.config_file, StartupFileKind::Config),
+        ConfigFileKind::Env => (&dirs.env_file, StartupFileKind::Env),
     };
-    let mut path = resolved.to_path_buf();
-    if path.as_os_str().is_empty() {
-        path = engine_state.config_dirs.config_home.join(kind.path());
-    }
-    let startup_kind = match kind {
-        ConfigFileKind::Config => StartupFileKind::Config,
-        ConfigFileKind::Env => StartupFileKind::Env,
-    };
-    eval_config_contents_with_kind(path, engine_state, stack, false, startup_kind);
+    eval_config_contents_with_kind(path.to_path_buf(), engine_state, stack, false, startup_kind);
 }
 
 /// Vendor then user autoload directories, each file in name order, as `nu`
@@ -238,33 +239,6 @@ fn eval_autoload_files(engine_state: &mut EngineState, stack: &mut Stack) {
                 StartupFileKind::Autoload,
             );
         }
-    }
-}
-
-/// Parses and runs startup code, reporting errors as `nu` does.
-fn eval_snippet(engine_state: &mut EngineState, stack: &mut Stack, source: &str, name: &str) {
-    let (block, delta) = {
-        let mut working_set = StateWorkingSet::new(engine_state);
-        let block = parse(&mut working_set, Some(name), source.as_bytes(), false);
-        if let Some(err) = working_set.parse_errors.first() {
-            nu_protocol::report_parse_error(Some(stack), &working_set, err);
-            return;
-        }
-        (block, working_set.render())
-    };
-    if let Err(err) = engine_state.merge_delta(delta) {
-        report_shell_error(Some(stack), engine_state, &err);
-        return;
-    }
-    let result = nu_engine::eval_block::<nu_protocol::debugger::WithoutDebug>(
-        engine_state,
-        stack,
-        &block,
-        PipelineData::empty(),
-    )
-    .and_then(|data| data.body.drain());
-    if let Err(err) = result {
-        report_shell_error(Some(stack), engine_state, &err);
     }
 }
 
@@ -346,24 +320,5 @@ pub(crate) fn set_always_trash(engine_state: &mut EngineState, on: bool) {
         rm.insert("always_trash", Value::bool(on, span));
         record.insert("rm", Value::record(rm, span));
         engine_state.add_env_var("config".into(), Value::record(record, span));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nu_flags_name_what_a_session_skips() {
-        let options = |load_user_config, load_std_lib| BootOptions {
-            load_user_config,
-            load_std_lib,
-            use_history: false,
-        };
-
-        assert_eq!(options(true, true).nu_flags(), None);
-        assert_eq!(options(false, true).nu_flags(), Some("-n"));
-        assert_eq!(options(true, false).nu_flags(), Some("--no-std-lib"));
-        assert_eq!(options(false, false).nu_flags(), Some("-n --no-std-lib"));
     }
 }

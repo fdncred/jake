@@ -10,14 +10,14 @@ use gpui::component::{Disableable as _, Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, EventEmitter, IntoElement, ParentElement, Render, Styled,
-    Task, Window, div, px,
+    Task, Window, div,
 };
 use nu_protocol::Value;
 
 use crate::pivot::{self, Column, Op, Pivot};
 use crate::refine::Refinement;
-use crate::ui::Look;
 use crate::ui::chips::{chip, chip_row};
+use crate::ui::{Look, close_button, panel};
 
 /// What the builder asks of its table.
 #[derive(Clone, Debug)]
@@ -84,12 +84,8 @@ impl PivotView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let reading = cx.background_spawn(async move {
-            match value.as_ref() {
-                Value::List { vals, .. } => pivot::columns(vals),
-                _ => Vec::new(),
-            }
-        });
+        let reading =
+            cx.background_spawn(async move { pivot::columns(value.as_list().unwrap_or_default()) });
         let read = cx.spawn_in(window, async move |this, cx| {
             let columns = reading.await;
             let _ = this.update(cx, |this, cx| {
@@ -155,17 +151,11 @@ impl PivotView {
     }
 
     fn toggle_op(&mut self, op: Op, cx: &mut Context<Self>) {
-        match self.ops.iter().position(|&picked| picked == op) {
-            Some(at) => {
-                self.ops.remove(at);
-            }
-            // Kept in the order the builder offers them, so the columns are.
-            None => {
-                self.ops.push(op);
-                self.ops
-                    .sort_by_key(|op| Op::ALL.iter().position(|offered| offered == op));
-            }
-        }
+        // Kept in the order the builder offers them, so the columns are.
+        self.ops = Op::ALL
+            .into_iter()
+            .filter(|offered| self.ops.contains(offered) != (*offered == op))
+            .collect();
         cx.notify();
     }
 
@@ -178,11 +168,9 @@ impl PivotView {
     }
 
     fn column_chips(&self, role: Role, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(columns) = &self.columns else {
-            return Vec::new();
-        };
-        columns
+        self.columns
             .iter()
+            .flatten()
             .enumerate()
             .map(|(place, column)| {
                 let picked = self.role(place);
@@ -230,52 +218,15 @@ impl Render for PivotView {
             (Some(pivot), None) => pivot.label(),
         };
         let measuring = !self.measures.is_empty();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .rounded(px(6.))
-            .border_1()
+        let icon = Icon::new(IconName::Sigma).text_color(palette.accent);
+        let close = close_button("pivot-close", "Close")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PivotEvent::Close)));
+        panel(icon, "Pivot", close, &look)
             .border_color(palette.accent.opacity(0.6))
-            .bg(palette.surface)
-            .text_size(look.font_size * 0.86)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(IconName::Sigma)
-                            .xsmall()
-                            .text_color(palette.accent),
-                    )
-                    .child(div().text_color(palette.ink).child("Pivot"))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("pivot-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Close))
-                            .tooltip("Close")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PivotEvent::Close))),
-                    ),
+            .children(
+                [Role::Key, Role::Spread, Role::Measure]
+                    .map(|role| chip_row(role.label(), &look, self.column_chips(role, &look, cx))),
             )
-            .child(chip_row(
-                Role::Key.label(),
-                &look,
-                self.column_chips(Role::Key, &look, cx),
-            ))
-            .child(chip_row(
-                Role::Spread.label(),
-                &look,
-                self.column_chips(Role::Spread, &look, cx),
-            ))
-            .child(chip_row(
-                Role::Measure.label(),
-                &look,
-                self.column_chips(Role::Measure, &look, cx),
-            ))
             .when(measuring, |this| {
                 this.child(chip_row("With", &look, self.op_chips(&look, cx)))
             })

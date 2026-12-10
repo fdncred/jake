@@ -5,8 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::assets::IconName;
-use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::{Icon, Sizable as _};
+use gpui::component::Icon;
 use gpui::{
     AnyElement, AppContext as _, Context, EventEmitter, Hsla, IntoElement, ParentElement, Render,
     SharedString, Styled, Task, Window, div, px,
@@ -152,42 +151,11 @@ impl Render for TraceView {
                 .map(|step| self.render_step(step, &look))
                 .collect(),
         };
-        div()
-            .flex()
-            .flex_col()
+        let icon = Icon::new(IconName::Route).text_color(palette.accent);
+        let close = super::close_button("trace-close", "Close")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(TraceEvent::Close)));
+        super::panel(icon, title, close, &look)
             .gap_1()
-            .p_2()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(palette.border)
-            .bg(palette.surface)
-            .text_size(look.font_size * 0.86)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(IconName::Route)
-                            .xsmall()
-                            .text_color(palette.accent),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(palette.ink)
-                            .child(title),
-                    )
-                    .child(
-                        Button::new("trace-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Close))
-                            .tooltip("Close")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TraceEvent::Close))),
-                    ),
-            )
             .children(lines)
     }
 }

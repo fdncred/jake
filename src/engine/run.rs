@@ -26,6 +26,7 @@ use super::boot::{self, BootOptions};
 use super::commands::{add_table_text, opens_as_text, table_lines};
 use super::{
     Bridge, EngineEvent, Finished, Prompt, Ready, Restored, Snapshot, Status, prompt, terminal,
+    wraps_nushell,
 };
 use crate::ansi;
 use crate::format::{ColumnSet, Formatter, base_value};
@@ -66,12 +67,7 @@ impl Session {
     ) -> Result<Self> {
         let mut stack = Stack::new();
         let engine_state = boot::boot(&options, interrupt, bridge.clone(), &mut stack)?;
-        Ok(Self::start(
-            engine_state,
-            stack,
-            bridge,
-            options.use_history,
-        ))
+        Ok(Self::new(engine_state, stack, bridge).start(options.use_history))
     }
 
     /// Starts a session on a copy of another's snapshot, as it was then,
@@ -92,23 +88,22 @@ impl Session {
         bridge: Arc<Bridge>,
         use_history: bool,
     ) -> Self {
+        Self::copy(snapshot, interrupt, bridge).start(use_history)
+    }
+
+    /// A copy of `snapshot`'s session with its own interrupt flag and job
+    /// table, through which jake's commands find `bridge`.
+    fn copy(snapshot: &Snapshot, interrupt: Arc<AtomicBool>, bridge: Arc<Bridge>) -> Self {
         let mut engine_state = snapshot.engine_state.as_ref().clone();
         engine_state.set_signals(Signals::new(interrupt));
         engine_state.jobs = Arc::default();
         Bridge::register_branch(&engine_state, &bridge);
-        let stack = snapshot.stack.as_ref().clone();
-        Self::start(engine_state, stack, bridge, use_history)
+        Self::new(engine_state, snapshot.stack.as_ref().clone(), bridge)
     }
 
-    /// The session around a built engine, once it has read history and
-    /// told the UI it is ready.
-    fn start(
-        engine_state: EngineState,
-        stack: Stack,
-        bridge: Arc<Bridge>,
-        use_history: bool,
-    ) -> Self {
-        let mut session = Self {
+    /// The session around a built engine.
+    fn new(engine_state: EngineState, stack: Stack, bridge: Arc<Bridge>) -> Self {
+        Self {
             engine_state,
             stack,
             bridge,
@@ -116,14 +111,18 @@ impl Session {
             hostname: None,
             result: None,
             forced_trash: false,
-        };
+        }
+    }
+
+    /// Reads history and tells the UI the session is ready.
+    fn start(mut self, use_history: bool) -> Self {
         let history = if use_history {
-            session.hostname = sysinfo::System::host_name().ok();
-            session.open_history()
+            self.hostname = sysinfo::System::host_name().ok();
+            self.open_history()
         } else {
             Vec::new()
         };
-        session.announce(|prompt, snapshot, cwd| {
+        self.announce(|prompt, snapshot, cwd| {
             EngineEvent::Ready(Box::new(Ready {
                 prompt,
                 snapshot,
@@ -132,7 +131,7 @@ impl Session {
                 nu_version: boot::nu_version(),
             }))
         });
-        session
+        self
     }
 
     /// Draws the prompt for the session as it now is and sends the event
@@ -144,25 +143,10 @@ impl Session {
         self.send_newer_prompt(&prompt);
     }
 
-    /// Runs one Entry from start to finish, as one turn of `nu`'s REPL loop.
-    ///
-    /// # Arguments
-    ///
-    /// * `entry` - The id the UI gave it.
-    /// * `source` - The pipeline text.
+    /// Runs one Entry as typing it at the prompt does.
+    #[cfg(test)]
     pub(crate) fn run_entry(&mut self, entry: EntryId, source: &str) {
         self.evaluate(entry, source, true);
-    }
-
-    /// Runs an Entry again in its place. Hooks, `$ans` and the Session
-    /// change as for [`Session::run_entry`]; only history is left alone.
-    ///
-    /// # Arguments
-    ///
-    /// * `entry` - The Entry.
-    /// * `source` - Its pipeline, possibly edited.
-    pub(crate) fn rerun_entry(&mut self, entry: EntryId, source: &str) {
-        self.evaluate(entry, source, false);
     }
 
     /// Makes a kept Session the Session again and draws the prompt for it.
@@ -186,7 +170,15 @@ impl Session {
         });
     }
 
-    fn evaluate(&mut self, entry: EntryId, source: &str, history: bool) {
+    /// Runs one Entry from start to finish, as one turn of `nu`'s REPL loop.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - The id the UI gave it.
+    /// * `source` - The pipeline text.
+    /// * `history` - Whether it joins the history, which an Entry run again
+    ///   in its place does not.
+    pub(super) fn evaluate(&mut self, entry: EntryId, source: &str, history: bool) {
         self.bridge.set_entry(entry);
         self.result = None;
         self.apply_trash();
@@ -292,18 +284,7 @@ impl Session {
                 source.as_bytes(),
                 false,
             );
-            let error: Option<&dyn miette::Diagnostic> = working_set
-                .parse_errors
-                .first()
-                .map(|err| err as &dyn miette::Diagnostic)
-                .or_else(|| {
-                    working_set
-                        .compile_errors
-                        .first()
-                        .map(|err| err as &dyn miette::Diagnostic)
-                });
-            if let Some(error) = error {
-                let report = format_cli_error(Some(&self.stack), &working_set, error, None);
+            if let Some(report) = first_error(Some(&self.stack), &working_set) {
                 self.emit_error(&report);
                 return Ok(Parsed::Invalid);
             }
@@ -375,6 +356,13 @@ impl Session {
                     self.store_ans(value, metadata);
                 }
                 Ok(())
+            }
+            PipelineData::ByteStream(stream, metadata)
+                if stream.type_() == ByteStreamType::Binary =>
+            {
+                let span = stream.span();
+                let value = Value::binary(stream.into_bytes()?, span);
+                self.display(PipelineData::value(value, metadata), false)
             }
             PipelineData::ByteStream(stream, metadata) => {
                 self.result = self.stream_bytes(stream, metadata)?;
@@ -508,32 +496,14 @@ impl Session {
         Ok(value)
     }
 
-    /// Shows a byte stream: text line by line as it arrives, binary as a
-    /// hex dump. Returns the Block that shows it, if any.
+    /// Shows a byte stream of text line by line as it arrives. Returns the
+    /// Block that shows it, if any.
     fn stream_bytes(
         &self,
         stream: ByteStream,
         metadata: Option<PipelineMetadata>,
     ) -> Result<Option<BlockId>, ShellError> {
         let span = stream.span();
-        if stream.type_() == ByteStreamType::Binary {
-            let value = Value::binary(stream.into_bytes()?, span);
-            let body =
-                Formatter::new(&self.engine_state, &self.stack, metadata.as_ref()).body(&value);
-            let Some(body) = body else {
-                return Ok(None);
-            };
-            let id = self.bridge.block_id();
-            self.bridge.emit(
-                Block {
-                    id,
-                    body,
-                    value: Some(Arc::new(value)),
-                },
-                false,
-            );
-            return Ok(Some(id));
-        }
         let markdown = crate::model::is_markdown(metadata.as_ref());
         let Some(reader) = stream.reader() else {
             return Ok(None);
@@ -642,16 +612,9 @@ impl Session {
     fn apply_trash(&mut self) {
         let wanted = self.bridge.always_trash();
         let configured = self.engine_state.get_config().rm.always_trash;
-        match (wanted, configured, self.forced_trash) {
-            (true, false, _) => {
-                boot::set_always_trash(&mut self.engine_state, true);
-                self.forced_trash = true;
-            }
-            (false, true, true) => {
-                boot::set_always_trash(&mut self.engine_state, false);
-                self.forced_trash = false;
-            }
-            (true, true, _) | (false, false, _) | (false, true, false) => {}
+        if wanted != configured && (wanted || self.forced_trash) {
+            boot::set_always_trash(&mut self.engine_state, wanted);
+            self.forced_trash = wanted;
         }
     }
 
@@ -810,21 +773,8 @@ impl Detached {
         interrupt: Arc<AtomicBool>,
         events: async_channel::Sender<EngineEvent>,
     ) -> Self {
-        let bridge = Arc::new(Bridge::new(events));
-        let mut engine_state = snapshot.engine_state.as_ref().clone();
-        engine_state.set_signals(Signals::new(interrupt));
-        engine_state.jobs = Arc::default();
-        Bridge::register_branch(&engine_state, &bridge);
         Self {
-            session: Session {
-                engine_state,
-                stack: snapshot.stack.as_ref().clone(),
-                bridge,
-                history: None,
-                hostname: None,
-                result: None,
-                forced_trash: false,
-            },
+            session: Session::copy(snapshot, interrupt, Arc::new(Bridge::new(events))),
         }
     }
 
@@ -878,6 +828,16 @@ impl Detached {
     }
 }
 
+/// The first parse or compile error in `working_set`, as `nu` reports it.
+pub(crate) fn first_error(stack: Option<&Stack>, working_set: &StateWorkingSet) -> Option<String> {
+    let parse_error = working_set.parse_errors.first();
+    let compile_error = working_set.compile_errors.first();
+    let error = parse_error
+        .map(|error| error as &dyn miette::Diagnostic)
+        .or(compile_error.map(|error| error as &dyn miette::Diagnostic))?;
+    Some(format_cli_error(stack, working_set, error, None))
+}
+
 /// Whether an Entry's source parsed and ran.
 enum Parsed {
     /// It ran; errors while running come back as `Err` instead.
@@ -896,29 +856,7 @@ pub(crate) struct External {
 }
 
 impl Command for External {
-    fn name(&self) -> &str {
-        self.inner.name()
-    }
-
-    fn signature(&self) -> Signature {
-        self.inner.signature()
-    }
-
-    fn description(&self) -> &str {
-        self.inner.description()
-    }
-
-    fn extra_description(&self) -> &str {
-        self.inner.extra_description()
-    }
-
-    fn search_terms(&self) -> Vec<&str> {
-        self.inner.search_terms()
-    }
-
-    fn examples(&self) -> Vec<Example<'_>> {
-        self.inner.examples()
-    }
+    wraps_nushell!();
 
     fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
         self.inner.pipe_redirection()
@@ -949,41 +887,22 @@ impl Command for External {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::atomic::Ordering;
 
+    use super::super::test_session;
     use super::*;
 
-    /// A session without the user's config, as `nu -n` starts, and the
-    /// events it sent.
+    /// A session as `nu -n` starts, and the events it sends.
     fn session() -> (Session, async_channel::Receiver<EngineEvent>) {
-        session_with(true)
+        test_session(true, Arc::default())
     }
 
-    /// A session as `nu -n` starts, or as `nu -n --no-std-lib` does when
-    /// `load_std_lib` is false, and the events it sent.
-    fn session_with(load_std_lib: bool) -> (Session, async_channel::Receiver<EngineEvent>) {
-        let (sender, receiver) = async_channel::unbounded();
-        let bridge = Arc::new(Bridge::new(sender));
-        let session = Session::boot(
-            BootOptions {
-                load_user_config: false,
-                load_std_lib,
-                use_history: false,
-            },
-            Arc::new(AtomicBool::new(false)),
-            bridge,
-        )
-        .expect("boot without user config");
-        assert!(matches!(receiver.try_recv(), Ok(EngineEvent::Ready(_))));
-        (session, receiver)
-    }
-
-    fn events(receiver: &async_channel::Receiver<EngineEvent>) -> Vec<EngineEvent> {
+    pub(crate) fn events(receiver: &async_channel::Receiver<EngineEvent>) -> Vec<EngineEvent> {
         std::iter::from_fn(|| receiver.try_recv().ok()).collect()
     }
 
-    fn finished(events: &[EngineEvent]) -> &Finished {
+    pub(crate) fn finished(events: &[EngineEvent]) -> &Finished {
         events
             .iter()
             .find_map(|event| match event {
@@ -993,10 +912,24 @@ mod tests {
             .expect("a Finished event")
     }
 
+    /// Port 1 refuses the connection, which comes after TLS is set up.
+    #[test]
+    fn https_gets_as_far_as_connecting() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(
+            EntryId(1),
+            "try { http get https://127.0.0.1:1 } catch {|error|
+                if $error.msg =~ 'crypto provider' { error make $error.msg } }",
+        );
+
+        assert_eq!(finished(&events(&receiver)).status, Status::Done);
+    }
+
     #[test]
     fn no_std_lib_leaves_the_standard_library_out() {
-        let (mut with_std, with_std_events) = session_with(true);
-        let (mut without_std, without_std_events) = session_with(false);
+        let (mut with_std, with_std_events) = test_session(true, Arc::default());
+        let (mut without_std, without_std_events) = test_session(false, Arc::default());
 
         with_std.run_entry(EntryId(1), "use std/assert");
         without_std.run_entry(EntryId(1), "use std/assert");
@@ -1010,7 +943,7 @@ mod tests {
 
     #[test]
     fn without_startup_files_config_conversions_and_lib_dirs_are_still_seeded() {
-        let (mut session, receiver) = session_with(false);
+        let (mut session, receiver) = test_session(false, Arc::default());
 
         session.run_entry(
             EntryId(1),
@@ -1112,19 +1045,7 @@ mod tests {
         session.run_entry(EntryId(1), "[[a b]; [1 2] [3 4]]");
 
         let events = events(&receiver);
-        let table = events.iter().find_map(|event| match event {
-            EngineEvent::Block {
-                block:
-                    Block {
-                        body: Body::Table(table),
-                        ..
-                    },
-                ..
-            } => Some(table),
-            _ => None,
-        });
-        let table = table.expect("a table block");
-        assert_eq!(table.rows.len(), 2);
+        assert_eq!(tables(&events)[0].rows.len(), 2);
         assert_eq!(finished(&events).status, Status::Done);
     }
 
@@ -1134,21 +1055,7 @@ mod tests {
 
         session.run_entry(EntryId(1), "print hi; print there; 42");
 
-        let texts: Vec<String> = events(&receiver)
-            .iter()
-            .filter_map(|event| match event {
-                EngineEvent::Block {
-                    block:
-                        Block {
-                            body: Body::Text(lines),
-                            ..
-                        },
-                    ..
-                } => Some(crate::model::plain_text(lines)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts, vec!["hi", "there", "42"]);
+        assert_eq!(texts(&events(&receiver)), ["hi", "there", "42"]);
     }
 
     #[test]
@@ -1211,27 +1118,18 @@ mod tests {
             EntryId(1),
             &format!("cd '{}'; $env.JAKE_T = 5", dir.display()),
         );
+        let _ = events(&receiver);
         session.run_entry(EntryId(2), "$env.JAKE_T + 1");
 
         let events = events(&receiver);
-        let last = events
-            .iter()
-            .rev()
-            .find_map(|event| match event {
-                EngineEvent::Finished(finished) => Some(finished),
-                _ => None,
-            })
-            .expect("finished");
         let canonical = dir.canonicalize().expect("temp dir exists");
         assert_eq!(
-            std::path::Path::new(&last.cwd).canonicalize().ok(),
+            std::path::Path::new(&finished(&events).cwd)
+                .canonicalize()
+                .ok(),
             Some(canonical)
         );
-        assert!(events.iter().any(|event| matches!(
-            event,
-            EngineEvent::Block { block: Block { body: Body::Text(lines), .. }, .. }
-                if crate::model::plain_text(lines) == "6"
-        )));
+        assert_eq!(texts(&events), ["6"]);
     }
 
     #[test]
@@ -1256,20 +1154,7 @@ mod tests {
              job spawn { print 'job' } | ignore; sleep 300ms",
         );
 
-        let printed: Vec<String> = events(&branch_events)
-            .iter()
-            .filter_map(|event| match event {
-                EngineEvent::Block {
-                    block:
-                        Block {
-                            body: Body::Text(lines),
-                            ..
-                        },
-                    ..
-                } => Some(crate::model::plain_text(lines)),
-                _ => None,
-            })
-            .collect();
+        let printed = texts(&events(&branch_events));
         for expected in ["hi", "1", "2", "job"] {
             assert!(
                 printed.iter().any(|text| text == expected),
@@ -1322,8 +1207,8 @@ mod tests {
         session.run_entry(EntryId(2), "$x * 10");
         let _ = events(&receiver);
 
-        session.rerun_entry(EntryId(1), "let x = 5");
-        session.rerun_entry(EntryId(2), "$x * 10");
+        session.evaluate(EntryId(1), "let x = 5", false);
+        session.evaluate(EntryId(2), "$x * 10", false);
 
         let events = events(&receiver);
         let texts: Vec<(EntryId, String)> = events
@@ -1353,11 +1238,7 @@ mod tests {
         session.run_entry(EntryId(1), "[1 2 3]");
         session.run_entry(EntryId(2), "$ans.last | math sum");
 
-        assert!(events(&receiver).iter().any(|event| matches!(
-            event,
-            EngineEvent::Block { block: Block { body: Body::Text(lines), .. }, .. }
-                if crate::model::plain_text(lines) == "6"
-        )));
+        assert_eq!(texts(&events(&receiver)), ["6"]);
     }
 
     #[test]
@@ -1424,11 +1305,7 @@ mod tests {
 
         session.run_entry(EntryId(1), "term size | $'($in.columns)x($in.rows)'");
 
-        assert!(events(&receiver).iter().any(|event| matches!(
-            event,
-            EngineEvent::Block { block: Block { body: Body::Text(lines), .. }, .. }
-                if crate::model::plain_text(lines) == "132x43"
-        )));
+        assert_eq!(texts(&events(&receiver)), ["132x43"]);
     }
 
     #[test]
@@ -1456,7 +1333,7 @@ mod tests {
     }
 
     /// The table bodies the events carried.
-    fn tables(events: &[EngineEvent]) -> Vec<&crate::model::Table> {
+    pub(crate) fn tables(events: &[EngineEvent]) -> Vec<&crate::model::Table> {
         events
             .iter()
             .filter_map(|event| match event {
@@ -1681,7 +1558,7 @@ mod tests {
         assert!(tables[1].text.is_none());
     }
 
-    fn texts(events: &[EngineEvent]) -> Vec<String> {
+    pub(crate) fn texts(events: &[EngineEvent]) -> Vec<String> {
         events
             .iter()
             .filter_map(|event| match event {

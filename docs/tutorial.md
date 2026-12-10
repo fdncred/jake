@@ -12,6 +12,10 @@ there to put it in jake's prompt. The lessons here are the same ones.
 
 On Windows and Linux, read ctrl for cmd. On a Mac, alt is the option key.
 
+The lessons' sample files are in
+[examples/tutorial](../examples/tutorial). jake has copies built in, so you
+don't need to download them.
+
 ## Getting started
 
 jake runs Nushell, a shell whose commands pass tables to each other instead
@@ -19,9 +23,10 @@ of text. You type at the bottom of jake's window, and results stack up above.
 
 First, click **Set Up Practice Folder** at the top of this window. It writes
 some sample files to a folder of their own and moves jake there, so nothing
-in this tutorial touches your files. Click it again whenever you want a fresh
-start or come back another day. It puts the files back as they were and
-removes anything you added to that folder.
+in this tutorial touches your files. jake's title bar shows the folder's
+path. Click the button again whenever you want a fresh start or come back
+another day. It puts the files back as they were and removes anything you
+added to that folder.
 
 Now click this block to put it in jake's prompt, and press Enter.
 
@@ -30,7 +35,19 @@ ls
 ```
 
 `ls` lists the folder as a table. Each row is a file, and each column has a
-name you can use in the next command.
+name you can use in the next command. These are the files:
+
+| File | What it holds |
+| --- | --- |
+| `orders.nuon` | November's 20 orders |
+| `customers.json` | Six customers |
+| `stock.csv` | What is on the shelves |
+| `suppliers.toml` | Who to buy more from |
+| `sales.xlsx` | October's and November's sales, a sheet each |
+| `reviews.db` | Reviews and the shop's replies, in SQLite |
+| `shop.yaml`, `shop.json` | The shop's settings, before and after a change |
+| `notes.md` | A note about restocking |
+| `find-the-bug.nu` | A script with two bugs, for a later lesson |
 
 What you ran is an **Entry**. The bar on its left is green while it runs and
 turns red if it fails, and the far right says how long it took. The record of
@@ -70,24 +87,62 @@ the Transcript when it gets long.
 
 ## Opening data
 
-`open` reads a file and turns it into a table, picking the format by the
-file's extension.
+`open` reads a file and turns it into a table. It picks the format by the
+file's extension. The practice folder has a file of each kind to try.
+
+NUON is Nushell's own data format.
 
 ```nu
 open orders.nuon
 ```
 
-NUON is Nushell's own data format. JSON, YAML, TOML, CSV, spreadsheets and
-SQLite files open the same way.
+JSON and CSV open the same way.
 
 ```nu
 open customers.json
 ```
 
-jake can write these for you. Press cmd-shift-b to open the **Sources
-Panel**, which lists the data files in this folder. Click `customers.json`
-there, and the code that opens it lands in the prompt. Press cmd-shift-b
-again to close the panel.
+```nu
+open stock.csv
+```
+
+YAML and TOML files usually hold settings. They open as a record, with names
+on the left and values on the right.
+
+```nu
+open shop.yaml
+```
+
+`get` takes one part out of a record. Here it is the list of suppliers.
+
+```nu
+open suppliers.toml | get suppliers
+```
+
+A spreadsheet opens as a record of its sheets, and a SQLite database as a
+record of its tables.
+
+```nu
+open sales.xlsx | get November
+```
+
+```nu
+open reviews.db | get reviews
+```
+
+`open` is for files on your computer, and `http get` is for the web. It goes
+by the extension too. This reads the copy of `customers.json` that jake keeps
+on GitHub.
+
+```nu
+http get https://raw.githubusercontent.com/fdncred/jake/main/examples/tutorial/customers.json
+```
+
+jake can write some of these for you. Press cmd-shift-b to open the
+**Sources Panel**. It lists this folder's tables, spreadsheets and databases,
+though not its YAML and TOML files. Click `customers.json` there, and the
+code that opens it lands in the prompt. Press cmd-shift-b again to close the
+panel.
 
 A table taller than its space scrolls. **Expand** under it gives it more
 room, and **Text** shows it as `nu` would print it in a terminal.
@@ -398,9 +453,28 @@ More in [Effects](effects.md).
 
 ## Databases
 
-Nushell can write a table into a SQLite database, and read one with SQL.
-`reject` drops the nested `ship` column first, since SQLite has no type for
-it.
+A SQLite database keeps several tables in one file. This one has the shop's
+reviews and its replies to them.
+
+```nu
+open reviews.db
+```
+
+`get` reads one table, and the commands you know do the rest.
+
+```nu
+open reviews.db | get reviews | where stars <= 2
+```
+
+`query db` runs SQL instead. This pairs each reply with the review it
+answers.
+
+```nu
+open reviews.db | query db "select item, stars, reply from reviews join replies on reviews.id = replies.review_id"
+```
+
+Nushell can write a database too. `reject` drops the nested `ship` column
+first, since SQLite has no type for it.
 
 ```nu
 open orders.nuon | reject ship | into sqlite shop.db --table-name orders
@@ -410,15 +484,9 @@ open orders.nuon | reject ship | into sqlite shop.db --table-name orders
 open shop.db | query db "select category, sum(price * quantity) as total from orders group by category"
 ```
 
-You can also skip the SQL and use the commands you know.
-
-```nu
-open shop.db | get orders | where category == lighting
-```
-
-Press cmd-shift-b for the Sources Panel. It now lists `shop.db`, and the
-chevrons open it to its tables and their columns. Click a column to write the
-query that selects it.
+Press cmd-shift-b for the Sources Panel. It lists `reviews.db` and the new
+`shop.db`, and the chevrons open them to their tables and columns. Click a
+column to write the query that selects it.
 
 More in [The Sources Panel](sources-panel.md).
 
@@ -506,7 +574,8 @@ $rate
 You can try another idea there and leave this one alone.
 
 To keep your work, press cmd-shift-s to save the Transcript as a notebook.
-Opening it later runs nothing until you ask.
+Then press cmd-shift-o and pick the file to see it come back. Opening it runs
+nothing until you ask.
 
 More in [Notebooks](notebooks.md).
 
@@ -564,8 +633,21 @@ open customers.json | explore
 ```
 
 Programs that aren't part of Nushell run too. Ones that draw on the whole
-screen, such as `vim`, `less` or `htop`, get a terminal inside their Entry.
-If you have `vim`, try `vim notes.md`, and type `:q` to leave.
+screen get a terminal inside their Entry. `less` shows a file a screen at a
+time. Press `q` to leave it.
+
+```nu waits
+less notes.md
+```
+
+`vim` edits one. Type `:q` and press Enter to leave it.
+
+```nu waits
+vim notes.md
+```
+
+macOS has both, and so do most Linux systems. Windows has neither, so try a
+program you have installed.
 
 More in [Questions and the Explorer](questions-and-explorer.md) and
 [Programs in a terminal](terminals.md).
@@ -594,12 +676,19 @@ open orders.nuon | first 5 | select item price status
 
 - Drag across some cells and press cmd-c to copy them.
 - **Edit > Copy Result As** copies the result as JSON, CSV and more.
-- cmd-e saves the result to a file, in the format its extension names.
+- cmd-e saves the result to a file, in the format its extension names, such
+  as `.csv` or `.json`.
 - **File > Save Result as PNG** saves a picture of it.
 
-jake also starts from another shell. `jake orders.csv` opens a file as a
-table that reloads when the file changes, and `jake compare old.yaml new.json`
-shows how two files differ.
+jake also starts from another shell. Open a terminal, `cd` to the practice
+folder, whose path is in jake's title bar, and try these. The first opens a
+file as a table that reloads when the file changes. The second shows how two
+files differ.
+
+```sh
+jake stock.csv
+jake compare shop.yaml shop.json
+```
 
 More in [Copying and saving](copying-and-saving.md) and
 [Markdown](markdown.md).
@@ -610,13 +699,24 @@ The last button in the toolbar opens the settings. You can change how
 tables look, turn features off, and have Stages open after every run.
 cmd-shift-d switches between light and dark.
 
-**Session > Edit config.nu** opens your Nushell config, the same one `nu`
-uses. Commands and aliases you put there are ready each time jake starts, and
-cmd-shift-r restarts Nushell to load them now.
+An alias gives a command a shorter name. This one lists files with every
+detail.
 
-One setting worth trying there lets `$ans.last` hold your last result, so you
-can carry on from it without running it again. Here it is for this Session
-only.
+```nu
+alias ll = ls --long
+```
+
+```nu
+ll
+```
+
+It lasts until you close jake. To keep it, pick **Session > Edit config.nu**
+and add the same line there. That is your Nushell config, the one `nu` uses,
+and it loads each time jake starts. cmd-shift-r restarts Nushell to load it
+now.
+
+Another line worth adding lets `$ans.last` hold your last result, so you can
+carry on from it without running it again. Try it here first.
 
 ```nu
 $env.config.max_last_result_size = 10mb
@@ -631,21 +731,42 @@ $ans.last | sort
 ```
 
 If you use a coding agent such as Claude Code, it can run Nushell in jake's
-window. Turn on **Settings > Features > Agents** first. Anything that would
-change something outside jake waits for you to allow it. See
-[Agents](agents.md).
+window. Turn on **Settings > Features > Agents**, follow the setup in
+[Agents](agents.md), then ask it which items in `stock.csv` need reordering.
+Anything that would change something outside jake waits for you to allow it.
 
 ## Where to go next
 
-You've now used most of what jake does. Point it at something of your own.
+You've now used most of what jake does. For more data to practice on, jake's
+example scripts are online. This downloads one to the practice folder and
+runs it, which makes a table of four days of requests to a web shop.
+
+```nu
+http get https://raw.githubusercontent.com/fdncred/jake/main/examples/requests.nu | save --force requests.nu
+```
+
+```nu
+source requests.nu
+```
+
+```nu
+$requests | where status >= 500
+```
+
+The comments at the top of the script say what to try with it.
+
+```nu
+open --raw requests.nu
+```
+
+When you're ready, point jake at something of your own.
 
 ```nu
 cd ~
 ```
 
-- The [documentation](README.md) has a page for each feature.
-- The [example scripts](README.md#trying-it-out) have more data to practice
-  on.
+- The [documentation](README.md) has a page for each feature, and a list of
+  [the other example scripts](README.md#trying-it-out).
 - [The Nushell Book](https://www.nushell.sh/book/) covers the language in
   full.
 

@@ -96,8 +96,8 @@ impl ScriptDebugger {
         let code = self.code();
         let widest = code.widest;
         let marks = Marks {
-            waiting: self.waiting_lines(),
-            selected: self.selected_lines(),
+            waiting: self.waiting_lines().unwrap_or_default(),
+            selected: self.selected_lines().unwrap_or_default(),
             digits: code.lines.len().max(1).ilog10() as usize + 1,
         };
         let look = look.clone();
@@ -106,8 +106,7 @@ impl ScriptDebugger {
             code.lines.len(),
             move |range: Range<usize>, _window, _cx| {
                 range
-                    .filter_map(|index| Some((index, code.lines.get(index)?)))
-                    .map(|(index, line)| render_line(index, line, &marks, &look))
+                    .map(|index| render_line(index, &code.lines[index], &marks, &look))
                     .collect()
             },
         )
@@ -130,23 +129,18 @@ fn comfortably_shown(lines: &Range<usize>, view: &Range<f32>) -> bool {
     lines.start as f32 >= view.start + CONTEXT_LINES && lines.end as f32 + CONTEXT_LINES <= view.end
 }
 
-/// Which lines a frame of the Code pane marks, and how wide its numbers are.
+/// Which lines a frame of the Code pane marks, none when a range is empty,
+/// and how wide its numbers are.
 struct Marks {
-    waiting: Option<Range<usize>>,
-    selected: Option<Range<usize>>,
+    waiting: Range<usize>,
+    selected: Range<usize>,
     digits: usize,
 }
 
 fn render_line(index: usize, line: &Line, marks: &Marks, look: &Look) -> AnyElement {
     let palette = &look.palette;
-    let waiting = marks
-        .waiting
-        .as_ref()
-        .is_some_and(|lines| lines.contains(&index));
-    let selected = marks
-        .selected
-        .as_ref()
-        .is_some_and(|lines| lines.contains(&index));
+    let waiting = marks.waiting.contains(&index);
+    let selected = marks.selected.contains(&index);
     let (text, highlights) = styled_line(line, look);
     let number: SharedString = format!("{:>width$}", index + 1, width = marks.digits).into();
     div()

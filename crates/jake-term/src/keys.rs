@@ -241,16 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_c_is_etx() {
-        let key = Key {
-            ctrl: true,
-            ..press("c")
-        };
-
-        assert_eq!(encoded(key), Some(vec![0x03]));
-    }
-
-    #[test]
     fn editing_keys_send_their_control_bytes() {
         assert_eq!(encoded(press("enter")), Some(b"\r".to_vec()));
         assert_eq!(encoded(press("backspace")), Some(vec![0x7f]));

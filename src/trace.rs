@@ -63,18 +63,6 @@ pub struct Step {
     pub fate: Fate,
 }
 
-/// Where the row is in a Stage's output.
-#[derive(Debug, PartialEq)]
-enum Found<'v> {
-    /// At this row, which is how it reads now.
-    At(usize, &'v Value),
-    /// In this row's list in `column`, where it reads as the second value.
-    Inside(usize, String),
-    Missing,
-    /// The output is not a list.
-    NotList,
-}
-
 /// The columns whose values tell the row apart from every other, so the
 /// row is still found after a Stage changes some of them.
 fn keys_of(row: &Value, rows: &[Value]) -> Vec<(String, Value)> {
@@ -107,30 +95,21 @@ fn likeness(candidate: &Value, traced: &Value, keys: &[(String, Value)]) -> usiz
     if candidate == traced {
         return usize::MAX;
     }
+    let part_of = |part: &Value, whole: &Value| {
+        matches!(part, Value::Record { val, .. } if !val.is_empty()
+            && val.iter().all(|(name, value)| field(whole, name) == Some(value)))
+    };
     // Every column it had, as it had it, as `insert` leaves a row.
-    if let (Value::Record { val: whole, .. }, Value::Record { val: part, .. }) = (candidate, traced)
-        && !part.is_empty()
-        && part
-            .iter()
-            .all(|(name, value)| whole.get(name) == Some(value))
-    {
+    if part_of(traced, candidate) {
         return usize::MAX - 1;
     }
     let agreeing = keys
         .iter()
         .filter(|(name, value)| field(candidate, name) == Some(value))
         .count();
-    let part_of = match (candidate, traced) {
-        (Value::Record { val: part, .. }, Value::Record { val: whole, .. }) => {
-            !part.is_empty()
-                && part
-                    .iter()
-                    .all(|(name, value)| whole.get(name) == Some(value))
-        }
-        // `get name` leaves the key's values.
-        (plain, _) => keys.iter().any(|(_, value)| plain == value),
-    };
-    agreeing + usize::from(part_of)
+    // `get name` leaves the key's values.
+    let key_value = keys.iter().any(|(_, value)| candidate == value);
+    agreeing + usize::from(key_value || part_of(candidate, traced))
 }
 
 /// The row of `rows` most surely the traced one, if any is, and how surely.
@@ -143,15 +122,16 @@ fn likeliest(rows: &[Value], traced: &Value, keys: &[(String, Value)]) -> Option
         .min_by_key(|(at, likeness)| (std::cmp::Reverse(*likeness), *at))
 }
 
-/// Where the traced row is in `output`: a row, or an item of a row's list,
-/// whichever is more surely it.
-fn locate<'v>(output: &'v Value, traced: &Value, keys: &[(String, Value)]) -> Found<'v> {
-    let Value::List { vals, .. } = output else {
-        return Found::NotList;
-    };
-    let row = likeliest(vals, traced, keys);
+/// Where the traced row is in `rows`: a row, or an item of the list in a
+/// row's named column, whichever is more surely it.
+fn locate(
+    rows: &[Value],
+    traced: &Value,
+    keys: &[(String, Value)],
+) -> Option<(usize, Option<String>)> {
+    let row = likeliest(rows, traced, keys);
     let inside =
-        vals.iter()
+        rows.iter()
             .enumerate()
             .filter_map(|(at, row)| match row {
                 Value::Record { val, .. } => Some((at, val)),
@@ -167,11 +147,10 @@ fn locate<'v>(output: &'v Value, traced: &Value, keys: &[(String, Value)]) -> Fo
             .min_by_key(|(at, _, likeness)| (std::cmp::Reverse(*likeness), *at));
     match (row, inside) {
         (Some((_, row_likeness)), Some((at, column, likeness))) if likeness > row_likeness => {
-            Found::Inside(at, column)
+            Some((at, Some(column)))
         }
-        (Some((at, _)), _) => Found::At(at, &vals[at]),
-        (None, Some((at, column, _))) => Found::Inside(at, column),
-        (None, None) => Found::Missing,
+        (Some((at, _)), _) => Some((at, None)),
+        (None, inside) => inside.map(|(at, column, _)| (at, Some(column))),
     }
 }
 
@@ -316,15 +295,7 @@ pub fn trace(request: TraceRequest, cancel: Arc<AtomicBool>) -> Vec<Step> {
     let mut keys = keys_of(&traced, rows);
     let mut place = (row, rows.len());
     let mut probe = Probe::new(&snapshot, pipeline.clone(), cancel, false);
-    probe.resume_at(
-        from + 1,
-        Output {
-            value: output.clone(),
-            truncated: false,
-            metadata: None,
-            effects: Arc::default(),
-        },
-    );
+    probe.resume_at(from + 1, Output::new(output.clone(), false, None));
     let mut steps = Vec::new();
     for (stage, info) in pipeline.stages.iter().enumerate().skip(from + 1) {
         if !info.safe {
@@ -347,44 +318,39 @@ pub fn trace(request: TraceRequest, cancel: Arc<AtomicBool>) -> Vec<Step> {
         };
         let text = pipeline.stage_text(stage);
         let command = text.split_whitespace().next().unwrap_or_default();
-        let rows = output.value.as_list().ok();
-        let by_position = !FILTERS.contains(&command)
-            && !REORDERS.contains(&command)
-            && rows.is_some_and(|rows| rows.len() == place.1);
-        let found = match rows {
-            Some(rows) if by_position => Found::At(place.0, &rows[place.0]),
-            _ => locate(&output.value, &traced, &keys),
-        };
-        let fate = match found {
-            Found::At(at, now) => {
-                let rows = rows.unwrap_or_default();
-                traced = now.clone();
-                keys = keys_of(&traced, rows);
-                place = (at, rows.len());
-                Fate::Kept(at)
-            }
-            Found::Inside(at, column) => {
-                // From here on, the group stands for the row.
-                let rows = rows.unwrap_or_default();
-                traced = rows[at].clone();
-                keys = keys_of(&traced, rows);
-                place = (at, rows.len());
-                Fate::Grouped { row: at, column }
-            }
-            Found::Missing if FILTERS.contains(&command) => {
-                Fate::Dropped(why_dropped(&snapshot, text, &traced, place))
-            }
-            Found::Missing if output.truncated => {
-                Fate::Lost("it may be past the rows a Probe keeps".into())
-            }
-            Found::Missing => Fate::Lost(format!("can't tell which row `{command}` made of it")),
-            Found::NotList => Fate::Folded(output.summary()),
-        };
-        let ends = matches!(fate, Fate::Dropped(_) | Fate::Folded(_) | Fate::Lost(_));
-        steps.push(Step { stage, fate });
-        if ends {
+        let Ok(rows) = output.value.as_list() else {
+            steps.push(Step {
+                stage,
+                fate: Fate::Folded(output.summary()),
+            });
             break;
-        }
+        };
+        let filters = FILTERS.contains(&command);
+        let by_position = !filters && !REORDERS.contains(&command) && rows.len() == place.1;
+        let found = match by_position {
+            true => Some((place.0, None)),
+            false => locate(rows, &traced, &keys),
+        };
+        let Some((at, column)) = found else {
+            let fate = if filters {
+                Fate::Dropped(why_dropped(&snapshot, text, &traced, place))
+            } else if output.truncated {
+                Fate::Lost("it may be past the rows a Probe keeps".into())
+            } else {
+                Fate::Lost(format!("can't tell which row `{command}` made of it"))
+            };
+            steps.push(Step { stage, fate });
+            break;
+        };
+        // From here on, a group that holds the row stands for it.
+        traced = rows[at].clone();
+        keys = keys_of(&traced, rows);
+        place = (at, rows.len());
+        let fate = match column {
+            Some(column) => Fate::Grouped { row: at, column },
+            None => Fate::Kept(at),
+        };
+        steps.push(Step { stage, fate });
     }
     steps
 }

@@ -9,7 +9,7 @@ use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputState};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement, Render, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle,
     Window, div, px, uniform_list,
@@ -263,9 +263,7 @@ impl AskView {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.pick_question().is_some() && self.reply.is_some() {
-            self.answer(Answer::Cancelled, "nothing picked".to_string(), cx);
-        }
+        self.answer(Answer::Cancelled, "nothing picked".to_string(), cx);
     }
 
     /// A click on a choice: picks it, or for a pick of several, toggles it.
@@ -275,16 +273,12 @@ impl AskView {
         };
         self.cursor = position;
         match self.pick_question().map(|pick| pick.multi) {
-            Some(true) => self.toggle(row, cx),
+            Some(true) => {
+                self.picked[row] = !self.picked[row];
+                cx.notify();
+            }
             Some(false) => self.answer_pick(vec![row], cx),
             None => {}
-        }
-    }
-
-    fn toggle(&mut self, row: usize, cx: &mut Context<Self>) {
-        if let Some(picked) = self.picked.get_mut(row) {
-            *picked = !*picked;
-            cx.notify();
         }
     }
 
@@ -337,9 +331,7 @@ impl AskView {
     fn on_tab(&mut self, _: &IndentInline, _window: &mut Window, cx: &mut Context<Self>) {
         if self.pick_question().is_some_and(|pick| pick.multi) {
             cx.stop_propagation();
-            if let Some(&row) = self.shown.get(self.cursor) {
-                self.toggle(row, cx);
-            }
+            self.click(self.cursor, cx);
         }
     }
 
@@ -351,11 +343,7 @@ impl AskView {
             "down" => self.move_cursor(true, cx),
             "enter" => self.finish_pick(cx),
             "escape" => self.cancel(cx),
-            "space" if multi => {
-                if let Some(&row) = self.shown.get(self.cursor) {
-                    self.toggle(row, cx);
-                }
-            }
+            "space" if multi => self.click(self.cursor, cx),
             "a" if multi => self.toggle_all(cx),
             _ => return,
         }
@@ -399,10 +387,9 @@ impl AskView {
             .collect()
     }
 
-    fn render_pick(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let Some(pick) = self.pick_question() else {
-            return div().into_any_element();
-        };
+    /// A pick's choices and the line under them.
+    fn render_pick(&self, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
+        let pick = self.pick_question()?;
         let palette = &look.palette;
         let row_height = look.line_height() + px(4.);
         let visible = self.shown.len().clamp(1, VISIBLE_CHOICES);
@@ -422,17 +409,10 @@ impl AskView {
             )
         };
         let multi = pick.multi;
-        div()
+        let body = div()
             .flex()
             .flex_col()
             .gap_1()
-            .when_some(self.field.clone(), |this, field| {
-                this.child(
-                    div()
-                        .max_w(px(FIELD_WIDTH))
-                        .child(Input::new(&field).small()),
-                )
-            })
             .when_some(self.aligned.header.clone(), |this, header| {
                 this.child(
                     div()
@@ -481,8 +461,8 @@ impl AskView {
                             .label("Pick nothing")
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     ),
-            )
-            .into_any_element()
+            );
+        Some(body)
     }
 }
 
@@ -523,14 +503,6 @@ impl Render for AskView {
                 .child(div().text_color(color).child(said))
                 .into_any_element();
         }
-        let body = match (&self.question, &self.field) {
-            (Question::Line(_), Some(field)) => div()
-                .max_w(px(FIELD_WIDTH))
-                .child(Input::new(field).small())
-                .into_any_element(),
-            (Question::Line(_), None) => div().into_any_element(),
-            (Question::Pick(_), _) => self.render_pick(&look, cx),
-        };
         frame
             .p_2()
             .rounded(px(8.))
@@ -548,7 +520,12 @@ impl Render for AskView {
             .when(!prompt.is_empty(), |this| {
                 this.child(div().text_color(palette.accent).child(prompt))
             })
-            .child(body)
+            .children(self.field.as_ref().map(|field| {
+                div()
+                    .max_w(px(FIELD_WIDTH))
+                    .child(Input::new(field).small())
+            }))
+            .children(self.render_pick(&look, cx))
             .into_any_element()
     }
 }

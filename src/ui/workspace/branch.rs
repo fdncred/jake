@@ -1,14 +1,17 @@
 //! Branching: a second window whose Session starts as this one was before
 //! an Entry ran, to try another approach beside the first.
 
-use gpui::component::button::{Button, ButtonVariants as _};
+use std::time::Duration;
+
+use gpui::assets::IconName;
 use gpui::component::notification::Notification;
-use gpui::component::{Icon, Root, Sizable as _, WindowExt as _};
+use gpui::component::{Root, WindowExt as _};
 use gpui::{AnyElement, AppContext as _, Context, IntoElement, Window, point, px};
 
 use super::{BlockView, Entry, EntryKind, EntryState, Started, Workspace};
-use crate::engine::{self, Status};
-use crate::model::{EntryId, Line, Span, TextStyle};
+use crate::engine;
+use crate::model::{EntryId, Line};
+use crate::ui::icon_button;
 
 /// What a branch window's first Entry says.
 const BRANCHED: &str = "This window's Session started as the other window's was before this \
@@ -32,10 +35,7 @@ impl Workspace {
         }
         let id = entry.id;
         Some(
-            Button::new(("branch", id.0))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(gpui::assets::IconName::GitBranch))
+            icon_button(("branch", id.0), IconName::GitBranch)
                 .tooltip("Branch from here: a new window on the Session as it was before this ran")
                 .on_click(cx.listener(move |this, _, window, cx| this.branch_from(id, window, cx)))
                 .into_any_element(),
@@ -87,26 +87,9 @@ impl Workspace {
     /// Starts a branch's Transcript with an Entry naming the pipeline its
     /// Session was copied from before.
     fn push_branch_note(&mut self, source: Vec<Line>, source_text: gpui::SharedString) {
-        let id = EntryId(self.next_entry);
-        self.next_entry += 1;
-        let mut note = Entry::new(
-            id,
-            source,
-            source_text,
-            EntryState::Done {
-                status: Status::Done,
-                exit_code: 0,
-                duration: std::time::Duration::ZERO,
-            },
-        );
+        let note = self.append(source, source_text, EntryState::done(Duration::ZERO));
         note.kind = EntryKind::Branch;
-        note.prompt.left = vec![vec![Span {
-            text: "Branched from before".into(),
-            style: TextStyle::default(),
-        }]];
+        note.prompt.left = crate::ansi::parse("Branched from before");
         note.blocks = vec![BlockView::Note(BRANCHED.into())];
-        self.entries.push(note);
-        let count = self.entries.len();
-        self.list.splice(count - 1..count - 1, 1);
     }
 }

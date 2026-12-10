@@ -45,7 +45,8 @@ enum Row {
     Source { section: Section, path: Vec<usize> },
 }
 
-/// The Sources Panel.
+/// The Sources Panel, empty until [`SourcesPanel::set_listing`] fills it.
+#[derive(Default)]
 pub struct SourcesPanel {
     listing: Option<Listing>,
     rows: Vec<Row>,
@@ -59,17 +60,6 @@ pub struct SourcesPanel {
 impl EventEmitter<SourcesEvent> for SourcesPanel {}
 
 impl SourcesPanel {
-    /// An empty panel, until [`SourcesPanel::set_listing`] fills it.
-    pub fn new() -> Self {
-        Self {
-            listing: None,
-            rows: Vec::new(),
-            collapsed: HashSet::new(),
-            expanded: HashSet::new(),
-            scroll: UniformListScrollHandle::new(),
-        }
-    }
-
     /// Shows what a scan found.
     ///
     /// # Arguments
@@ -286,12 +276,6 @@ impl SourcesPanel {
     }
 }
 
-impl Default for SourcesPanel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// A chevron pointing down when what it heads is open, else right.
 pub(super) fn chevron(open: bool) -> Icon {
     Icon::new(match open {
@@ -337,11 +321,7 @@ impl Render for SourcesPanel {
                             .child("Sources"),
                     )
                     .child(
-                        Button::new("sources-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(gpui::assets::IconName::Close))
-                            .tooltip("Hide the Sources Panel")
+                        super::close_button("sources-close", "Hide the Sources Panel")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SourcesEvent::Close))),
                     ),
             )

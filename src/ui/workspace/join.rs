@@ -4,15 +4,16 @@
 
 use std::time::Duration;
 
-use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::{Icon, Selectable as _, Sizable as _};
+use gpui::assets::IconName;
+use gpui::component::Selectable as _;
 use gpui::{AnyElement, App, AppContext as _, Context, IntoElement, Window};
 
 use super::compare::PickBar;
-use super::{EntryKind, EntryState, Workspace};
+use super::{EntryState, Workspace};
 use crate::join::{self, Join};
 use crate::model::EntryId;
 use crate::refine::{self, Refinement};
+use crate::ui::icon_button;
 use crate::ui::join::{JoinEvent, JoinRequest, JoinSide, JoinView};
 
 /// A join applied, to write once an Entry has kept its second table in a
@@ -33,9 +34,6 @@ impl Workspace {
     /// An Entry's result as one side of a join: a list of records.
     fn join_side(&self, entry: EntryId, cx: &App) -> Option<JoinSide> {
         let shown = &self.entries[self.position(entry)?];
-        if shown.kind != EntryKind::Pipeline || !matches!(shown.state, EntryState::Done { .. }) {
-            return None;
-        }
         let table = self.table(entry, shown.result?, cx)?;
         let table = table.read(cx);
         if !table.pivotable() {
@@ -58,10 +56,7 @@ impl Workspace {
             None => ("Join", "Pick this result, then another to join it with"),
         };
         Some(
-            Button::new(("join", entry.0))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(gpui::assets::IconName::Combine))
+            icon_button(("join", entry.0), IconName::Combine)
                 .label(label)
                 .selected(picked == Some(entry))
                 .tooltip(tooltip)
@@ -115,35 +110,29 @@ impl Workspace {
             prepare,
         };
         let view = cx.new(|cx| JoinView::new(request, window, cx));
-        cx.subscribe_in(
-            &view,
-            window,
-            move |this, _, event: &JoinEvent, window, cx| {
-                match event {
-                    JoinEvent::Close => {
-                        if let Some(index) = this.position(right) {
-                            this.entries[index].join = None;
-                        }
-                    }
-                    JoinEvent::Apply { join, prepare } => {
-                        let ran = prepare
-                            .clone()
-                            .and_then(|prepare| this.run(prepare, window, cx));
-                        let pending = PendingJoin {
-                            prepare: ran,
-                            left,
-                            join: join.clone(),
-                        };
-                        match ran {
-                            Some(_) => this.pending_join = Some(pending),
-                            None => this.write_join(&pending, cx),
-                        }
+        cx.subscribe(&view, move |this, _, event: &JoinEvent, cx| {
+            match event {
+                JoinEvent::Close => {
+                    if let Some(index) = this.position(right) {
+                        this.entries[index].join = None;
                     }
                 }
-                this.remeasure(right);
-                cx.notify();
-            },
-        )
+                JoinEvent::Apply { join, prepare } => {
+                    let ran = prepare.clone().and_then(|prepare| this.run(prepare, cx));
+                    let pending = PendingJoin {
+                        prepare: ran,
+                        left,
+                        join: join.clone(),
+                    };
+                    match ran {
+                        Some(_) => this.pending_join = Some(pending),
+                        None => this.write_join(&pending, cx),
+                    }
+                }
+            }
+            this.remeasure(right);
+            cx.notify();
+        })
         .detach();
         self.entries[index].join = Some(view);
         self.remeasure(right);
@@ -172,9 +161,9 @@ impl Workspace {
                 id: "join-cancel",
                 doing: "Joining",
                 entry: self.joining?,
-                hint: "pick Join on another Entry",
+                hint: "pick Join on another Entry".into(),
             },
-            |this| this.joining = None,
+            |this, _, _| this.joining = None,
             cx,
         )
     }

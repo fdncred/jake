@@ -32,6 +32,7 @@ and the menu at the top left goes to any of them.
 **Set Up Practice Folder** writes the lessons' sample files and runs `cd` to
 their folder, `jake/tutorial` in your user cache folder. Clicking it again
 puts the files back as they were and removes everything else in that folder.
+When jake is in another folder, each lesson that uses the files says so.
 Closing jake's window closes the tutorial too.
 
 ## The Transcript

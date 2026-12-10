@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::notification::Notification;
 use gpui::component::{Icon, Selectable as _, Sizable as _, WindowExt as _};
@@ -20,7 +21,7 @@ use crate::engine::Status;
 use crate::model::{EntryId, Line};
 use crate::stages;
 use crate::ui::effects::EffectsView;
-use crate::ui::{Look, MonoText as _};
+use crate::ui::{Look, MonoText as _, icon_button};
 
 /// What an agent is told when its call never finished.
 const ABANDONED: &str = "jake's Session restarted before this finished.";
@@ -80,12 +81,10 @@ impl Workspace {
     /// the settings say to.
     pub(super) fn host_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (events, received) = async_channel::unbounded();
-        self._agent_events = cx.spawn_in(window, async move |this, cx| {
+        self._agent_events = cx.spawn(async move |this, cx| {
             while let Ok(event) = received.recv().await {
                 if this
-                    .update_in(cx, |this, window, cx| {
-                        this.on_agent_event(event, window, cx)
-                    })
+                    .update(cx, |this, cx| this.on_agent_event(event, cx))
                     .is_err()
                 {
                     break;
@@ -101,9 +100,7 @@ impl Workspace {
         // removes the address, so `jake mcp` says jake isn't running.
         let app: &mut gpui::App = cx;
         app.on_app_quit(|cx| {
-            if cx.has_global::<AgentHost>() {
-                cx.update_global::<AgentHost, _>(|host, _| host.server = None);
-            }
+            cx.update_global::<AgentHost, _>(|host, _| host.server = None);
             async {}
         })
         .detach();
@@ -132,7 +129,7 @@ impl Workspace {
         }
     }
 
-    fn on_agent_event(&mut self, event: AgentEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_agent_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
         let agents = &mut self.agents;
         match event {
             AgentEvent::Call(call) => agents.waiting.push_back(Waiting { call, card: None }),
@@ -156,30 +153,27 @@ impl Workspace {
                     .retain(|_, running| running.call.connection() != connection);
             }
         }
-        self.next_agent_call(window, cx);
+        self.next_agent_call(cx);
         cx.notify();
     }
 
     /// Runs the oldest waiting call when it may run at once, or makes it
     /// the card. Only while nothing runs, so the call is read against the
     /// Session it would run on.
-    pub(super) fn next_agent_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn next_agent_call(&mut self, cx: &mut Context<Self>) {
         if !self.idle() {
             return;
         }
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
-        let Some(front) = self.agents.waiting.front_mut() else {
+        let Some(front @ Waiting { card: None, .. }) = self.agents.waiting.front_mut() else {
             return;
         };
-        if front.card.is_some() {
-            return;
-        }
         let source = &front.call.source;
         let Some(hold) = stages::agent_hold(&snapshot.engine_state, source) else {
             if let Some(waiting) = self.agents.waiting.pop_front() {
-                self.run_for_agent(waiting.call, None, window, cx);
+                self.run_for_agent(waiting.call, None, cx);
             }
             return;
         };
@@ -200,29 +194,18 @@ impl Workspace {
 
     /// Runs `call` as an Entry marked Agent, or what the person edited it
     /// to.
-    fn run_for_agent(
-        &mut self,
-        call: Call,
-        edited: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_for_agent(&mut self, call: Call, edited: Option<String>, cx: &mut Context<Self>) {
         let source = edited.clone().unwrap_or_else(|| call.source.clone());
         let id = self.push_entry(&source, true);
         self.engine.eval_unrecorded(id, source);
         self.agents.running.insert(id, Running { call, edited });
-        self.start_ticker(window, cx);
+        self.start_ticker(cx);
         cx.notify();
     }
 
     /// Answers the agent whose call `entry` ran, then takes up the next
     /// call.
-    pub(super) fn after_agent_entry(
-        &mut self,
-        entry: EntryId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn after_agent_entry(&mut self, entry: EntryId, cx: &mut Context<Self>) {
         if let Some(running) = self.agents.running.remove(&entry) {
             self.answer(running, entry, cx);
         }
@@ -231,7 +214,7 @@ impl Workspace {
             self.toggle_card_effects(cx);
             self.toggle_card_effects(cx);
         }
-        self.next_agent_call(window, cx);
+        self.next_agent_call(cx);
     }
 
     /// Answers every running call, whose Entries won't finish now.
@@ -246,30 +229,19 @@ impl Workspace {
     fn answer(&self, running: Running, entry: EntryId, cx: &mut Context<Self>) {
         let shown = self.position(entry).map(|index| &self.entries[index]);
         let kept: Vec<Kept> = shown
-            .map(|entry| {
-                entry
-                    .blocks
-                    .iter()
-                    .filter_map(|block| Kept::of(block, cx))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let status = shown.map(|entry| entry.state);
-        let failed = !matches!(
-            status,
+            .into_iter()
+            .flat_map(|entry| &entry.blocks)
+            .filter_map(|block| Kept::of(block, cx))
+            .collect();
+        let (failed, stopped) = match shown.map(|entry| entry.state) {
             Some(EntryState::Done {
-                status: Status::Done,
-                exit_code: 0,
-                ..
-            })
-        );
-        let stopped = matches!(
-            status,
-            Some(EntryState::Done {
-                status: Status::Interrupted,
-                ..
-            })
-        );
+                status, exit_code, ..
+            }) => (
+                status != Status::Done || exit_code != 0,
+                status == Status::Interrupted,
+            ),
+            Some(EntryState::Running(_)) | None => (true, false),
+        };
         let Some(snapshot) = self.snapshot.clone() else {
             running.call.answer(NO_OUTPUT, failed);
             return;
@@ -329,11 +301,11 @@ impl Workspace {
                 .update(cx, |editor, cx| editor.set_text("", window, cx));
         }
         if run {
-            self.run_for_agent(waiting.call, None, window, cx);
+            self.run_for_agent(waiting.call, None, cx);
         } else {
             waiting.call.answer(DECLINED, true);
         }
-        self.next_agent_call(window, cx);
+        self.next_agent_call(cx);
         cx.notify();
     }
 
@@ -357,12 +329,7 @@ impl Workspace {
     /// # Returns
     ///
     /// Whether it did, so Enter does nothing else.
-    pub(super) fn submit_agent_edit(
-        &mut self,
-        source: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn submit_agent_edit(&mut self, source: &str, cx: &mut Context<Self>) -> bool {
         if !self.card().is_some_and(|card| card.editing) {
             return false;
         }
@@ -371,7 +338,7 @@ impl Workspace {
         };
         let source = source.trim_end();
         let edited = (source != waiting.call.source.trim_end()).then(|| source.to_string());
-        self.run_for_agent(waiting.call, edited, window, cx);
+        self.run_for_agent(waiting.call, edited, cx);
         true
     }
 
@@ -405,10 +372,7 @@ impl Workspace {
             ]
         } else {
             let effects = card.has_effects.then(|| {
-                Button::new("agent-effects")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(gpui::assets::IconName::Zap))
+                icon_button("agent-effects", IconName::Zap)
                     .label("Effects")
                     .selected(card.effects.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_card_effects(cx)))
@@ -455,11 +419,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            Icon::new(gpui::assets::IconName::Bot)
-                                .small()
-                                .text_color(palette.accent),
-                        )
+                        .child(Icon::new(IconName::Bot).small().text_color(palette.accent))
                         .child(div().flex_1().text_color(palette.ink).child(title))
                         .children(buttons),
                 )
@@ -489,7 +449,7 @@ impl Workspace {
                 .items_center()
                 .gap_1()
                 .text_color(look.palette.accent)
-                .child(Icon::new(gpui::assets::IconName::Bot).xsmall())
+                .child(Icon::new(IconName::Bot).xsmall())
                 .child("Agent")
                 .into_any_element()
         })

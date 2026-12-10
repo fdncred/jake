@@ -14,9 +14,10 @@ use std::time::Duration;
 use nu_engine::{ClosureEval, command_prelude::*, get_columns};
 use nu_protocol::PipelineMetadata;
 use nu_protocol::shell_error::generic::GenericError;
+use nucleo_matcher::pattern::CaseMatching;
 
 use super::{Bridge, EngineEvent};
-use crate::ask::{Answer, Case, Choices, LineQuestion, PickQuestion, Question, picked_value};
+use crate::ask::{Answer, Choices, LineQuestion, PickQuestion, Question, picked_value};
 use crate::model::{ExploreRequest, TableRequest};
 
 /// How often a waiting command looks for Stop.
@@ -57,7 +58,7 @@ fn ask(
     question: Question,
     span: Span,
 ) -> Result<Answer, ShellError> {
-    if super::muted_here() || crate::effects::in_probe(engine_state) {
+    if super::MUTED.get() || crate::effects::in_probe(engine_state) {
         return Err(error(
             "nobody can answer here",
             "a pipeline jake runs again on its own cannot ask for input",
@@ -116,6 +117,7 @@ macro_rules! wraps_nushell {
         }
     };
 }
+pub(crate) use wraps_nushell;
 
 /// `input`: a field in the Transcript.
 #[derive(Clone)]
@@ -212,14 +214,14 @@ impl Display {
 }
 
 /// `input list --case-sensitive`.
-fn case(value: Option<Value>, config: &nu_protocol::Config) -> Result<Case, ShellError> {
+fn case(value: Option<Value>, config: &nu_protocol::Config) -> Result<CaseMatching, ShellError> {
     match value {
-        None => Ok(Case::Smart),
-        Some(Value::Bool { val: true, .. }) => Ok(Case::Sensitive),
-        Some(Value::Bool { val: false, .. }) => Ok(Case::Insensitive),
-        Some(Value::String { ref val, .. }) if val == "smart" => Ok(Case::Smart),
-        Some(Value::String { ref val, .. }) if val == "true" => Ok(Case::Sensitive),
-        Some(Value::String { ref val, .. }) if val == "false" => Ok(Case::Insensitive),
+        None => Ok(CaseMatching::Smart),
+        Some(Value::Bool { val: true, .. }) => Ok(CaseMatching::Respect),
+        Some(Value::Bool { val: false, .. }) => Ok(CaseMatching::Ignore),
+        Some(Value::String { ref val, .. }) if val == "smart" => Ok(CaseMatching::Smart),
+        Some(Value::String { ref val, .. }) if val == "true" => Ok(CaseMatching::Respect),
+        Some(Value::String { ref val, .. }) if val == "false" => Ok(CaseMatching::Ignore),
         Some(other) => Err(ShellError::InvalidValue {
             valid: "true, false, or 'smart'".to_string(),
             actual: other.to_abbreviated_string(config),
@@ -317,7 +319,7 @@ impl Command for InputList {
             Answer::Picked(picked) => Some(picked),
             Answer::Cancelled | Answer::Line(_) => None,
         };
-        Ok(picked_value(values, picked.as_deref(), multi, index, head).into_pipeline_data())
+        Ok(picked_value(&values, picked.as_deref(), multi, index, head).into_pipeline_data())
     }
 }
 
@@ -435,31 +437,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::engine::run::Session;
-    use crate::engine::{BootOptions, Finished, Status};
-    use crate::model::{Block, Body, EntryId, plain_text};
-
-    /// A Session, its events, and the flag Stop sets.
-    fn session() -> (
-        Session,
-        async_channel::Receiver<EngineEvent>,
-        Arc<AtomicBool>,
-    ) {
-        let (sender, receiver) = async_channel::unbounded();
-        let interrupt = Arc::new(AtomicBool::new(false));
-        let session = Session::boot(
-            BootOptions {
-                load_user_config: false,
-                load_std_lib: true,
-                use_history: false,
-            },
-            interrupt.clone(),
-            Arc::new(Bridge::new(sender)),
-        )
-        .expect("boot without user config");
-        while receiver.try_recv().is_ok() {}
-        (session, receiver, interrupt)
-    }
+    use crate::engine::run::tests::{events, finished, tables, texts};
+    use crate::engine::{Status, test_session};
+    use crate::model::EntryId;
 
     /// Runs `source`, handing its first question to `respond` on this
     /// thread while the pipeline waits on another.
@@ -471,7 +451,8 @@ mod tests {
         source: &str,
         respond: impl FnOnce(Reply, &AtomicBool),
     ) -> (Option<Question>, Vec<EngineEvent>) {
-        let (mut session, receiver, interrupt) = session();
+        let interrupt = Arc::<AtomicBool>::default();
+        let (mut session, receiver) = test_session(true, interrupt.clone());
         std::thread::scope(|scope| {
             scope.spawn(|| session.run_entry(EntryId(1), source));
             let mut respond = Some(respond);
@@ -496,33 +477,6 @@ mod tests {
             }
             (asked, events)
         })
-    }
-
-    fn texts(events: &[EngineEvent]) -> Vec<String> {
-        events
-            .iter()
-            .filter_map(|event| match event {
-                EngineEvent::Block {
-                    block:
-                        Block {
-                            body: Body::Text(lines),
-                            ..
-                        },
-                    ..
-                } => Some(plain_text(lines)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn finished(events: &[EngineEvent]) -> &Finished {
-        events
-            .iter()
-            .find_map(|event| match event {
-                EngineEvent::Finished(finished) => Some(finished.as_ref()),
-                _ => None,
-            })
-            .expect("a Finished event")
     }
 
     #[test]
@@ -643,29 +597,16 @@ mod tests {
 
     #[test]
     fn explore_tags_its_input_and_passes_it_on_elsewhere() {
-        let (mut session, receiver, _) = session();
+        let (mut session, receiver) = test_session(true, Arc::default());
 
         session.run_entry(EntryId(1), "[[a]; [{b: 1}]] | explore --tail --index");
-        let shown: Vec<EngineEvent> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        let shown = events(&receiver);
         session.run_entry(EntryId(2), "[1 2] | explore | length");
-        let piped: Vec<EngineEvent> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        let piped = events(&receiver);
         session.run_entry(EntryId(3), "[1] | explore --peek");
-        let peeked: Vec<EngineEvent> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        let peeked = events(&receiver);
 
-        let table = shown
-            .iter()
-            .find_map(|event| match event {
-                EngineEvent::Block {
-                    block:
-                        Block {
-                            body: Body::Table(table),
-                            ..
-                        },
-                    ..
-                } => Some(table),
-                _ => None,
-            })
-            .expect("a table");
+        let table = tables(&shown)[0];
         assert_eq!(
             ExploreRequest::from_metadata(table.metadata.as_deref()),
             Some(ExploreRequest { tail: true })

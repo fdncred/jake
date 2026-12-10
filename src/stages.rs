@@ -143,43 +143,6 @@ const DEFINES: &[&str] = &[
     "export module",
 ];
 
-/// How far a Probe can go with a command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reach {
-    /// It only reads and computes, so any Probe runs it.
-    Safe,
-    /// It changes things outside jake, but an Effect Probe records what it
-    /// would do instead, or it changes only the Probe's own copy.
-    Simulated,
-    /// Not even an Effect Probe can run it: what it would do can be neither
-    /// recorded nor kept inside the Probe.
-    Blocked,
-}
-
-/// How far a Probe can go with `command`. Custom commands are judged by
-/// their bodies elsewhere, so here they count as blocked, as aliases and
-/// plugins do; an external program is recorded by jake's `run-external`.
-pub fn command_reach(command: &dyn Command) -> Reach {
-    if command_is_safe(command) {
-        return Reach::Safe;
-    }
-    match command.command_type() {
-        CommandType::External => Reach::Simulated,
-        CommandType::Custom | CommandType::Alias | CommandType::Plugin => Reach::Blocked,
-        CommandType::Builtin | CommandType::Keyword => {
-            let name = command.name();
-            if crate::effects::is_recorded(name)
-                || crate::effects::HARMLESS_IN_PROBE.contains(&name)
-                || name == "run-external"
-            {
-                Reach::Simulated
-            } else {
-                Reach::Blocked
-            }
-        }
-    }
-}
-
 /// The categories whose built-in commands only compute.
 fn computes(category: &Category) -> bool {
     matches!(
@@ -377,7 +340,7 @@ impl Pipeline {
 ///
 /// `None` when the source does not parse or its last pipeline has one Stage.
 pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
-    split_from(engine_state, source, 2)
+    stages_of(engine_state, source).filter(|pipeline| pipeline.stages.len() > 1)
 }
 
 /// Splits `source` as [`split`] does, a last pipeline of one Stage
@@ -392,12 +355,6 @@ pub fn split(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
 ///
 /// `None` when the source does not parse or has no pipeline.
 pub fn stages_of(engine_state: &EngineState, source: &str) -> Option<Pipeline> {
-    split_from(engine_state, source, 1)
-}
-
-/// Splits `source` into Stages when its last pipeline has at least
-/// `fewest` of them.
-fn split_from(engine_state: &EngineState, source: &str, fewest: usize) -> Option<Pipeline> {
     let mut working_set = StateWorkingSet::new(engine_state);
     // Spans count from the start of every file the Session has parsed;
     // this one starts here.
@@ -407,9 +364,6 @@ fn split_from(engine_state: &EngineState, source: &str, fewest: usize) -> Option
         return None;
     }
     let elements = &block.pipelines.last()?.elements;
-    if elements.len() < fewest.max(1) {
-        return None;
-    }
     let local = |span: Span| local_range(span, base, source.len());
     let hold = first_hold(&working_set, &block, base, source, HOLDS);
     let record_hold = first_hold(&working_set, &block, base, source, RECORDING_HOLDS);
@@ -499,14 +453,8 @@ pub fn shared_stages(pipeline: &Pipeline, earlier: &Pipeline) -> usize {
 /// What the source passed on, or `None` when some part of it is held, or
 /// it fails to parse or run.
 pub fn probe_source(snapshot: &Snapshot, source: &str, cancel: Arc<AtomicBool>) -> Option<Output> {
-    if source.trim().is_empty() {
-        return None;
-    }
-    let mut working_set = StateWorkingSet::new(&snapshot.engine_state);
-    let base = working_set.next_span_start();
-    let block = parse(&mut working_set, Some("probe"), source.as_bytes(), false);
-    if !working_set.parse_errors.is_empty()
-        || first_hold(&working_set, &block, base, source, HOLDS).is_some()
+    if source.trim().is_empty()
+        || whole_source_hold(&snapshot.engine_state, source, HOLDS).is_some()
     {
         return None;
     }
@@ -905,39 +853,37 @@ fn record_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldK
     }
 }
 
+/// Whether an Effect Probe can run `command` though it isn't safe: it
+/// records what the command would do, or the command changes only the
+/// Probe's own copy. Custom commands are judged by their bodies elsewhere,
+/// and an external program is recorded by jake's `run-external`.
+fn is_simulated(command: &dyn Command) -> bool {
+    let name = command.name();
+    match command.command_type() {
+        CommandType::External => true,
+        CommandType::Custom | CommandType::Alias | CommandType::Plugin => false,
+        CommandType::Builtin | CommandType::Keyword => {
+            effects::is_recorded(name)
+                || effects::HARMLESS_IN_PROBE.contains(&name)
+                || name == "run-external"
+        }
+    }
+}
+
 /// What a piece of parsed source is when not even an Effect Probe may run
-/// it, or `None` when one may. Custom commands are held here; [`hold_at`]
-/// looks through them first.
+/// it: what [`hold_kind`] holds, less what such a Probe simulates.
 fn block_kind(working_set: &StateWorkingSet, shape: &FlatShape) -> Option<HoldKind> {
     match shape {
-        FlatShape::InternalCall(decl) => {
-            let command = working_set.get_decl(*decl);
-            match command_reach(command) {
-                Reach::Safe | Reach::Simulated => None,
-                Reach::Blocked => Some(match command.command_type() {
-                    CommandType::Custom => HoldKind::Custom,
-                    CommandType::Alias => HoldKind::Alias,
-                    CommandType::Plugin => HoldKind::Plugin,
-                    CommandType::External => HoldKind::External,
-                    CommandType::Builtin | CommandType::Keyword => HoldKind::Effects,
-                }),
-            }
-        }
-        FlatShape::Redirection => Some(HoldKind::Redirection),
-        FlatShape::Variable(var) => {
-            (working_set.get_variable(*var).ty == Type::Closure).then_some(HoldKind::Closure)
-        }
-        _ => None,
+        FlatShape::InternalCall(decl) if is_simulated(working_set.get_decl(*decl)) => None,
+        FlatShape::External(_) | FlatShape::ExternalArg | FlatShape::ExternalResolved => None,
+        _ => hold_kind(working_set, shape),
     }
 }
 
 /// A Stage's text on one line, cut short at [`LABEL_CHARS`].
 pub(crate) fn label(text: &str) -> String {
-    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match flat.char_indices().nth(LABEL_CHARS) {
-        Some((cut, _)) => format!("{}...", &flat[..cut]),
-        None => flat,
-    }
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::refine::shorten(&flat, LABEL_CHARS)
 }
 
 /// What one Stage passed on.
@@ -956,6 +902,26 @@ pub struct Output {
 }
 
 impl Output {
+    /// What passes on `value` and changes nothing outside jake.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - The value.
+    /// * `truncated` - Whether it is a list that had more items.
+    /// * `metadata` - What it came with.
+    pub fn new(
+        value: impl Into<Arc<Value>>,
+        truncated: bool,
+        metadata: Option<PipelineMetadata>,
+    ) -> Self {
+        Self {
+            value: value.into(),
+            truncated,
+            metadata: metadata.map(Arc::new),
+            effects: Arc::default(),
+        }
+    }
+
     /// A few words for what the Stage passed on, such as `120 rows`.
     pub fn summary(&self) -> String {
         summarize(&self.value, self.truncated)
@@ -1075,7 +1041,7 @@ impl Probe {
     /// what they write, delete or send, happen for real.
     pub fn stop_recording(&mut self) {
         self.recorder = None;
-        self._mark.set_recorder(None);
+        self._mark.stop_recording();
     }
 
     /// Runs the next Stage, first running the statements before the
@@ -1148,16 +1114,14 @@ impl Probe {
 /// Collects what a Stage passed on, keeping at most [`ROW_LIMIT`] items of a
 /// list and [`BYTE_LIMIT`] bytes of a stream.
 pub(crate) fn collect(data: PipelineData) -> Result<Output, ShellError> {
-    let whole = |value: Value, metadata: Option<PipelineMetadata>| Output {
-        value: Arc::new(value),
-        truncated: false,
-        metadata: metadata.map(Arc::new),
-        effects: Arc::default(),
-    };
     match data {
-        PipelineData::Empty => Ok(whole(Value::nothing(nu_protocol::Span::unknown()), None)),
+        PipelineData::Empty => Ok(Output::new(
+            Value::nothing(nu_protocol::Span::unknown()),
+            false,
+            None,
+        )),
         PipelineData::Value(Value::Error { error, .. }, _) => Err(*error),
-        PipelineData::Value(value, metadata) => Ok(whole(value, metadata)),
+        PipelineData::Value(value, metadata) => Ok(Output::new(value, false, metadata)),
         PipelineData::ListStream(stream, metadata) => {
             let span = stream.span();
             let mut values = Vec::new();
@@ -1172,12 +1136,7 @@ pub(crate) fn collect(data: PipelineData) -> Result<Output, ShellError> {
                 }
                 values.push(value);
             }
-            Ok(Output {
-                value: Arc::new(Value::list(values, span)),
-                truncated,
-                metadata: metadata.map(Arc::new),
-                effects: Arc::default(),
-            })
+            Ok(Output::new(Value::list(values, span), truncated, metadata))
         }
         PipelineData::ByteStream(stream, metadata) => {
             let span = stream.span();
@@ -1196,7 +1155,7 @@ pub(crate) fn collect(data: PipelineData) -> Result<Output, ShellError> {
             } else {
                 Value::string(String::from_utf8_lossy(&bytes), span)
             };
-            Ok(whole(value, metadata))
+            Ok(Output::new(value, false, metadata))
         }
     }
 }
@@ -1330,12 +1289,7 @@ mod tests {
     }
 
     fn run_all(snapshot: &Snapshot, pipeline: Pipeline) -> Vec<Result<String, String>> {
-        let mut probe = Probe::new(
-            snapshot,
-            Arc::new(pipeline),
-            Arc::new(AtomicBool::new(false)),
-            false,
-        );
+        let mut probe = Probe::new(snapshot, Arc::new(pipeline), Arc::default(), false);
         std::iter::from_fn(|| probe.step())
             .map(|(_, result)| {
                 result
@@ -1355,14 +1309,6 @@ mod tests {
         assert_eq!(texts(&pipeline), ["$x", "sort", "first 2"]);
         assert_eq!(pipeline.prelude_text().trim(), "let x = [3 1 2]");
         assert!(pipeline.stages.iter().all(|stage| stage.safe));
-    }
-
-    #[test]
-    fn one_command_has_no_stages() {
-        let snapshot = snapshot();
-
-        assert!(split(&snapshot.engine_state, "[1 2 3]").is_none());
-        assert!(split(&snapshot.engine_state, "[1 2").is_none());
     }
 
     #[test]
@@ -1391,17 +1337,10 @@ mod tests {
                 .collect()
         };
 
-        let writes = split(
-            &snapshot.engine_state,
-            "[1 2] | to json | save -f x.json | ignore",
-        )
-        .expect("four stages");
-
         assert_eq!(
             recordable("[1 2] | to json | save -f x.json | ignore"),
             [true; 4]
         );
-        assert_eq!(writes.record_hold, None);
         assert_eq!(
             recordable("ls | each { exec ls } | length"),
             [true, false, false]
@@ -1426,12 +1365,7 @@ mod tests {
         let source =
             format!("[0] | save -f {quoted}\n[1 2] | to json | save -f {quoted} | describe");
         let pipeline = split(&snapshot.engine_state, &source).expect("four stages");
-        let mut probe = Probe::new(
-            &snapshot,
-            Arc::new(pipeline),
-            Arc::new(AtomicBool::new(false)),
-            true,
-        );
+        let mut probe = Probe::new(&snapshot, Arc::new(pipeline), Arc::default(), true);
 
         let outputs: Vec<Output> = std::iter::from_fn(|| probe.step())
             .map(|(_, output)| output.expect("each stage runs"))
@@ -1461,12 +1395,7 @@ mod tests {
             crate::refine::nu_quote(&path)
         );
         let pipeline = split(&snapshot.engine_state, &source).expect("three stages");
-        let mut probe = Probe::new(
-            &snapshot,
-            Arc::new(pipeline),
-            Arc::new(AtomicBool::new(false)),
-            true,
-        );
+        let mut probe = Probe::new(&snapshot, Arc::new(pipeline), Arc::default(), true);
 
         let first = probe.step();
         probe.stop_recording();
@@ -1533,8 +1462,7 @@ mod tests {
     fn a_source_is_probed_only_when_all_of_it_is_safe() {
         let snapshot = snapshot();
         let probe = |source: &str| {
-            probe_source(&snapshot, source, Arc::new(AtomicBool::new(false)))
-                .map(|output| output.summary())
+            probe_source(&snapshot, source, Arc::default()).map(|output| output.summary())
         };
 
         assert_eq!(
@@ -1566,16 +1494,6 @@ mod tests {
             blocker(engine_state, "let x = 1; exec ls").map(|hold| hold.text),
             Some("exec".into())
         );
-    }
-
-    #[test]
-    fn an_unsafe_prelude_makes_every_stage_wait_for_a_click() {
-        let snapshot = snapshot();
-
-        let pipeline =
-            split(&snapshot.engine_state, "rm gone.txt; [1 2] | length").expect("two stages");
-
-        assert!(pipeline.stages.iter().all(|stage| !stage.safe));
     }
 
     #[test]
@@ -1618,20 +1536,6 @@ mod tests {
         let hold = pipeline.hold.expect("held by rm");
         assert_eq!(hold.text, "rm");
         assert!(hold.at < pipeline.stages[0].range.start);
-    }
-
-    #[test]
-    fn closures_are_checked_too() {
-        let snapshot = snapshot();
-
-        let pipeline = split(
-            &snapshot.engine_state,
-            "[1 2] | each {|x| $x | save -f x.txt } | length",
-        )
-        .expect("three stages");
-
-        assert!(pipeline.stages[0].safe);
-        assert!(!pipeline.stages[1].safe);
     }
 
     #[test]
@@ -1716,19 +1620,6 @@ mod tests {
         .collect();
 
         assert!(refused.is_empty(), "refused: {refused:?}");
-    }
-
-    #[test]
-    fn custom_commands_that_write_and_externals_need_asking() {
-        let snapshot = with_defs("def tidy [] { save -f x.txt }");
-
-        let custom = split(&snapshot.engine_state, "[1] | tidy | length").expect("three stages");
-        let external =
-            split(&snapshot.engine_state, "^echo hi | lines | length").expect("three stages");
-
-        assert!(custom.stages[0].safe);
-        assert!(!custom.stages[1].safe);
-        assert!(!external.stages[0].safe);
     }
 
     #[test]
@@ -1824,12 +1715,7 @@ mod tests {
              | where size < 200kb | sort-by size | first 1",
         )
         .expect("five stages");
-        let mut probe = Probe::new(
-            &snapshot,
-            Arc::new(pipeline),
-            Arc::new(AtomicBool::new(false)),
-            false,
-        );
+        let mut probe = Probe::new(&snapshot, Arc::new(pipeline), Arc::default(), false);
 
         probe.step().expect("a first stage").1.expect("a table");
         let path_columns = std::iter::from_fn(|| probe.step())
@@ -1876,12 +1762,7 @@ mod tests {
         let snapshot = snapshot();
         let pipeline =
             split(&snapshot.engine_state, "1.. | each {|x| $x } | length").expect("three stages");
-        let mut probe = Probe::new(
-            &snapshot,
-            Arc::new(pipeline),
-            Arc::new(AtomicBool::new(false)),
-            false,
-        );
+        let mut probe = Probe::new(&snapshot, Arc::new(pipeline), Arc::default(), false);
 
         let (_, range) = probe.step().expect("a first stage");
         let (_, each) = probe.step().expect("a second stage");

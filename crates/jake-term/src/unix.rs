@@ -168,7 +168,7 @@ fn spawn_on(cmd: Command, slave: &OwnedFd) -> Result<(Child, Option<StdinFeed>),
         Stdin::Pipe(source) => {
             let (reader, pipe) = io::pipe().map_err(TermError::Pipe)?;
             command.stdin(reader);
-            Some(StdinFeed::new(source, pipe))
+            Some(StdinFeed { source, pipe })
         }
     };
     let slave_fd = slave.as_raw_fd();
@@ -209,7 +209,7 @@ fn reap(shared: &Shared, mut child: Child, exit_signal: PipeWriter) {
 /// until its output has been read. So once the exit is signalled, everything it wrote has been
 /// read, and the copy is closed so the master can reach EOF.
 fn read_output(shared: &Shared, slave: OwnedFd, exit_signal: &PipeReader) {
-    let master = &shared.process().master;
+    let master = &shared.process.master;
     // `vec![0; n]` allocates the buffer on the heap once, instead of 64 KiB of stack.
     let mut buffer = vec![0; READ_CHUNK];
     // `Option` lets the descriptor be closed mid-loop by taking it out (`take` + `drop`).

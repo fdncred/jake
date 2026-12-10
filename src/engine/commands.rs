@@ -14,7 +14,7 @@ use nu_protocol::engine::StateWorkingSet;
 use nu_protocol::shell_error::generic::GenericError;
 use nu_protocol::{OutDest, PipelineMetadata};
 
-use super::{Bridge, EngineEvent};
+use super::{Bridge, EngineEvent, wraps_nushell};
 use crate::chart::{ChartKind, ChartRequest};
 use crate::format::{Formatter, base_value};
 use crate::model::{Block, Body, Line, TableRequest};
@@ -33,42 +33,34 @@ pub(crate) const UNLIMITED_WIDTH: i64 = 1_000_000;
 /// Fails when one of nushell's own commands is missing, which would mean a
 /// nushell version jake was not built for.
 pub(crate) fn add_jake_commands(engine_state: &mut EngineState, bridge: Arc<Bridge>) -> Result<()> {
-    let print = original(engine_state, "print")?;
-    let clear = original(engine_state, "clear")?;
-    let term_size = original(engine_state, "term size")?;
-    let table = original(engine_state, "table")?;
-    let external = original(engine_state, "run-external")?;
-    let input = original(engine_state, "input")?;
-    let input_list = original(engine_state, "input list")?;
-
     let mut working_set = StateWorkingSet::new(engine_state);
     working_set.add_decl(Box::new(Print {
-        inner: print,
+        inner: original(engine_state, "print")?,
         bridge: bridge.clone(),
     }));
     working_set.add_decl(Box::new(Clear {
-        inner: clear,
+        inner: original(engine_state, "clear")?,
         bridge: bridge.clone(),
     }));
     working_set.add_decl(Box::new(TermSize {
-        inner: term_size,
+        inner: original(engine_state, "term size")?,
         bridge: bridge.clone(),
     }));
     working_set.add_decl(Box::new(Table {
-        inner: table,
+        inner: original(engine_state, "table")?,
         bridge: bridge.clone(),
     }));
     working_set.add_decl(Box::new(super::ask::Input {
-        inner: input,
+        inner: original(engine_state, "input")?,
         bridge: bridge.clone(),
     }));
     working_set.add_decl(Box::new(super::ask::InputList {
-        inner: input_list,
+        inner: original(engine_state, "input list")?,
         bridge: bridge.clone(),
     }));
     working_set.add_decl(Box::new(super::ask::Explore));
     working_set.add_decl(Box::new(super::run::External {
-        inner: external,
+        inner: original(engine_state, "run-external")?,
         bridge,
     }));
     working_set.add_decl(Box::new(Chart));
@@ -97,29 +89,7 @@ struct Print {
 }
 
 impl Command for Print {
-    fn name(&self) -> &str {
-        self.inner.name()
-    }
-
-    fn signature(&self) -> Signature {
-        self.inner.signature()
-    }
-
-    fn description(&self) -> &str {
-        self.inner.description()
-    }
-
-    fn extra_description(&self) -> &str {
-        self.inner.extra_description()
-    }
-
-    fn search_terms(&self) -> Vec<&str> {
-        self.inner.search_terms()
-    }
-
-    fn examples(&self) -> Vec<Example<'_>> {
-        self.inner.examples()
-    }
+    wraps_nushell!();
 
     fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
         self.inner.pipe_redirection()
@@ -138,11 +108,7 @@ impl Command for Print {
         }
         let metadata = input.metadata_ref().cloned();
         let values = if args.is_empty() {
-            if input.is_nothing() {
-                Vec::new()
-            } else {
-                vec![input.into_value(call.head)?]
-            }
+            vec![input.into_value(call.head)?]
         } else {
             args
         };
@@ -222,10 +188,6 @@ impl Command for Clear {
         self.inner.search_terms()
     }
 
-    fn examples(&self) -> Vec<Example<'_>> {
-        Vec::new()
-    }
-
     fn run(
         &self,
         engine_state: &EngineState,
@@ -264,10 +226,6 @@ impl Command for TermSize {
         self.inner.search_terms()
     }
 
-    fn examples(&self) -> Vec<Example<'_>> {
-        Vec::new()
-    }
-
     fn run(
         &self,
         engine_state: &EngineState,
@@ -298,29 +256,7 @@ struct Table {
 }
 
 impl Command for Table {
-    fn name(&self) -> &str {
-        self.inner.name()
-    }
-
-    fn signature(&self) -> Signature {
-        self.inner.signature()
-    }
-
-    fn description(&self) -> &str {
-        self.inner.description()
-    }
-
-    fn extra_description(&self) -> &str {
-        self.inner.extra_description()
-    }
-
-    fn search_terms(&self) -> Vec<&str> {
-        self.inner.search_terms()
-    }
-
-    fn examples(&self) -> Vec<Example<'_>> {
-        self.inner.examples()
-    }
+    wraps_nushell!();
 
     fn run(
         &self,

@@ -1,0 +1,27 @@
+# Who to call when the shelves run low.
+currency = "EUR"
+free_delivery_over = 500
+
+[[suppliers]]
+name = "Nordic Desks"
+email = "orders@nordic-desks.example"
+lead_days = 21
+items = ["standing desk", "office chair"]
+
+[[suppliers]]
+name = "Lumen and Sons"
+email = "sales@lumen.example"
+lead_days = 7
+items = ["desk lamp", "floor lamp"]
+
+[[suppliers]]
+name = "Tidy Cables"
+email = "hello@tidy-cables.example"
+lead_days = 10
+items = ["monitor arm", "cable tray"]
+
+[[suppliers]]
+name = "Pixel Parts"
+email = "trade@pixel-parts.example"
+lead_days = 14
+items = ["webcam", "keyboard"]

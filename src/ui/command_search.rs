@@ -11,9 +11,10 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, uniform_list,
 };
+use nucleo_matcher::pattern::CaseMatching;
 
 use super::{Look, MonoText as _};
-use crate::ask::{Case, Choices};
+use crate::ask::Choices;
 use crate::help::Command;
 
 /// How wide the search is.
@@ -81,7 +82,9 @@ impl CommandSearch {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let filter = self.field.read(cx).value();
-        self.shown = self.names.matching(filter.trim(), Case::Smart, false);
+        self.shown = self
+            .names
+            .matching(filter.trim(), CaseMatching::Smart, false);
         self.cursor = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
@@ -89,12 +92,8 @@ impl CommandSearch {
 
     /// Chooses the command on row `row` of what is shown.
     fn choose(&mut self, row: usize, cx: &mut Context<Self>) {
-        if let Some(command) = self
-            .shown
-            .get(row)
-            .and_then(|&index| self.commands.get(index))
-        {
-            cx.emit(SearchEvent::Chosen(command.name.clone()));
+        if let Some(&index) = self.shown.get(row) {
+            cx.emit(SearchEvent::Chosen(self.commands[index].name.clone()));
         }
     }
 

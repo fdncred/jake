@@ -9,10 +9,9 @@ use std::cmp::Reverse;
 use nu_protocol::{Span, Value};
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
-use unicode_width::UnicodeWidthStr;
 
-/// The space between the columns of a table's choices.
-const COLUMN_GAP: usize = 2;
+use crate::copy;
+use crate::model::Align;
 
 /// A question an Entry asks while it runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,28 +71,6 @@ impl LineQuestion {
     }
 }
 
-/// How a typed filter treats letter case.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Case {
-    /// Exact unless the filter has no capitals.
-    #[default]
-    Smart,
-    /// Always exact.
-    Sensitive,
-    /// Never exact.
-    Insensitive,
-}
-
-impl Case {
-    fn matching(self) -> CaseMatching {
-        match self {
-            Self::Smart => CaseMatching::Smart,
-            Self::Sensitive => CaseMatching::Respect,
-            Self::Insensitive => CaseMatching::Ignore,
-        }
-    }
-}
-
 /// What `input list` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickQuestion {
@@ -106,7 +83,7 @@ pub struct PickQuestion {
     /// Whether a typed filter narrows the choices.
     pub fuzzy: bool,
     /// How the filter treats letter case.
-    pub case: Case,
+    pub case: CaseMatching,
     /// Whether the filter matches each column on its own.
     pub per_column: bool,
     /// Whether the line counting the choices shows.
@@ -146,7 +123,12 @@ impl Choices {
     pub fn new(columns: Vec<String>, rows: Vec<Vec<String>>) -> Self {
         let rows: Vec<Vec<String>> = rows
             .into_iter()
-            .map(|cells| cells.into_iter().map(one_line).collect())
+            .map(|cells| {
+                cells
+                    .iter()
+                    .map(|cell| cell.replace(['\n', '\r', '\t'], " "))
+                    .collect()
+            })
             .collect();
         let joined = if columns.is_empty() {
             Vec::new()
@@ -170,26 +152,17 @@ impl Choices {
         self.rows.is_empty()
     }
 
-    /// The text the filter matches for a choice.
-    fn name(&self, row: usize) -> &str {
-        match self.joined.get(row) {
-            Some(joined) => joined,
-            None => self.rows[row].first().map_or("", String::as_str),
-        }
-    }
-
-    /// A choice's text, its cells joined, as the Ask Block says once it
-    /// is answered.
+    /// A choice's text, its cells joined, as the filter matches it and the
+    /// Ask Block says once it is answered.
     ///
     /// # Arguments
     ///
     /// * `row` - The choice.
     pub fn text(&self, row: usize) -> &str {
-        if row < self.rows.len() {
-            self.name(row)
-        } else {
-            ""
-        }
+        self.joined
+            .get(row)
+            .or_else(|| self.rows.get(row)?.first())
+            .map_or("", String::as_str)
     }
 
     /// The choices as aligned lines, with column names above a table's.
@@ -200,46 +173,14 @@ impl Choices {
                 lines: self.rows.iter().map(|cells| cells.join(" ")).collect(),
             };
         }
-        let widths: Vec<usize> = self
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(column, name)| {
-                self.rows
-                    .iter()
-                    .filter_map(|cells| cells.get(column))
-                    .map(|cell| cell.width())
-                    .chain([name.width()])
-                    .max()
-                    .unwrap_or(0)
-            })
+        let rows: Vec<Vec<&str>> = std::iter::once(&self.columns)
+            .chain(&self.rows)
+            .map(|cells| cells.iter().map(String::as_str).collect())
             .collect();
-        let line = |cells: &mut dyn Iterator<Item = &str>| -> String {
-            let mut line = String::new();
-            for (column, (cell, width)) in cells.zip(&widths).enumerate() {
-                if column > 0 {
-                    line.push_str(&" ".repeat(COLUMN_GAP));
-                }
-                line.push_str(cell);
-                line.push_str(&" ".repeat(width.saturating_sub(cell.width())));
-            }
-            line.truncate(line.trim_end().len());
-            line
-        };
+        let mut lines = copy::padded(&rows, |_| Align::Left).into_iter();
         Aligned {
-            header: Some(line(&mut self.columns.iter().map(String::as_str))),
-            lines: self
-                .rows
-                .iter()
-                .map(|cells| {
-                    let mut padded = cells
-                        .iter()
-                        .map(String::as_str)
-                        .chain(std::iter::repeat(""))
-                        .take(self.columns.len());
-                    line(&mut padded)
-                })
-                .collect(),
+            header: lines.next(),
+            lines: lines.collect(),
         }
     }
 
@@ -256,17 +197,11 @@ impl Choices {
     /// # Returns
     ///
     /// The kept choices' indexes.
-    pub fn matching(&self, filter: &str, case: Case, per_column: bool) -> Vec<usize> {
+    pub fn matching(&self, filter: &str, case: CaseMatching, per_column: bool) -> Vec<usize> {
         if filter.is_empty() {
             return (0..self.rows.len()).collect();
         }
-        let atom = Atom::new(
-            filter,
-            case.matching(),
-            Normalization::Smart,
-            AtomKind::Fuzzy,
-            false,
-        );
+        let atom = Atom::new(filter, case, Normalization::Smart, AtomKind::Fuzzy, false);
         let mut matcher = Matcher::new(Config::DEFAULT);
         let mut buffer = Vec::new();
         let mut score = |text: &str| atom.score(Utf32Str::new(text, &mut buffer), &mut matcher);
@@ -275,7 +210,7 @@ impl Choices {
                 let best = if per_column && !self.columns.is_empty() {
                     self.rows[row].iter().filter_map(|cell| score(cell)).max()
                 } else {
-                    score(self.name(row))
+                    score(self.text(row))
                 };
                 best.map(|best| (row, best))
             })
@@ -283,15 +218,6 @@ impl Choices {
         // A stable sort, so equal matches keep their order.
         scored.sort_by_key(|&(_, score)| Reverse(score));
         scored.into_iter().map(|(row, _)| row).collect()
-    }
-}
-
-/// A cell's text on one line.
-fn one_line(text: String) -> String {
-    if text.contains(['\n', '\r', '\t']) {
-        text.replace(['\n', '\r', '\t'], " ")
-    } else {
-        text
     }
 }
 
@@ -320,7 +246,7 @@ pub enum Answer {
 ///
 /// The picked value, a list of them, or nothing when cancelled.
 pub fn picked_value(
-    values: Vec<Value>,
+    values: &[Value],
     picked: Option<&[usize]>,
     multi: bool,
     index: bool,
@@ -329,26 +255,13 @@ pub fn picked_value(
     let Some(picked) = picked else {
         return Value::nothing(span);
     };
-    let as_index = |row: usize| Value::int(i64::try_from(row).unwrap_or(i64::MAX), span);
-    match (multi, index) {
-        (true, true) => Value::list(picked.iter().copied().map(as_index).collect(), span),
-        (true, false) => {
-            let mut slots: Vec<Option<Value>> = values.into_iter().map(Some).collect();
-            Value::list(
-                picked
-                    .iter()
-                    .filter_map(|&row| slots.get_mut(row).and_then(Option::take))
-                    .collect(),
-                span,
-            )
-        }
-        (false, true) => picked
-            .first()
-            .map_or_else(|| Value::nothing(span), |&row| as_index(row)),
-        (false, false) => picked
-            .first()
-            .and_then(|&row| values.into_iter().nth(row))
-            .unwrap_or_else(|| Value::nothing(span)),
+    let mut picks = picked.iter().filter_map(|&row| match index {
+        true => Some(Value::int(i64::try_from(row).unwrap_or(i64::MAX), span)),
+        false => values.get(row).cloned(),
+    });
+    match multi {
+        true => Value::list(picks.collect(), span),
+        false => picks.next().unwrap_or_else(|| Value::nothing(span)),
     }
 }
 
@@ -434,14 +347,14 @@ mod tests {
     fn an_empty_filter_keeps_everything_in_order() {
         let choices = list(&["b", "a"]);
 
-        assert_eq!(choices.matching("", Case::Smart, false), [0, 1]);
+        assert_eq!(choices.matching("", CaseMatching::Smart, false), [0, 1]);
     }
 
     #[test]
     fn the_filter_keeps_matches_best_first() {
         let choices = list(&["m_a_i_n", "README.md", "main"]);
 
-        let kept = choices.matching("main", Case::Smart, false);
+        let kept = choices.matching("main", CaseMatching::Smart, false);
 
         assert_eq!(kept, [2, 0]);
     }
@@ -450,10 +363,16 @@ mod tests {
     fn smart_case_is_exact_only_with_capitals() {
         let choices = list(&["Apple", "apple"]);
 
-        assert_eq!(choices.matching("apple", Case::Smart, false).len(), 2);
-        assert_eq!(choices.matching("Apple", Case::Smart, false), [0]);
-        assert_eq!(choices.matching("apple", Case::Sensitive, false), [1]);
-        assert_eq!(choices.matching("APPLE", Case::Insensitive, false).len(), 2);
+        assert_eq!(
+            choices.matching("apple", CaseMatching::Smart, false).len(),
+            2
+        );
+        assert_eq!(choices.matching("Apple", CaseMatching::Smart, false), [0]);
+        assert_eq!(choices.matching("apple", CaseMatching::Respect, false), [1]);
+        assert_eq!(
+            choices.matching("APPLE", CaseMatching::Ignore, false).len(),
+            2
+        );
     }
 
     #[test]
@@ -463,8 +382,11 @@ mod tests {
             vec![strings(&["ab", "cd"]), strings(&["abcd", "x"])],
         );
 
-        assert_eq!(choices.matching("abcd", Case::Smart, false).len(), 2);
-        assert_eq!(choices.matching("abcd", Case::Smart, true), [1]);
+        assert_eq!(
+            choices.matching("abcd", CaseMatching::Smart, false).len(),
+            2
+        );
+        assert_eq!(choices.matching("abcd", CaseMatching::Smart, true), [1]);
     }
 
     #[test]
@@ -472,11 +394,11 @@ mod tests {
         let span = Span::test_data();
         let values = || vec![Value::test_string("a"), Value::test_string("b")];
 
-        let one = picked_value(values(), Some(&[1]), false, false, span);
-        let index = picked_value(values(), Some(&[1]), false, true, span);
-        let several = picked_value(values(), Some(&[1, 0]), true, false, span);
-        let indexes = picked_value(values(), Some(&[0, 1]), true, true, span);
-        let none = picked_value(values(), None, true, false, span);
+        let one = picked_value(&values(), Some(&[1]), false, false, span);
+        let index = picked_value(&values(), Some(&[1]), false, true, span);
+        let several = picked_value(&values(), Some(&[1, 0]), true, false, span);
+        let indexes = picked_value(&values(), Some(&[0, 1]), true, true, span);
+        let none = picked_value(&values(), None, true, false, span);
 
         assert_eq!(one, Value::test_string("b"));
         assert_eq!(index, Value::test_int(1));

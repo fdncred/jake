@@ -142,8 +142,6 @@ pub struct FrameBox {
     pub rect: Rect,
     /// What heads it.
     pub title: String,
-    /// How many frames it is inside.
-    pub depth: usize,
 }
 
 /// A declaration with nothing to step through, such as `use std/log`.
@@ -233,7 +231,6 @@ pub fn layout(script: &Script, font_size: f32) -> Graph {
         name_char: font_size * NAME_SCALE * CHAR_WIDTH,
         detail_char: font_size * DETAIL_SCALE * CHAR_WIDTH,
         graph: Graph::default(),
-        depth: 0,
         pills: HashMap::new(),
         defines: HashMap::new(),
     };
@@ -254,8 +251,6 @@ struct Layout<'a> {
     /// How wide a character of small text is.
     detail_char: f32,
     graph: Graph,
-    /// How many frames the items being laid out are inside.
-    depth: usize,
     /// Each variable's pill, by the variable's id.
     pills: HashMap<usize, Rect>,
     /// Each `def`'s frame, by the id of the command it defines.
@@ -391,11 +386,8 @@ impl Layout<'_> {
         self.graph.frames.push(FrameBox {
             rect: Rect::default(),
             title: frame.title.clone(),
-            depth: self.depth,
         });
-        self.depth += 1;
         let (width, height) = self.items(&frame.items, x + FRAME_PADDING, top + FRAME_TITLE);
-        self.depth -= 1;
         let rect = Rect {
             x,
             y: top,
@@ -640,7 +632,6 @@ mod tests {
         assert_eq!(titles, ["def main []", "if true", "else", "for x in [1 2]"]);
         for inner in &graph.frames[1..] {
             assert!(main.contains(&inner.rect), "{inner:?}");
-            assert_eq!(inner.depth, 1);
         }
         let tops: Vec<f32> = graph.frames[1..].iter().map(|frame| frame.rect.y).collect();
         assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");

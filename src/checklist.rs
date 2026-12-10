@@ -77,18 +77,13 @@ pub fn distinct(items: &[Value], column: Option<&str>) -> Distinct {
     let mut order: Option<Option<Order>> = None;
     for item in items {
         let value = match (column, item) {
-            (None, value) => value,
-            (Some(column), Value::Record { val, .. }) => match val.get(column) {
-                Some(value) => value,
-                None => {
-                    missing += 1;
-                    continue;
-                }
-            },
-            (Some(_), _) => {
-                missing += 1;
-                continue;
-            }
+            (None, value) => Some(value),
+            (Some(column), Value::Record { val, .. }) => val.get(column),
+            (Some(_), _) => None,
+        };
+        let Some(value) = value else {
+            missing += 1;
+            continue;
         };
         let literal = match value {
             // A word needs no quotes in a list, which keeps the code short.
@@ -141,13 +136,9 @@ pub fn distinct(items: &[Value], column: Option<&str>) -> Distinct {
     let ordered = order.flatten().is_some();
     let mut paired: Vec<(Choice, &Value)> = choices.into_iter().zip(firsts).collect();
     if ordered {
-        // Lowest first, as a spreadsheet lists numbers, with null last.
-        paired.sort_by(|(_, a), (_, b)| match (a, b) {
-            (Value::Nothing { .. }, Value::Nothing { .. }) => Ordering::Equal,
-            (Value::Nothing { .. }, _) => Ordering::Greater,
-            (_, Value::Nothing { .. }) => Ordering::Less,
-            (a, b) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
-        });
+        // Lowest first, as a spreadsheet lists numbers; nushell orders null
+        // last.
+        paired.sort_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     } else {
         // A stable sort keeps first appearances in order among equal counts.
         paired.sort_by_key(|(choice, _)| std::cmp::Reverse(choice.count));

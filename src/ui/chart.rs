@@ -2,10 +2,9 @@
 //! a scatter, with menus to change the kind and the columns. The chart reads
 //! the drawn table's rows, so it grows as a stream's rows arrive.
 
-use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::assets::IconName;
 use gpui::component::chart::{BarChart, LineChart};
 use gpui::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui::component::{Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Bounds, Context, Entity, EventEmitter, Hsla, IntoElement, ParentElement, Pixels,
@@ -13,8 +12,8 @@ use gpui::{
     size,
 };
 
-use super::Look;
 use super::table::TableView;
+use super::{Look, icon_button};
 use crate::chart::{self, ChartData, ChartKind, ChartRequest, ChartSpec, Extent};
 use crate::model::{BlockId, Table, ValueKind};
 
@@ -121,11 +120,8 @@ impl ChartView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let this: WeakEntity<Self> = cx.entity().downgrade();
-        Button::new((id, self.id.0))
-            .ghost()
-            .xsmall()
+        icon_button((id, self.id.0), IconName::ChevronDown)
             .label(label)
-            .icon(Icon::new(gpui::assets::IconName::ChevronDown))
             .dropdown_menu(move |menu: PopupMenu, _, _| {
                 items
                     .iter()
@@ -410,10 +406,7 @@ impl Render for ChartView {
                 .child(format!("{rows} {}", if rows == 1 { "row" } else { "rows" }))
                 .children(note)
                 .child(
-                    Button::new(("chart-table", self.id.0))
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(gpui::assets::IconName::LayoutDashboard))
+                    icon_button(("chart-table", self.id.0), IconName::LayoutDashboard)
                         .label("Table")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ChartEvent::ShowTable))),
                 )

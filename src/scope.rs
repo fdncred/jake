@@ -7,8 +7,10 @@ use nu_engine::scope::ScopeData;
 use nu_protocol::engine::{EngineState, Stack};
 use nu_protocol::{Span, Value};
 
-/// Environment variables every Entry sets, which would always be marked.
-const VOLATILE: [&str; 1] = ["CMD_DURATION_MS"];
+use crate::refine::shorten;
+
+/// The environment variable every Entry sets, which would always be marked.
+const VOLATILE: &str = "CMD_DURATION_MS";
 
 /// The most characters of a value an Item shows.
 const PREVIEW_CHARS: usize = 120;
@@ -127,7 +129,11 @@ pub fn items(
             let change = earlier.as_ref().and_then(|earlier| {
                 match earlier.get(&(binding.section, binding.name.clone())) {
                     None => Some(Change::Added),
-                    Some(old) if old != &binding.value && !volatile(&binding) => {
+                    Some(old)
+                        if old != &binding.value
+                            && (binding.section, binding.name.as_str())
+                                != (Section::Environment, VOLATILE) =>
+                    {
                         Some(Change::Changed)
                     }
                     Some(_) => None,
@@ -146,11 +152,6 @@ pub fn items(
             }
         })
         .collect()
-}
-
-/// Whether a binding changes with every Entry.
-fn volatile(binding: &Binding) -> bool {
-    binding.section == Section::Environment && VOLATILE.contains(&binding.name.as_str())
 }
 
 /// Every binding a Session holds, by section.
@@ -215,18 +216,7 @@ fn bindings(engine_state: &EngineState, stack: &Stack) -> Vec<Binding> {
 
 /// `text` on one line, cut to [`PREVIEW_CHARS`] characters.
 fn one_line(text: &str) -> String {
-    let flat: String = text
-        .chars()
-        .take(PREVIEW_CHARS + 1)
-        .map(|character| match character {
-            '\n' | '\r' | '\t' => ' ',
-            other => other,
-        })
-        .collect();
-    match flat.char_indices().nth(PREVIEW_CHARS) {
-        Some((cut, _)) => format!("{}...", &flat[..cut]),
-        None => flat,
-    }
+    shorten(text, PREVIEW_CHARS).replace(['\n', '\r', '\t'], " ")
 }
 
 #[cfg(test)]

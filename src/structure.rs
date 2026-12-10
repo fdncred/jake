@@ -8,42 +8,17 @@ use std::time::{Duration, Instant};
 
 use nu_protocol::engine::EngineState;
 use nu_protocol::{Config, Record, ShellError, Span, Value};
-use nuon::{ToNuonConfig, ToStyle};
 use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 
-use crate::refine::member;
+use crate::refine::{literal, member};
 
 /// How long aligning lists may look for the fewest differences before it
 /// settles for more, which are still right.
 const ALIGN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What became of the value at a path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Change {
-    /// Only the second value has it.
-    Added,
-    /// Only the first value has it.
-    Removed,
-    /// Both have it, and it differs.
-    Changed,
-}
-
-impl Change {
-    /// How the `change` column writes it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Added => "added",
-            Self::Removed => "removed",
-            Self::Changed => "changed",
-        }
-    }
-}
-
 /// One difference between two values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Difference {
-    /// What became of it.
-    pub change: Change,
     /// Where, such as `package[name=serde].version`; empty for the whole
     /// value.
     pub path: String,
@@ -51,6 +26,17 @@ pub struct Difference {
     pub was: Option<Value>,
     /// What the second value holds there.
     pub now: Option<Value>,
+}
+
+impl Difference {
+    /// What became of the value, as the `change` column writes it.
+    fn change(&self) -> &'static str {
+        match (&self.was, &self.now) {
+            (None, _) => "added",
+            (_, None) => "removed",
+            (Some(_), Some(_)) => "changed",
+        }
+    }
 }
 
 /// The differences between `was` and `now`, in the order their paths come.
@@ -102,7 +88,7 @@ pub fn table(found: Vec<Difference>, span: Span) -> Value {
         .into_iter()
         .map(|difference| {
             let mut record = Record::with_capacity(4);
-            record.push("change", Value::string(difference.change.name(), span));
+            record.push("change", Value::string(difference.change(), span));
             record.push("path", Value::string(difference.path, span));
             record.push("was", difference.was.unwrap_or(Value::nothing(span)));
             record.push("now", difference.now.unwrap_or(Value::nothing(span)));
@@ -128,7 +114,6 @@ impl Walker<'_> {
             _ if was == now => Ok(()),
             _ => {
                 self.found.push(Difference {
-                    change: Change::Changed,
                     path,
                     was: Some(was.clone()),
                     now: Some(now.clone()),
@@ -191,12 +176,7 @@ impl Walker<'_> {
             items
                 .iter()
                 .map(|item| {
-                    nuon::to_nuon(
-                        self.engine_state,
-                        item,
-                        ToNuonConfig::default().style(ToStyle::Raw),
-                    )
-                    .unwrap_or_else(|_| item.to_debug_string())
+                    literal(item, self.engine_state).unwrap_or_else(|_| item.to_debug_string())
                 })
                 .collect()
         };
@@ -207,25 +187,8 @@ impl Walker<'_> {
             &new_text,
             Some(self.deadline),
         );
-        for op in ops {
-            let (old_range, new_range) = match op {
-                DiffOp::Equal { .. } => continue,
-                DiffOp::Delete {
-                    old_index, old_len, ..
-                } => (old_index..old_index + old_len, 0..0),
-                DiffOp::Insert {
-                    new_index, new_len, ..
-                } => (0..0, new_index..new_index + new_len),
-                DiffOp::Replace {
-                    old_index,
-                    old_len,
-                    new_index,
-                    new_len,
-                } => (
-                    old_index..old_index + old_len,
-                    new_index..new_index + new_len,
-                ),
-            };
+        for op in ops.iter().filter(|op| !matches!(op, DiffOp::Equal { .. })) {
+            let (old_range, new_range) = (op.old_range(), op.new_range());
             let paired = old_range.len().min(new_range.len());
             for (old, new) in old_range.clone().zip(new_range.clone()) {
                 self.walk(join(path, &new.to_string()), &was[old], &now[new])?;
@@ -288,7 +251,6 @@ fn join(path: &str, step: &str) -> String {
 
 fn added(path: String, now: &Value) -> Difference {
     Difference {
-        change: Change::Added,
         path,
         was: None,
         now: Some(now.clone()),
@@ -297,7 +259,6 @@ fn added(path: String, now: &Value) -> Difference {
 
 fn removed(path: String, was: &Value) -> Difference {
     Difference {
-        change: Change::Removed,
         path,
         was: Some(was.clone()),
         now: None,
@@ -306,6 +267,8 @@ fn removed(path: String, was: &Value) -> Difference {
 
 #[cfg(test)]
 mod tests {
+    use nuon::ToNuonConfig;
+
     use super::*;
 
     fn value(nuon: &str) -> Value {
@@ -331,7 +294,7 @@ mod tests {
         .map(|difference| {
             format!(
                 "{} {} {} {}",
-                difference.change.name(),
+                difference.change(),
                 difference.path,
                 show(difference.was),
                 show(difference.now)

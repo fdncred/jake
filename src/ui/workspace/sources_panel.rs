@@ -35,7 +35,7 @@ impl Workspace {
     pub(super) fn toggle_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sources.take().is_none() {
             self.scope = None;
-            let panel = cx.new(|_| SourcesPanel::new());
+            let panel = cx.new(|_| SourcesPanel::default());
             let subscription = cx.subscribe_in(
                 &panel,
                 window,

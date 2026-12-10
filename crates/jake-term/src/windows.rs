@@ -151,7 +151,7 @@ pub(crate) fn spawn(cmd: Command, size: Size) -> Result<Spawned, TermError> {
         Stdin::Terminal => (None, None),
         Stdin::Pipe(source) => {
             let (reader, pipe) = io::pipe().map_err(TermError::Pipe)?;
-            (Some(reader), Some(StdinFeed::new(source, pipe)))
+            (Some(reader), Some(StdinFeed { source, pipe }))
         }
     };
     let launch = Launch {
@@ -201,7 +201,7 @@ impl Io {
         let started = shared.start_thread("jake-term waiter", move || reap(&waiter, &child));
         if started.is_err() {
             // Nothing will record the exit; end the reader's wait for output at least.
-            shared.process().close_console();
+            shared.process.close_console();
         }
         started
     }
@@ -212,7 +212,7 @@ impl Io {
 fn reap(shared: &Shared, child: &OwnedHandle) {
     let exited = wait(child);
     shared.record_exit(|| exited.and_then(|()| exit_code(child)));
-    shared.process().close_console();
+    shared.process.close_console();
 }
 
 /// Reader thread: hand the console's output to the emulator until the console is closed, then
@@ -226,7 +226,7 @@ fn read_output(shared: &Shared, mut output: PipeReader) {
             Ok(0) => break,
             Ok(count) => {
                 if !std::mem::replace(&mut host_running, true) {
-                    shared.process().resend_size();
+                    shared.process.resend_size();
                 }
                 shared.feed(&buffer[..count]);
             }

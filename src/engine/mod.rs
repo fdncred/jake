@@ -25,10 +25,12 @@ use nu_protocol::engine::{EngineState, Stack};
 use crate::model::{Block, BlockId, Body, Column, EntryId, Line, Row};
 
 pub use ask::Reply;
+pub(crate) use ask::wraps_nushell;
 pub use boot::BootOptions;
 pub(crate) use commands::{show_values, table_lines};
 pub(crate) use run::Detached;
 pub use run::Ending;
+pub(crate) use run::first_error;
 pub(crate) use terminal::to_screen;
 
 /// Stack size for the engine thread. Deeply recursive nushell code needs more
@@ -256,16 +258,10 @@ pub(crate) fn muted<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Whether this thread runs a Probe or a Live rerun, which nobody can
-/// answer a question for.
-pub(crate) fn muted_here() -> bool {
-    MUTED.get()
-}
-
 /// State the engine thread and jake's own commands share: where output goes.
 pub(crate) struct Bridge {
     events: async_channel::Sender<EngineEvent>,
-    current: Mutex<EntryId>,
+    current: AtomicU64,
     next_block: AtomicU64,
     /// The terminal grid an external program gets, packed as cols << 16 | rows.
     grid: AtomicU32,
@@ -317,7 +313,7 @@ impl Bridge {
     fn new(events: async_channel::Sender<EngineEvent>) -> Self {
         Self {
             events,
-            current: Mutex::new(EntryId(0)),
+            current: AtomicU64::new(0),
             next_block: AtomicU64::new(1),
             grid: AtomicU32::new(pack_grid(120, 40)),
             table_width: AtomicU32::new(0),
@@ -337,17 +333,11 @@ impl Bridge {
 
     /// The Entry being evaluated, or `EntryId(0)` during startup.
     pub(crate) fn entry(&self) -> EntryId {
-        *self
-            .current
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        EntryId(self.current.load(Ordering::Relaxed))
     }
 
     fn set_entry(&self, entry: EntryId) {
-        *self
-            .current
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = entry;
+        self.current.store(entry.0, Ordering::Relaxed);
     }
 
     /// A fresh block id.
@@ -464,7 +454,7 @@ impl EngineHandle {
     pub fn set_grid(&self, cols: u16, rows: u16) {
         self.bridge
             .grid
-            .store(pack_grid(cols.max(20), rows.max(5)), Ordering::Relaxed);
+            .store(pack_grid(cols, rows), Ordering::Relaxed);
     }
 
     /// Sets how table Blocks open and how wide `table` draws text, from
@@ -602,13 +592,8 @@ fn start_thread(
                     Request::Eval {
                         entry,
                         source,
-                        history: true,
-                    } => session.run_entry(entry, &source),
-                    Request::Eval {
-                        entry,
-                        source,
-                        history: false,
-                    } => session.rerun_entry(entry, &source),
+                        history,
+                    } => session.evaluate(entry, &source, history),
                     Request::Restore(snapshot) => session.restore(&snapshot),
                     Request::Shutdown => break,
                 }
@@ -621,19 +606,29 @@ fn start_thread(
 /// A Session without the user's config, and the channel it sends events on,
 /// emptied of its startup events.
 #[cfg(test)]
-pub(crate) fn test_snapshot_with_events() -> (Snapshot, async_channel::Receiver<EngineEvent>) {
+fn test_session(
+    load_std_lib: bool,
+    interrupt: Arc<AtomicBool>,
+) -> (run::Session, async_channel::Receiver<EngineEvent>) {
     let (sender, receiver) = async_channel::unbounded();
     let session = run::Session::boot(
         BootOptions {
             load_user_config: false,
-            load_std_lib: true,
+            load_std_lib,
             use_history: false,
         },
-        Arc::new(AtomicBool::new(false)),
+        interrupt,
         Arc::new(Bridge::new(sender)),
     )
     .expect("boot without user config");
     while receiver.try_recv().is_ok() {}
+    (session, receiver)
+}
+
+/// As [`test_session`], for tests that start from its snapshot.
+#[cfg(test)]
+pub(crate) fn test_snapshot_with_events() -> (Snapshot, async_channel::Receiver<EngineEvent>) {
+    let (session, receiver) = test_session(true, Arc::default());
     (session.snapshot(), receiver)
 }
 
@@ -643,26 +638,27 @@ pub(crate) fn test_snapshot() -> Snapshot {
     test_snapshot_with_events().0
 }
 
+/// The Table `nuon` (a NUON literal) is drawn as.
+#[cfg(test)]
+pub(crate) fn test_table(nuon: &str) -> crate::model::Table {
+    let snapshot = test_snapshot();
+    let value = nuon::from_nuon(nuon, None).expect("nuon parses");
+    match crate::format::Formatter::new(&snapshot.engine_state, &snapshot.stack, None).body(&value)
+    {
+        Some(crate::model::Body::Table(table)) => table,
+        Some(_) | None => panic!("`{nuon}` is not a table"),
+    }
+}
+
 /// The Session without the user's config after each of `sources` ran as
 /// an Entry, and as it was before the last one.
 #[cfg(test)]
 pub(crate) fn test_snapshots_after(sources: &[&str]) -> (Snapshot, Snapshot) {
-    let (sender, receiver) = async_channel::unbounded();
-    let mut session = run::Session::boot(
-        BootOptions {
-            load_user_config: false,
-            load_std_lib: true,
-            use_history: false,
-        },
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(Bridge::new(sender)),
-    )
-    .expect("boot without user config");
+    let (mut session, _receiver) = test_session(true, Arc::default());
     let mut before = session.snapshot();
     for (index, source) in sources.iter().enumerate() {
         before = session.snapshot();
         session.run_entry(EntryId(index as u64 + 1), source);
     }
-    while receiver.try_recv().is_ok() {}
     (session.snapshot(), before)
 }

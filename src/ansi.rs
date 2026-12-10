@@ -97,10 +97,6 @@ impl Builder {
     }
 
     fn apply_sgr(&mut self, params: &[u16]) {
-        if params.is_empty() {
-            self.style = TextStyle::default();
-            return;
-        }
         let mut index = 0;
         while index < params.len() {
             let code = params[index];

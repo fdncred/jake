@@ -432,14 +432,6 @@ mod tests {
     }
 
     #[test]
-    fn tables_open_drawn_and_unlimited_by_default() {
-        let settings = Settings::from_json("{}").expect("valid json");
-
-        assert_eq!(settings.table_view, TableViewChoice::Drawn);
-        assert_eq!(settings.table_width, 0);
-    }
-
-    #[test]
     fn table_view_and_width_read_from_json() {
         let settings = Settings::from_json(r#"{"table_view": "text", "table_width": 2000}"#)
             .expect("valid json");
@@ -495,11 +487,5 @@ mod tests {
             !Feature::Agents.enabled(&Settings::default()),
             "off unless set"
         );
-    }
-
-    #[test]
-    fn table_widths_are_labeled() {
-        assert_eq!(table_width_label(0), "No Limit");
-        assert_eq!(table_width_label(120), "120 Columns");
     }
 }

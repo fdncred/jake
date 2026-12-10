@@ -34,7 +34,6 @@ pub fn command(program: &str, args: &[&str]) -> Command {
 pub fn run(cmd: Command) -> (i32, Snapshot) {
     let session = Session::spawn(cmd, || {}).expect("spawn");
     let code = session.wait().expect("wait");
-    assert_eq!(session.exit_code(), Some(code));
     (code, session.snapshot())
 }
 

@@ -2,8 +2,8 @@
 //! Effects panel each opens: what running the pipeline would change outside
 //! jake, found by an Effect Probe without changing it.
 
-use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::{Icon, Selectable as _, Sizable as _};
+use gpui::assets::IconName;
+use gpui::component::Selectable as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement, StatefulInteractiveElement as _, Styled, Window, div,
@@ -12,6 +12,7 @@ use gpui::{
 use super::Workspace;
 use crate::model::EntryId;
 use crate::ui::effects::{EffectsEvent, EffectsView};
+use crate::ui::icon_button;
 
 /// The most of the window's height the Effects panel above the Prompt
 /// Editor takes before it scrolls.
@@ -83,10 +84,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let shown = &self.entries[self.position(entry)?];
         (shown.has_effects && !matches!(shown.state, super::EntryState::Running(_))).then(|| {
-            Button::new(("effects", entry.0))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(gpui::assets::IconName::Zap))
+            icon_button(("effects", entry.0), IconName::Zap)
                 .label("Effects")
                 .selected(shown.effects.is_some())
                 .tooltip("Show what running it again would change, without changing anything")
@@ -112,10 +110,7 @@ impl Workspace {
                 .gap_1()
                 .child(
                     div().flex().child(
-                        Button::new("prompt-effects")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(gpui::assets::IconName::Zap))
+                        icon_button("prompt-effects", IconName::Zap)
                             .label("Effects")
                             .selected(self.prompt_effects.is_some())
                             .tooltip(

@@ -160,20 +160,17 @@ impl PromptEditor {
         let enabled = cx
             .try_global::<Look>()
             .is_some_and(|look| look.signature_help);
-        if let Some((helped, at, was_enabled)) = &self.helped
-            && *at == caret
-            && *helped == text
-            && *was_enabled == enabled
-        {
+        let asked = (text, caret, enabled);
+        if self.helped.as_ref() == Some(&asked) {
             return;
         }
         let help = match self.snapshot.borrow().as_ref() {
-            Some(snapshot) if enabled && text.len() <= MAX_HIGHLIGHT_BYTES => {
-                Some(Help::at(&snapshot.engine_state, &text, caret))
+            Some(snapshot) if enabled && asked.0.len() <= MAX_HIGHLIGHT_BYTES => {
+                Some(Help::at(&snapshot.engine_state, &asked.0, caret))
             }
             Some(_) | None => None,
         };
-        self.helped = Some((text, caret, enabled));
+        self.helped = Some(asked);
         let problem = help
             .as_ref()
             .and_then(|help| help.problem.as_ref())
@@ -300,17 +297,12 @@ impl PromptEditor {
         if text.trim().is_empty() {
             return;
         }
-        let engine_state = self
-            .snapshot
-            .borrow()
-            .as_ref()
-            .map(|snapshot| snapshot.engine_state.clone());
-        if let Some(engine_state) = engine_state
-            && matches!(
-                NuValidator { engine_state }.validate(&text),
-                ValidationResult::Incomplete
-            )
-        {
+        let incomplete = self.snapshot.borrow().as_ref().is_some_and(|snapshot| {
+            let engine_state = snapshot.engine_state.clone();
+            let verdict = NuValidator { engine_state }.validate(&text);
+            matches!(verdict, ValidationResult::Incomplete)
+        });
+        if incomplete {
             self.insert("\n", window, cx);
             return;
         }

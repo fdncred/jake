@@ -224,11 +224,7 @@ fn typed(word: &str) -> String {
 ///
 /// Columns, or a column's values, that start with what was typed.
 pub fn suggestions(input: &Value, spot: &Spot, source: &str) -> Vec<Suggestion> {
-    let word = typed(
-        source
-            .get(spot.word.start..spot.word.end)
-            .unwrap_or_default(),
-    );
+    let word = typed(source.get(spot.word.clone()).unwrap_or_default());
     let span = reedline::Span::new(spot.word.start, spot.word.end);
     let paths = paths(input);
     match &spot.wants {
@@ -331,15 +327,10 @@ mod tests {
 
     fn completed(source: &str) -> Vec<String> {
         let snapshot = crate::engine::test_snapshot();
-        complete(
-            &snapshot,
-            source,
-            source.len(),
-            Arc::new(AtomicBool::new(false)),
-        )
-        .into_iter()
-        .map(|suggestion| suggestion.value)
-        .collect()
+        complete(&snapshot, source, source.len(), Arc::default())
+            .into_iter()
+            .map(|suggestion| suggestion.value)
+            .collect()
     }
 
     const ROWS: &str = "[[name status meta]; [a ok {v: 1, \"file size\": 2}] \

@@ -48,7 +48,7 @@ pub(crate) struct Shared {
     /// Bytes for the writer thread to send to the terminal.
     input: Sender<Vec<u8>>,
     /// The program and its terminal, as the platform keeps them.
-    process: sys::Process,
+    pub(crate) process: sys::Process,
 }
 
 /// What the emulator thread publishes. It shares this, and not [`Shared`], so that no thread
@@ -118,7 +118,7 @@ impl Session {
         cmd: Command,
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Result<Session, TermError> {
-        let size = cmd.clamped_size();
+        let size = cmd.size.clamped();
         let (input, input_queue) = mpsc::channel();
         let state = Arc::new(State::default());
         // The emulator starts first, so a program never runs without one.
@@ -162,9 +162,6 @@ impl Session {
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), TermError> {
         if lock(&self.shared.state.status).exit.is_some() {
             return Err(TermError::Exited);
-        }
-        if bytes.is_empty() {
-            return Ok(());
         }
         self.shared
             .input
@@ -266,20 +263,6 @@ impl Session {
         Some(self.wait())
     }
 
-    /// The exit code, once the program has exited and all of its output is in the emulator.
-    ///
-    /// # Returns
-    ///
-    /// `None` while the program runs (or its output is still being processed), and also if
-    /// waiting for it failed; [`Self::wait`] reports that error.
-    pub fn exit_code(&self) -> Option<i32> {
-        let status = lock(&self.shared.state.status);
-        match &status.exit {
-            Some(Ok(code)) if status.finished => Some(*code),
-            Some(_) | None => None,
-        }
-    }
-
     /// Take a picture of the screen for painting.
     ///
     /// # Returns
@@ -344,11 +327,6 @@ impl std::fmt::Debug for Session {
 }
 
 impl Shared {
-    /// The program and its terminal.
-    pub(crate) fn process(&self) -> &sys::Process {
-        &self.process
-    }
-
     /// Start a detached background thread. If the OS refuses, kill the program, which would
     /// otherwise run unsupervised.
     pub(crate) fn start_thread(

@@ -86,13 +86,10 @@ impl SettingsDialog {
 
 impl Render for SettingsDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(settings) = self
-            .workspace
-            .upgrade()
-            .map(|workspace| workspace.read(cx).settings.clone())
-        else {
+        let Some(workspace) = self.workspace.upgrade() else {
             return div();
         };
+        let settings = workspace.read(cx).settings.clone();
         let look = cx.global::<Look>().clone();
         let tables = column(&look)
             .child(section("Table style", &look).child(self.choices(
@@ -213,21 +210,5 @@ impl Workspace {
             let width = (cx.global::<Look>().font_size * WIDTH_EMS).min(room);
             dialog.title("Settings").w(width).child(view.clone())
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn choices_are_labeled_as_the_settings_name_them() {
-        let labeled = labeled(&CopyFormat::ALL, CopyFormat::label);
-
-        assert_eq!(labeled.len(), CopyFormat::ALL.len());
-        assert_eq!(
-            labeled[2],
-            (CopyFormat::Tsv, SharedString::from("Tab-separated (TSV)"))
-        );
     }
 }

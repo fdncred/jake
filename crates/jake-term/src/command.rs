@@ -47,7 +47,7 @@ pub struct Command {
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) env: Vec<(OsString, OsString)>,
     pub(crate) stdin: Stdin,
-    size: Size,
+    pub(crate) size: Size,
 }
 
 /// One argument, and whether it goes to the program as given.
@@ -184,25 +184,15 @@ impl Command {
         self.size = size;
         self
     }
-
-    /// The initial terminal size, clamped to what the emulator supports.
-    pub(crate) fn clamped_size(&self) -> Size {
-        self.size.clamped()
-    }
 }
 
-/// Copies a [`Stdin::Pipe`] reader into the program's stdin pipe.
+/// A [`Stdin::Pipe`] reader and the program's stdin pipe to copy it into.
 pub(crate) struct StdinFeed {
-    source: Box<dyn Read + Send>,
-    pipe: PipeWriter,
+    pub(crate) source: Box<dyn Read + Send>,
+    pub(crate) pipe: PipeWriter,
 }
 
 impl StdinFeed {
-    /// A feeder that copies `source` into `pipe`.
-    pub(crate) fn new(source: Box<dyn Read + Send>, pipe: PipeWriter) -> Self {
-        Self { source, pipe }
-    }
-
     /// Copy until the reader ends, then close the pipe so the program sees EOF. A write error
     /// means the program stopped reading or exited, which is not a failure.
     pub(crate) fn run(mut self) {

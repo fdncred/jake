@@ -98,11 +98,7 @@ impl ChecklistView {
         let counting = {
             let column = column.clone();
             cx.background_spawn(async move {
-                let items = match value.as_ref() {
-                    Value::List { vals, .. } => vals.as_slice(),
-                    _ => &[],
-                };
-                checklist::distinct(items, column.as_deref())
+                checklist::distinct(value.as_list().unwrap_or_default(), column.as_deref())
             })
         };
         let count = cx.spawn_in(window, async move |this, cx| {

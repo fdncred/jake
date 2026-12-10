@@ -1,9 +1,7 @@
 //! jake's colors: the surfaces the transcript is drawn on, and the 16 ANSI
 //! colors, tuned so nushell's `color_config` reads well in light and dark.
 
-use gpui::{
-    FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, StrikethroughStyle, UnderlineStyle, px,
-};
+use gpui::{FontStyle, FontWeight, HighlightStyle, Hsla, StrikethroughStyle, UnderlineStyle, px};
 
 use crate::model::{Paint, TextStyle};
 
@@ -48,17 +46,7 @@ pub struct Palette {
 }
 
 fn hex(value: u32) -> Hsla {
-    Rgba {
-        r: ((value >> 16) & 0xff) as f32 / 255.0,
-        g: ((value >> 8) & 0xff) as f32 / 255.0,
-        b: (value & 0xff) as f32 / 255.0,
-        a: 1.0,
-    }
-    .into()
-}
-
-fn wash(color: Hsla, alpha: f32) -> Hsla {
-    Hsla { a: alpha, ..color }
+    gpui::rgb(value).into()
 }
 
 impl Palette {
@@ -77,13 +65,13 @@ impl Palette {
             muted: hex(0x666B73),
             faint: hex(0xA0A3A8),
             accent,
-            accent_soft: wash(accent, 0.16),
+            accent_soft: accent.opacity(0.16),
             danger,
-            danger_soft: wash(danger, 0.07),
+            danger_soft: danger.opacity(0.07),
             success: hex(0x2E8B3E),
-            changed: wash(hex(0xB7791F), 0.22),
-            added: wash(hex(0x2E8B3E), 0.16),
-            removed: wash(hex(0xC8372D), 0.14),
+            changed: hex(0xB7791F).opacity(0.22),
+            added: hex(0x2E8B3E).opacity(0.16),
+            removed: hex(0xC8372D).opacity(0.14),
             ansi: [
                 hex(0x1D2025),
                 hex(0xC8372D),
@@ -120,13 +108,13 @@ impl Palette {
             muted: hex(0x9198A1),
             faint: hex(0x5F6670),
             accent,
-            accent_soft: wash(accent, 0.18),
+            accent_soft: accent.opacity(0.18),
             danger,
-            danger_soft: wash(danger, 0.08),
+            danger_soft: danger.opacity(0.08),
             success: hex(0x7BD88F),
-            changed: wash(hex(0xE3B341), 0.24),
-            added: wash(hex(0x7BD88F), 0.18),
-            removed: wash(hex(0xFF6B6B), 0.16),
+            changed: hex(0xE3B341).opacity(0.24),
+            added: hex(0x7BD88F).opacity(0.18),
+            removed: hex(0xFF6B6B).opacity(0.16),
             ansi: [
                 hex(0x3B4048),
                 hex(0xFF6B6B),
@@ -202,6 +190,8 @@ impl Palette {
 
 #[cfg(test)]
 mod tests {
+    use gpui::Rgba;
+
     use super::*;
 
     #[test]

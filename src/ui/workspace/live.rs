@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::assets::IconName;
+use gpui::component::Selectable as _;
 use gpui::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui::component::{Icon, Selectable as _, Sizable as _};
 use gpui::{
     AnyElement, App, AppContext as _, Context, IntoElement, ParentElement, SharedString, Styled,
     Task, WeakEntity, div,
@@ -21,8 +21,8 @@ use crate::live::{Ran, Rerun, Trigger};
 use crate::model::{BlockId, Body, EntryId, plain_text};
 use crate::refine;
 use crate::stages::StageError;
-use crate::ui::Look;
 use crate::ui::text::{TextKind, TextView};
+use crate::ui::{Look, icon_button};
 
 /// How long the file watcher waits for a burst of changes to end.
 const FILE_SETTLE: Duration = Duration::from_millis(200);
@@ -131,9 +131,6 @@ impl Workspace {
                             }
                         }
                     }
-                    if cancel.load(Ordering::Relaxed) {
-                        return;
-                    }
                     let job = {
                         let rerun = rerun.clone();
                         let metadata = metadata.clone();
@@ -190,7 +187,7 @@ impl Workspace {
             // The first run showed nothing, such as an empty list; this one
             // has a result to show.
             (Ok(ran), None) => {
-                let result = self.local_block_id();
+                let result = self.local_ids.next();
                 self.entries[index].result = Some(result);
                 self.put_result(index, result, ran, cx)
             }
@@ -375,10 +372,7 @@ impl Workspace {
         let current = shown.live.as_ref().map(|live| live.trigger);
         let this: WeakEntity<Self> = cx.entity().downgrade();
         Some(
-            Button::new(("live", entry.0))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(gpui::assets::IconName::RefreshCw))
+            icon_button(("live", entry.0), IconName::RefreshCw)
                 .label("Live")
                 .selected(current.is_some())
                 .tooltip("Run this again on its own, as it ran first")
@@ -442,10 +436,7 @@ impl Workspace {
                 .child(div().text_color(palette.muted).child(ran))
                 .child(div().text_color(color).child(outcome))
                 .child(
-                    Button::new(("live-stop", entry.0))
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(gpui::assets::IconName::Square))
+                    icon_button(("live-stop", entry.0), IconName::Square)
                         .label("Stop")
                         .on_click(cx.listener(move |this, _, _, cx| this.stop_live(entry, cx))),
                 )

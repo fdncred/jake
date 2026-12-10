@@ -360,7 +360,6 @@ pub fn histogram(values: &[f64], bins: usize) -> Vec<(f64, usize)> {
     let Some(Extent { low, high }) = Extent::of(values.iter().copied()) else {
         return Vec::new();
     };
-    let bins = bins.max(1);
     let width = (high - low) / bins as f64;
     let mut counts = vec![0usize; bins];
     for value in values.iter().filter(|value| value.is_finite()) {
@@ -449,19 +448,7 @@ pub fn format_value(kind: ValueKind, value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::test_snapshot;
-    use crate::format::Formatter;
-    use crate::model::Body;
-
-    /// The Table `nuon` (a NUON literal) is drawn as.
-    fn table(nuon: &str) -> Table {
-        let snapshot = test_snapshot();
-        let value = nuon::from_nuon(nuon, None).expect("nuon parses");
-        match Formatter::new(&snapshot.engine_state, &snapshot.stack, None).body(&value) {
-            Some(Body::Table(table)) => table,
-            Some(_) | None => panic!("`{nuon}` is not a table"),
-        }
-    }
+    use crate::engine::test_table as table;
 
     fn table_with_dates() -> Table {
         table("[[when name n]; [2024-01-01 a 1] [2024-01-02 b 2]]")

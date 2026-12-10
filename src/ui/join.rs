@@ -80,13 +80,10 @@ impl EventEmitter<JoinEvent> for JoinView {}
 
 /// The names of a list's columns.
 fn column_names(value: &Value) -> Vec<String> {
-    match value {
-        Value::List { vals, .. } => pivot::columns(vals)
-            .into_iter()
-            .map(|column| column.name)
-            .collect(),
-        _ => Vec::new(),
-    }
+    pivot::columns(rows(value))
+        .into_iter()
+        .map(|column| column.name)
+        .collect()
 }
 
 fn rows(value: &Value) -> &[Value] {
@@ -248,11 +245,6 @@ impl JoinView {
     }
 }
 
-/// A table's label: its pipeline's first line.
-fn first_line(source: &SharedString) -> String {
-    source.lines().next().unwrap_or_default().to_string()
-}
-
 impl Render for JoinView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
@@ -278,40 +270,15 @@ impl Render for JoinView {
                         .overflow_hidden()
                         .mono_text(&look)
                         .text_color(palette.ink)
-                        .child(first_line(source)),
+                        // A table's label is its pipeline's first line.
+                        .child(source.lines().next().unwrap_or_default().to_string()),
                 )
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .rounded(px(6.))
-            .border_1()
+        let icon = Icon::new(IconName::Combine).text_color(palette.accent);
+        let close = super::close_button("join-close", "Close")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(JoinEvent::Close)));
+        super::panel(icon, "Join", close, &look)
             .border_color(palette.accent.opacity(0.6))
-            .bg(palette.surface)
-            .text_size(look.font_size * 0.86)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(IconName::Combine)
-                            .xsmall()
-                            .text_color(palette.accent),
-                    )
-                    .child(div().text_color(palette.ink).child("Join"))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("join-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Close))
-                            .tooltip("Close")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(JoinEvent::Close))),
-                    ),
-            )
             .child(label("Left", &self.request.left.source))
             .child(chip_row("Key", &look, self.key_chips(true, &look, cx)))
             .child(label("Right", &self.request.right.source))

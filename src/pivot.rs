@@ -49,11 +49,6 @@ impl Op {
             Self::Distinct => "uniq | length",
         }
     }
-
-    /// Whether it needs numbers: `sum` and `avg` fail on text.
-    pub fn needs_numbers(self) -> bool {
-        matches!(self, Self::Sum | Self::Avg)
-    }
 }
 
 /// One of a table's columns, as a Pivot sees it.
@@ -132,26 +127,17 @@ pub struct Pivot {
 }
 
 /// Why a Pivot can't be written yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotReady {
     /// Nothing to group by.
+    #[error("Pick a column to group by")]
     NoGroups,
     /// A spread table holds one number in each cell, so one measure at most.
+    #[error("Across shows one number a cell: pick one measure")]
     SpreadMeasures,
     /// `sum` or `avg` of a column that holds more than numbers.
+    #[error("{0} holds more than numbers")]
     NotNumbers(String),
-}
-
-impl std::fmt::Display for NotReady {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoGroups => formatter.write_str("Pick a column to group by"),
-            Self::SpreadMeasures => {
-                formatter.write_str("Across shows one number a cell: pick one measure")
-            }
-            Self::NotNumbers(column) => write!(formatter, "{column} holds more than numbers"),
-        }
-    }
 }
 
 impl Pivot {
@@ -174,7 +160,8 @@ impl Pivot {
         if self.spread.is_some() && measures.len() * ops.len() > 1 {
             return Some(NotReady::SpreadMeasures);
         }
-        if !ops.iter().any(|op| op.needs_numbers()) {
+        // The others work on text too.
+        if !ops.iter().any(|op| matches!(op, Op::Sum | Op::Avg)) {
             return None;
         }
         measures
@@ -298,14 +285,11 @@ fn values(measure: &Column, access: &str) -> String {
 }
 
 /// "a", "a and b", "a, b and c".
-fn and_list<S: AsRef<str>>(words: &[S]) -> String {
+fn and_list(words: &[&str]) -> String {
     match words {
         [] => String::new(),
-        [only] => only.as_ref().to_string(),
-        [rest @ .., last] => {
-            let rest: Vec<&str> = rest.iter().map(AsRef::as_ref).collect();
-            format!("{} and {}", rest.join(", "), last.as_ref())
-        }
+        [only] => only.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 

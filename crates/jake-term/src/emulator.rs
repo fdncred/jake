@@ -281,9 +281,7 @@ impl Emulator {
     fn finish(&mut self) {
         let rest = std::mem::take(&mut self.partial);
         self.terminal.vt_write(&rest);
-        if self.hold_until.is_some() {
-            let _ = self.terminal.set_mode(Mode::SYNC_OUTPUT, false);
-        }
+        let _ = self.terminal.set_mode(Mode::SYNC_OUTPUT, false);
         self.take_events();
         self.hold_until = None;
         self.finished = true;

@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use gpui::component::Root;
-use gpui::{App, AppContext as _, AssetSource, Entity, SharedString, WindowHandle};
+use gpui::{App, AppContext as _, AssetSource, Entity, SharedString};
 use jake::engine::BootOptions;
 use jake::icon;
 use jake::launch::{self, LaunchError};
@@ -221,10 +221,10 @@ fn main() {
             cx.new(|cx| Root::new(view, window, cx))
         });
         match (opened_window, workspace.borrow_mut().take()) {
-            (Ok(handle), Some(workspace)) => {
+            (Ok(_handle), Some(workspace)) => {
                 #[cfg(feature = "snapshot")]
-                snapshot::start(handle, workspace.clone(), cx);
-                run_launched(handle, workspace, launched, opened, cx);
+                snapshot::start(_handle, workspace.clone(), cx);
+                run_launched(workspace, launched, opened, cx);
             }
             (Err(err), _) => {
                 log::error!("could not open the window: {err:#}");
@@ -238,7 +238,6 @@ fn main() {
 /// Runs the Entries the command line asked for, then those that open each
 /// file the platform asks jake to open, each once nushell is idle.
 fn run_launched(
-    handle: WindowHandle<Root>,
     workspace: Entity<Workspace>,
     launched: Vec<launch::Launched>,
     opened: async_channel::Receiver<String>,
@@ -263,14 +262,11 @@ fn run_launched(
             let Some(launched) = pending.pop_front() else {
                 continue;
             };
-            let workspace = workspace.clone();
-            let _ = handle.update(cx, |_, window, cx| {
-                workspace.update(cx, |workspace, cx| match launched.watched {
-                    true => workspace.run_watched(launched.source, window, cx),
-                    false => {
-                        workspace.run(launched.source, window, cx);
-                    }
-                });
+            workspace.update(cx, |workspace, cx| match launched.watched {
+                true => workspace.run_watched(launched.source, cx),
+                false => {
+                    workspace.run(launched.source, cx);
+                }
             });
         }
     })
@@ -295,6 +291,12 @@ mod snapshot {
         MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WindowHandle, point, px,
     };
     use jake::ui::Workspace;
+
+    async fn pause(milliseconds: u64, cx: &gpui::AsyncApp) {
+        cx.background_executor()
+            .timer(Duration::from_millis(milliseconds))
+            .await;
+    }
 
     /// With `JAKE_SNAPSHOT_WINDOW=last`, the newest window, such as one a
     /// click opened to branch, which then takes the keys and the picture;
@@ -323,13 +325,9 @@ mod snapshot {
             let _ = cx.update_window(handle.into(), |_, window, cx| {
                 window.dispatch_keystroke(keystroke, cx);
             });
-            cx.background_executor()
-                .timer(Duration::from_millis(60))
-                .await;
+            pause(60, cx).await;
         }
-        cx.background_executor()
-            .timer(Duration::from_millis(1200))
-            .await;
+        pause(1200, cx).await;
     }
 
     /// The four comma-separated numbers in `spec`, or `None`, saying so,
@@ -422,9 +420,7 @@ mod snapshot {
                 window.render_frame(cx);
                 window.dispatch_event(event, cx);
             });
-            cx.background_executor()
-                .timer(Duration::from_millis(60))
-                .await;
+            pause(60, cx).await;
         }
     }
 
@@ -487,9 +483,7 @@ mod snapshot {
                     window.dispatch_event(event, cx);
                 });
             }
-            cx.background_executor()
-                .timer(Duration::from_millis(800))
-                .await;
+            pause(800, cx).await;
         }
     }
 
@@ -541,9 +535,7 @@ mod snapshot {
         cx.spawn(async move |cx| {
             let mut script = script.into_iter().peekable();
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
+                pause(250, cx).await;
                 if !workspace.read_with(cx, |workspace, _| workspace.idle()) {
                     continue;
                 }
@@ -554,18 +546,13 @@ mod snapshot {
                             workspace.open_notebook_from(path, window, cx)
                         });
                     });
-                    cx.background_executor()
-                        .timer(Duration::from_millis(1000))
-                        .await;
+                    pause(1000, cx).await;
                     continue;
                 }
                 let Some(source) = script.next() else {
                     break;
                 };
-                let workspace = workspace.clone();
-                let _ = handle.update(cx, |_, window, cx| {
-                    workspace.update(cx, |workspace, cx| workspace.run(source, window, cx));
-                });
+                workspace.update(cx, |workspace, cx| workspace.run(source, cx));
                 if script.peek().is_none()
                     && let Some(settle) = settle
                 {
@@ -580,9 +567,7 @@ mod snapshot {
             // as an open window would, before any scroll or click.
             for _ in 0..2 {
                 let _ = cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx));
-                cx.background_executor()
-                    .timer(Duration::from_millis(200))
-                    .await;
+                pause(200, cx).await;
             }
             // With `JAKE_SNAPSHOT_WAIT=ms`, the window waits that long
             // before the clicks and keys, for something outside it, such
@@ -591,9 +576,7 @@ mod snapshot {
                 .ok()
                 .and_then(|ms| ms.parse().ok())
             {
-                cx.background_executor()
-                    .timer(Duration::from_millis(wait))
-                    .await;
+                pause(wait, cx).await;
                 for _ in 0..2 {
                     let _ =
                         cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx));
@@ -606,9 +589,7 @@ mod snapshot {
                 let _ = handle.update(cx, |_, window, cx| {
                     workspace.update(cx, |workspace, cx| workspace.set_prompt(&text, window, cx));
                 });
-                cx.background_executor()
-                    .timer(Duration::from_millis(300))
-                    .await;
+                pause(300, cx).await;
             }
             interact(handle, cx).await;
             if let Some(path) = save {
@@ -624,9 +605,7 @@ mod snapshot {
                     });
                 });
             }
-            cx.background_executor()
-                .timer(Duration::from_millis(900))
-                .await;
+            pause(900, cx).await;
             let handle = newest(handle, cx);
             // An unfocused window does not redraw on its own; draw a frame
             // with what the transcript holds now, twice so lists settle.

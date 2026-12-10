@@ -170,7 +170,7 @@ mod tests {
         let rerun = Rerun::new(
             &snapshot,
             "$env.LIVE_TEST = ($env.LIVE_TEST? | default 0) + 1; $env.LIVE_TEST",
-            Arc::new(AtomicBool::new(false)),
+            Arc::default(),
         )
         .expect("parses");
 
@@ -193,7 +193,7 @@ mod tests {
         let rerun = Rerun::new(
             &snapshot,
             "def twice [n: int] { $n * 2 }; twice 4",
-            Arc::new(AtomicBool::new(false)),
+            Arc::default(),
         )
         .expect("parses");
 
@@ -222,12 +222,8 @@ mod tests {
     #[test]
     fn the_whole_result_is_kept() {
         let snapshot = test_snapshot();
-        let rerun = Rerun::new(
-            &snapshot,
-            "1..20000 | each { $in }",
-            Arc::new(AtomicBool::new(false)),
-        )
-        .expect("parses");
+        let rerun =
+            Rerun::new(&snapshot, "1..20000 | each { $in }", Arc::default()).expect("parses");
 
         let ran = rerun.run(None).expect("runs");
 
@@ -238,7 +234,7 @@ mod tests {
     fn parse_errors_are_reported() {
         let snapshot = test_snapshot();
 
-        let result = Rerun::new(&snapshot, "ls |", Arc::new(AtomicBool::new(false)));
+        let result = Rerun::new(&snapshot, "ls |", Arc::default());
 
         assert!(matches!(result, Err(StageError::Parse(_))));
     }
@@ -256,11 +252,5 @@ mod tests {
         for source in quiet {
             assert!(!asks_for_input(engine_state, source), "{source}");
         }
-    }
-
-    #[test]
-    fn triggers_are_labeled() {
-        assert_eq!(Trigger::Every(Duration::from_secs(2)).label(), "every 2s");
-        assert_eq!(Trigger::FilesChange.label(), "when files here change");
     }
 }

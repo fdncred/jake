@@ -5,20 +5,21 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Context as _;
-use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::assets::IconName;
 use gpui::component::notification::Notification;
-use gpui::component::{Icon, Selectable as _, Sizable as _, WindowExt as _};
+use gpui::component::{Selectable as _, WindowExt as _};
 use gpui::{
     AnyElement, App, AppContext as _, Context, IntoElement, ParentElement, PathPromptOptions,
-    SharedString, Styled, Window, div,
+    Styled, Window, div,
 };
 use nu_protocol::Value;
 use nu_protocol::engine::StateWorkingSet;
 use nuon::ToNuonConfig;
 
+use super::compare::PickBar;
 use super::{BlockView, Entry, EntryKind, EntryState, Workspace, highlight_lines};
 use crate::copy::{self, Conversion};
 use crate::engine::{Snapshot, Status};
@@ -26,7 +27,7 @@ use crate::format::Formatter;
 use crate::model::{Block, Body, EntryId, Line};
 use crate::notebook::{self, Notebook, Output, SavedEntry, Shown};
 use crate::ui::text::TextKind;
-use crate::ui::{Look, MonoText as _};
+use crate::ui::{Look, icon_button};
 
 /// Why an Entry's output may not be what its pipeline gives now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,10 +230,7 @@ impl Workspace {
     /// Whether an Entry offers Rerun and Edit: a pipeline that finished,
     /// while nothing runs.
     fn rerunnable(&self, entry: &Entry) -> bool {
-        entry.kind == EntryKind::Pipeline
-            && !entry.source_text.is_empty()
-            && matches!(entry.state, EntryState::Done { .. })
-            && self.idle()
+        entry.kind == EntryKind::Pipeline && !entry.source_text.is_empty() && self.idle()
     }
 
     /// The Edit and Rerun buttons of an Entry's header.
@@ -246,22 +244,14 @@ impl Workspace {
         }
         let id = entry.id;
         vec![
-            Button::new(("edit", id.0))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(gpui::assets::IconName::Pencil))
+            icon_button(("edit", id.0), IconName::Pencil)
                 .selected(self.editing == Some(id))
                 .tooltip("Edit in the prompt; Enter runs it again with the Entries after it")
                 .on_click(cx.listener(move |this, _, window, cx| this.edit_entry(id, window, cx)))
                 .into_any_element(),
-            Button::new(("rerun", id.0))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(gpui::assets::IconName::RotateCcw))
+            icon_button(("rerun", id.0), IconName::RotateCcw)
                 .tooltip("Run again in its place")
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.rerun_from(id, None, false, window, cx)
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.rerun_from(id, None, false, cx)))
                 .into_any_element(),
         ]
     }
@@ -285,42 +275,29 @@ impl Workspace {
         };
         let source = self.entries[index].source_text.to_string();
         self.editing = Some(entry);
-        self.editor.update(cx, |editor, cx| {
-            editor.set_text(&source, window, cx);
-            editor.focus(window, cx);
-        });
+        self.set_prompt(&source, window, cx);
         cx.notify();
     }
 
     /// Runs the Entry being edited with its new source, and the Entries
     /// after it. Returns `false` when no Entry is being edited.
-    pub(super) fn submit_edit(
-        &mut self,
-        source: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        // An Entry cleared away while it was edited leaves a new pipeline.
-        let Some(entry) = self
-            .editing
-            .take()
-            .filter(|entry| self.position(*entry).is_some())
-        else {
+    pub(super) fn submit_edit(&mut self, source: String, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.editing.take() else {
             return false;
         };
         let source = source.trim_end().to_string();
-        self.rerun_from(entry, Some(source), true, window, cx);
+        self.rerun_from(entry, Some(source), true, cx);
         true
     }
 
     /// Runs every Entry again, from the first.
-    pub(super) fn rerun_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn rerun_all(&mut self, cx: &mut Context<Self>) {
         if !self.idle() {
             return;
         }
         let first = self.kept_entries().next().map(|entry| entry.id);
         if let Some(first) = first {
-            self.rerun_from(first, None, true, window, cx);
+            self.rerun_from(first, None, true, cx);
         }
     }
 
@@ -331,7 +308,6 @@ impl Workspace {
         entry: EntryId,
         source: Option<String>,
         and_after: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.position(entry) else {
@@ -355,36 +331,24 @@ impl Workspace {
             }
         }
         self.reruns.queue = queue;
-        self.rerun_next(window, cx);
+        self.rerun_next(cx);
     }
 
     /// Starts the next Entry waiting to run again.
-    fn rerun_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(entry) = self.reruns.queue.pop_front() {
-            if self.position(entry).is_some() {
-                self.rerun_entry(entry, window, cx);
-                return;
-            }
+    fn rerun_next(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.reruns.queue.pop_front() {
+            self.rerun_entry(entry, cx);
         }
-        self.reruns.running = None;
     }
 
     /// Empties an Entry and runs its source again, on the Session as it is
     /// now, as if it had just been submitted.
-    fn rerun_entry(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+    fn rerun_entry(&mut self, entry: EntryId, cx: &mut Context<Self>) {
         let Some(index) = self.position(entry) else {
             return;
         };
-        if self
-            .comparing
-            .as_ref()
-            .is_some_and(|pick| pick.entry == entry)
-        {
-            self.comparing = None;
-        }
-        if self.joining == Some(entry) {
-            self.joining = None;
-        }
+        self.comparing.take_if(|pick| pick.entry == entry);
+        self.joining.take_if(|picked| *picked == entry);
         let shown = &self.entries[index];
         if let Some(selected) = &self.selected_table
             && shown
@@ -395,24 +359,9 @@ impl Workspace {
         {
             self.selected_table = None;
         }
-        let source = shown.source_text.to_string();
-        let snapshot = self.snapshot.clone();
         let shown = &mut self.entries[index];
-        shown.source = match &snapshot {
-            Some(snapshot) => highlight_lines(snapshot, &source),
-            None => crate::ansi::parse(&source),
-        };
-        shown.pipeline = snapshot
-            .as_ref()
-            .and_then(|snapshot| crate::stages::split(&snapshot.engine_state, &source))
-            .map(Arc::new);
-        shown.has_effects = snapshot.as_ref().is_some_and(|snapshot| {
-            crate::stages::changer(&snapshot.engine_state, &source).is_some()
-        });
+        shown.start(self.prompt.clone(), self.snapshot.clone());
         shown.effects = None;
-        shown.snapshot = snapshot;
-        shown.prompt = self.prompt.clone();
-        shown.state = EntryState::Running(Instant::now());
         shown.live = None;
         shown.stages = None;
         shown.stage_output = None;
@@ -421,28 +370,23 @@ impl Workspace {
         shown.result = None;
         shown.watchable = false;
         shown.outdated = None;
+        let source = shown.source_text.to_string();
         self.reruns.running = Some(entry);
         self.engine.eval_unrecorded(entry, source);
         self.list.remeasure_items(index..index + 1);
-        self.start_ticker(window, cx);
+        self.start_ticker(cx);
         cx.notify();
     }
 
     /// After an Entry finishes: the next one waiting runs, unless this one
     /// failed or was stopped, which leaves the rest as they were.
-    pub(super) fn after_rerun(
-        &mut self,
-        entry: EntryId,
-        status: Status,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn after_rerun(&mut self, entry: EntryId, status: Status, cx: &mut Context<Self>) {
         if self.reruns.running != Some(entry) {
             return;
         }
         self.reruns.running = None;
         match status {
-            Status::Done => self.rerun_next(window, cx),
+            Status::Done => self.rerun_next(cx),
             Status::Failed | Status::Interrupted => {
                 for skipped in std::mem::take(&mut self.reruns.queue) {
                     if let Some(position) = self.position(skipped) {
@@ -462,59 +406,32 @@ impl Workspace {
 
     /// The line above the prompt while an Entry is being edited.
     pub(super) fn editing_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let index = self.position(self.editing?)?;
-        let first_line: SharedString = self.entries[index]
-            .source_text
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .to_string()
-            .into();
-        let after = self.entries[index + 1..]
-            .iter()
-            .filter(|later| later.kind == EntryKind::Pipeline && !later.source_text.is_empty())
-            .count();
-        let then = match after {
-            0 => "Enter runs it again in its place".to_string(),
-            1 => "Enter runs it again, then the Entry after it".to_string(),
-            after => format!("Enter runs it again, then the {after} Entries after it"),
+        let entry = self.editing?;
+        let after = self.kept_entries().filter(|later| later.id > entry).count();
+        let hint = match after {
+            0 => "Enter runs it again in its place".into(),
+            1 => "Enter runs it again, then the Entry after it".into(),
+            after => format!("Enter runs it again, then the {after} Entries after it").into(),
         };
-        let look = cx.global::<Look>();
-        let palette = &look.palette;
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_size(look.font_size * 0.8)
-                .text_color(palette.muted)
-                .child(div().text_color(palette.accent).child("Editing"))
-                .child(
-                    div()
-                        .mono_text(look)
-                        .text_color(palette.ink)
-                        .child(first_line),
-                )
-                .child(format!("\u{00b7} {then}"))
-                .child(
-                    Button::new("edit-cancel")
-                        .ghost()
-                        .xsmall()
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.editing = None;
-                            this.editor
-                                .update(cx, |editor, cx| editor.set_text("", window, cx));
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
+        self.pick_bar(
+            PickBar {
+                id: "edit-cancel",
+                doing: "Editing",
+                entry,
+                hint,
+            },
+            |this, window, cx| {
+                this.editing = None;
+                this.editor
+                    .update(cx, |editor, cx| editor.set_text("", window, cx));
+            },
+            cx,
         )
     }
 
     /// The Session, or `None` with a warning while nushell starts, since
     /// values need it to be written and drawn.
-    fn started(&self, window: &mut Window, cx: &mut App) -> Option<Snapshot> {
+    pub(super) fn started(&self, window: &mut Window, cx: &mut App) -> Option<Snapshot> {
         let snapshot = self.snapshot.clone();
         if snapshot.is_none() {
             window.push_notification(
@@ -526,7 +443,7 @@ impl Workspace {
     }
 
     /// Shows a notification for how a file task ended.
-    fn report_saved(result: anyhow::Result<PathBuf>, window: &mut Window, cx: &mut App) {
+    pub(super) fn report_saved(result: anyhow::Result<PathBuf>, window: &mut Window, cx: &mut App) {
         match result {
             Ok(path) => window.push_notification(
                 Notification::success(format!("Saved {}", path.display())),
@@ -538,7 +455,7 @@ impl Workspace {
 
     /// Writes `text` to `path` off the UI thread, once `make` has built
     /// it there too, and says how it went.
-    fn write_in_background(
+    pub(super) fn write_in_background(
         &self,
         path: PathBuf,
         make: impl FnOnce() -> anyhow::Result<String> + Send + 'static,
@@ -679,24 +596,11 @@ impl Workspace {
             blocks,
         } in entries
         {
-            let id = EntryId(self.next_entry);
-            self.next_entry += 1;
-            let mut entry = Entry::new(
-                id,
-                lines,
-                source.into(),
-                EntryState::Done {
-                    status: Status::Done,
-                    exit_code: 0,
-                    duration: Duration::ZERO,
-                },
-            );
+            let entry = self.append(lines, source.into(), EntryState::done(Duration::ZERO));
             entry.outdated = Some(Outdated::Opened);
-            self.entries.push(entry);
-            let count = self.entries.len();
-            self.list.splice(count - 1..count - 1, 1);
+            let id = entry.id;
             for (body, value) in blocks {
-                let block = self.local_block_id();
+                let block = self.local_ids.next();
                 let has_value = value.is_some();
                 self.add_block(
                     id,
@@ -716,22 +620,6 @@ impl Workspace {
             }
         }
         cx.notify();
-    }
-
-    /// Asks where to save the notebook, then saves it.
-    pub(super) fn save_notebook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = format!("transcript.{}", notebook::EXTENSION);
-        self.ask_for_new_path(&name, window, cx, Self::save_notebook_to);
-    }
-
-    /// Asks where to write the script, then writes it.
-    pub(super) fn export_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_for_new_path("transcript.nu", window, cx, Self::export_script_to);
-    }
-
-    /// Asks where to write the Markdown, then writes it.
-    pub(super) fn export_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_for_new_path("transcript.md", window, cx, Self::export_markdown_to);
     }
 
     /// Asks for a file to write, suggesting `name`, then hands it to `then`.

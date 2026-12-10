@@ -27,7 +27,7 @@ use gpui::{
 
 mod palette;
 
-use palette::Palette;
+use palette::{Entry, Palette};
 
 use super::script_debugger::{DebuggerEvent, ScriptDebugger, script_in};
 use super::table::TableView;
@@ -83,29 +83,6 @@ struct Node {
 struct Grab {
     node: usize,
     offset: Point<Pixels>,
-}
-
-/// A palette command being dragged onto the canvas.
-#[derive(Clone)]
-struct PaletteDrag {
-    label: SharedString,
-    template: SharedString,
-}
-
-impl Render for PaletteDrag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = cx.global::<Look>();
-        div()
-            .px_2()
-            .py_1()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(look.palette.accent)
-            .bg(look.palette.surface)
-            .mono_text(look)
-            .text_color(look.palette.ink)
-            .child(self.label.clone())
-    }
 }
 
 /// What a box or junction picked shows: a table, or text.
@@ -401,26 +378,22 @@ impl DesignerView {
             at,
             state: NodeState::Idle,
         });
-        let added = self.nodes.len() - 1;
-        let added = self.reorder(Some(added));
+        self.selected = Some(self.nodes.len() - 1);
+        self.reorder();
         self.reset();
-        self.pick(added, window, cx);
+        if let Some(added) = self.selected {
+            self.pick(added, window, cx);
+        }
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// Removes the picked box. Pressing its close button picked it, after
     /// [`Self::settle`] took in any edit that moved it.
     fn remove_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.selected {
-            self.remove(index, window, cx);
-        }
-    }
-
-    fn remove(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < self.nodes.len() {
-            self.nodes.remove(index);
-        }
-        self.selected = None;
+        let Some(index) = self.selected.take() else {
+            return;
+        };
+        self.nodes.remove(index);
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.reset();
@@ -460,7 +433,7 @@ impl DesignerView {
     /// Takes the editor's text into the picked box. Text with pipes in it
     /// becomes a box for each Stage.
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.selected.filter(|index| *index < self.nodes.len()) else {
+        let Some(index) = self.selected else {
             return;
         };
         let typed = self.input.read(cx).value().trim().to_string();
@@ -468,7 +441,7 @@ impl DesignerView {
             return;
         }
         if typed.is_empty() {
-            self.remove(index, window, cx);
+            self.remove_picked(window, cx);
             return;
         }
         let pieces: Vec<String> = stages::stages_of(
@@ -503,26 +476,16 @@ impl DesignerView {
     }
 
     /// Puts the boxes in order from left to right, which is the pipeline's
-    /// order.
-    ///
-    /// # Returns
-    ///
-    /// Where box `following` is now.
-    fn reorder(&mut self, following: Option<usize>) -> usize {
+    /// order, with the same box picked.
+    fn reorder(&mut self) {
         let order = left_to_right(self.nodes.iter().map(|node| node.at.x));
-        let moved = following.and_then(|old| order.iter().position(|index| *index == old));
-        let selected = self
+        self.selected = self
             .selected
             .and_then(|old| order.iter().position(|index| *index == old));
-        let changed = order.iter().enumerate().any(|(new, old)| new != *old);
-        if changed {
-            self.nodes = order
-                .iter()
-                .map(|index| self.nodes[*index].clone())
-                .collect();
-            self.selected = selected;
-        }
-        moved.unwrap_or_default()
+        self.nodes = order
+            .into_iter()
+            .map(|index| self.nodes[index].clone())
+            .collect();
     }
 
     /// Runs the Stages from the first, one at a time, stopping at one that
@@ -711,11 +674,11 @@ impl DesignerView {
     /// Drops the box being dragged; moving it past another changes the
     /// pipeline's order.
     fn let_go(&mut self, cx: &mut Context<Self>) {
-        let Some(grab) = self.grab.take() else {
+        if self.grab.take().is_none() {
             return;
-        };
+        }
         let before = self.source();
-        self.reorder(Some(grab.node));
+        self.reorder();
         if self.source() != before {
             self.reset();
         }
@@ -816,12 +779,11 @@ impl DesignerView {
         let lines: Vec<Line> = self
             .nodes
             .windows(2)
-            .zip(1..)
-            .map(|(pair, to)| Line {
+            .map(|pair| Line {
                 from: pair[0].at + point(px(NODE_WIDTH), px(NODE_HEIGHT / 2.)),
                 to: pair[1].at + point(px(0.), px(NODE_HEIGHT / 2.)),
                 carrying: match pair[1].state {
-                    NodeState::Running(started) if to > 0 => Some(started),
+                    NodeState::Running(started) => Some(started),
                     _ => None,
                 },
             })
@@ -891,8 +853,8 @@ impl DesignerView {
                     .min_w_full()
                     .w(width + px(160.))
                     .h(height)
-                    .drag_over::<PaletteDrag>(|style, _, _, _| style.bg(gpui::transparent_black()))
-                    .on_drop(cx.listener(|this, drag: &PaletteDrag, window, cx| {
+                    .drag_over::<Entry>(|style, _, _, _| style.bg(gpui::transparent_black()))
+                    .on_drop(cx.listener(|this, drag: &Entry, window, cx| {
                         let at = this.on_canvas(window.mouse_position())
                             - point(px(NODE_WIDTH / 2.), px(NODE_HEIGHT / 2.));
                         let at = point(at.x.max(px(0.)), at.y.max(px(0.)));
@@ -986,14 +948,9 @@ impl DesignerView {
                             .child(node.text.clone()),
                     )
                     .child(
-                        Button::new(("remove", index))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Close))
-                            .tooltip("Remove this Stage")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.remove_picked(window, cx)),
-                            ),
+                        super::close_button(("remove", index), "Remove this Stage").on_click(
+                            cx.listener(|this, _, window, cx| this.remove_picked(window, cx)),
+                        ),
                     ),
             )
             .child(
@@ -1236,15 +1193,10 @@ pub fn open(
     if let Some(titlebar) = &mut options.titlebar {
         titlebar.title = Some("Pipeline Designer".into());
     }
-    let made: Rc<Cell<Option<Entity<DesignerView>>>> = Rc::default();
-    let keep = made.clone();
-    cx.open_window(options, move |window, cx| {
-        let view = cx.new(|cx| DesignerView::new(snapshot, &source, record, window, cx));
-        keep.set(Some(view.clone()));
-        cx.new(|cx| gpui::component::Root::new(view, window, cx))
+    let (_, designer) = gpui::open_window(options, cx, |window, cx| {
+        cx.new(|cx| DesignerView::new(snapshot, &source, record, window, cx))
     })?;
-    made.take()
-        .ok_or_else(|| anyhow::anyhow!("the designer's window opened without it"))
+    Ok(designer)
 }
 
 #[cfg(test)]

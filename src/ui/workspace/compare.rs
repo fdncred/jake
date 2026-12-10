@@ -2,22 +2,21 @@
 //! above the prompt while one result waits for another, and the Entry that
 //! shows what differs.
 
-use std::sync::Arc;
 use std::time::Instant;
 
+use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::{Icon, Selectable as _, Sizable as _};
+use gpui::component::{Selectable as _, Sizable as _};
 use gpui::{
     AnyElement, App, AppContext as _, Context, IntoElement, ParentElement, SharedString, Styled,
-    div,
+    Window, div,
 };
 
-use super::{BlockView, Entry, EntryKind, EntryState, Workspace};
+use super::{BlockView, EntryKind, EntryState, Workspace};
 use crate::diff::{self, Comparison, Side, TableComparison};
-use crate::engine::Status;
 use crate::model::{EntryId, Line, Paint, Span, TextStyle, plain_text};
 use crate::ui::text::{TextKind, TextView};
-use crate::ui::{Look, MonoText as _};
+use crate::ui::{Look, MonoText as _, icon_button};
 
 /// What a line above the prompt says about an Entry picked for something.
 pub(super) struct PickBar {
@@ -28,14 +27,14 @@ pub(super) struct PickBar {
     /// The Entry picked.
     pub(super) entry: EntryId,
     /// What to do next.
-    pub(super) hint: &'static str,
+    pub(super) hint: SharedString,
 }
 
 /// A result picked to compare, waiting for the one to compare it with.
 pub(super) struct Pick {
     pub(super) entry: EntryId,
     /// The result as it was when picked.
-    side: Arc<Side>,
+    side: Side,
 }
 
 /// The ANSI colors the two sources are marked in, as a text Comparison
@@ -81,28 +80,15 @@ impl Workspace {
             .map(|text| Side::Text(text.read(cx).plain_text()))
     }
 
-    /// Whether an Entry offers Compare: a pipeline that finished with a
-    /// table or text.
-    fn comparable(&self, entry: EntryId, cx: &App) -> bool {
-        let Some(index) = self.position(entry) else {
-            return false;
-        };
-        let shown = &self.entries[index];
-        shown.kind == EntryKind::Pipeline
-            && matches!(shown.state, EntryState::Done { .. })
-            && shown.result.is_some_and(|result| {
-                self.table(entry, result, cx).is_some() || self.text(entry, result, cx).is_some()
-            })
-    }
-
-    /// The Compare button: picks this Entry's result, or compares the one
-    /// picked before with it.
+    /// The Compare button of an Entry that finished with a table or text:
+    /// picks its result, or compares the one picked before with it.
     pub(super) fn compare_button(
         &self,
         entry: EntryId,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.comparable(entry, cx) {
+        let result = self.entries[self.position(entry)?].result?;
+        if self.table(entry, result, cx).is_none() && self.text(entry, result, cx).is_none() {
             return None;
         }
         let picked = self.comparing.as_ref().map(|pick| pick.entry);
@@ -118,10 +104,7 @@ impl Workspace {
             ),
         };
         Some(
-            Button::new(("compare", entry.0))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(gpui::assets::IconName::GitCompare))
+            icon_button(("compare", entry.0), IconName::GitCompare)
                 .label(label)
                 .selected(picked == Some(entry))
                 .tooltip(tooltip)
@@ -141,10 +124,7 @@ impl Workspace {
                 }
             }
             None => {
-                self.comparing = self.result_side(entry, cx).map(|side| Pick {
-                    entry,
-                    side: Arc::new(side),
-                });
+                self.comparing = self.result_side(entry, cx).map(|side| Pick { entry, side });
             }
         }
         cx.notify();
@@ -183,32 +163,18 @@ impl Workspace {
         started: Instant,
         cx: &mut Context<Self>,
     ) {
-        let id = EntryId(self.next_entry);
-        self.next_entry += 1;
         let source_text = plain_text(&source).into();
-        let mut entry = Entry::new(
-            id,
-            source,
-            source_text,
-            EntryState::Done {
-                status: Status::Done,
-                exit_code: 0,
-                duration: started.elapsed(),
-            },
-        );
+        let entry = self.append(source, source_text, EntryState::done(started.elapsed()));
         entry.kind = EntryKind::Comparison;
-        entry.prompt.left = vec![vec![Span {
-            text: "Comparison".into(),
-            style: TextStyle::default(),
-        }]];
-        self.entries.push(entry);
+        entry.prompt.left = crate::ansi::parse("Comparison");
+        let id = entry.id;
         let index = self.entries.len() - 1;
         let blocks = match found {
             Comparison::Tables(found) => {
                 let mut blocks = vec![BlockView::Note(found.summary().into())];
                 let TableComparison { table, marks, .. } = *found;
                 if !table.rows.is_empty() {
-                    let block = self.local_block_id();
+                    let block = self.local_ids.next();
                     let view = self.table_block_view(id, index, block, table, None, cx);
                     if let BlockView::Table(table) = &view {
                         table.update(cx, |table, _| table.set_marks(marks));
@@ -220,7 +186,7 @@ impl Workspace {
             Comparison::Texts(found) => {
                 let mut blocks = vec![BlockView::Note(found.summary().into())];
                 if !found.lines.is_empty() {
-                    let block = self.local_block_id();
+                    let block = self.local_ids.next();
                     blocks.push(BlockView::Text(
                         cx.new(|_| TextView::new(block, TextKind::Plain, found.lines, None)),
                     ));
@@ -229,8 +195,6 @@ impl Workspace {
             }
         };
         self.entries[index].blocks = blocks;
-        let count = self.entries.len();
-        self.list.splice(count - 1..count - 1, 1);
         self.list.scroll_to_end();
         cx.notify();
     }
@@ -243,9 +207,9 @@ impl Workspace {
                 id: "compare-cancel",
                 doing: "Comparing",
                 entry: pick.entry,
-                hint: "pick Compare on another Entry",
+                hint: "pick Compare on another Entry".into(),
             },
-            |this| this.comparing = None,
+            |this, _, _| this.comparing = None,
             cx,
         )
     }
@@ -255,7 +219,7 @@ impl Workspace {
     pub(super) fn pick_bar(
         &self,
         bar: PickBar,
-        cancel: impl Fn(&mut Self) + 'static,
+        cancel: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let source: SharedString = self.entries[self.position(bar.entry)?]
@@ -282,8 +246,8 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .label("Cancel")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cancel(this);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cancel(this, window, cx);
                             cx.notify();
                         })),
                 )

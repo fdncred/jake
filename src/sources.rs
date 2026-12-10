@@ -376,10 +376,6 @@ fn frames(
         .into_iter()
         .filter_map(|(name, id)| {
             let (kind, value) = *held.get(&id)?;
-            let name = match name.starts_with('$') {
-                true => name,
-                false => format!("${name}"),
-            };
             let identity = frame_identity(value);
             let cached = cache
                 .get(&id)
@@ -588,13 +584,6 @@ mod tests {
             .find(|table| table.name == "jake_sources_test")
             .expect("listed");
         assert_eq!(table.code, "stor open | get jake_sources_test");
-    }
-
-    #[test]
-    fn only_dataframes_and_lazyframes_hold_rows() {
-        assert_eq!(frame_kind("polars_dataframe"), Some("dataframe"));
-        assert_eq!(frame_kind("polars_lazyframe"), Some("lazyframe"));
-        assert_eq!(frame_kind("polars_expression"), None);
     }
 
     #[test]

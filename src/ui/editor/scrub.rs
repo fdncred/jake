@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use gpui::base::input::RopeExt as _;
 use gpui::{
     Context, EntityInputHandler as _, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Styled, Window, anchored, deferred, div,
@@ -46,13 +47,13 @@ impl PromptEditor {
         let Some(snapshot) = self.snapshot.borrow().clone() else {
             return;
         };
-        let Some(utf16) = self.state.update(cx, |state, cx| {
-            state.character_index_for_point(event.position, window, cx)
+        let Some(offset) = self.state.update(cx, |state, cx| {
+            let utf16 = state.character_index_for_point(event.position, window, cx)?;
+            Some(state.text().offset_utf16_to_offset(utf16))
         }) else {
             return;
         };
-        let text = self.state.read(cx).value().to_string();
-        let offset = byte_offset(&text, utf16);
+        let text = self.state.read(cx).value();
         let Some(literal) = scrub::literal_at(&snapshot.engine_state, &text, offset) else {
             return;
         };
@@ -134,39 +135,5 @@ impl PromptEditor {
                     ),
             ),
         ))
-    }
-}
-
-/// The byte offset of a UTF-16 offset in `text`, as the platform's text
-/// input counts.
-fn byte_offset(text: &str, utf16: usize) -> usize {
-    let mut units = 0;
-    for (index, character) in text.char_indices() {
-        if units >= utf16 {
-            return index;
-        }
-        units += character.len_utf16();
-    }
-    text.len()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn utf16_offsets_become_byte_offsets() {
-        assert_eq!(byte_offset("ls | first 3", 11), 11);
-        assert_eq!(
-            byte_offset("é | first 3", 10),
-            11,
-            "é is two bytes, one unit"
-        );
-        assert_eq!(
-            byte_offset("🦀 1kb", 3),
-            5,
-            "a crab is four bytes, two units"
-        );
-        assert_eq!(byte_offset("ab", 9), 2);
     }
 }

@@ -30,7 +30,7 @@ use nu_protocol::shell_error::io::IoError;
 use nu_protocol::{
     BlockId, ByteStream, ByteStreamSource, ByteStreamType, Category, DeclId, ListStream,
     PipelineData, PipelineMetadata, ShellError, Signals, Signature, Span, SyntaxShape, Type, Value,
-    VarId, format_cli_error,
+    VarId,
 };
 
 use crate::engine::{self, Bridge, Detached, Ending, EngineEvent, Snapshot};
@@ -276,8 +276,6 @@ struct Walked {
     script: Script,
     /// Where in the parse each of the script's pipelines is.
     sites: Vec<Site>,
-    /// The taps the junctions call for, in the order the sites are.
-    taps: Vec<TapSite>,
     /// Variables from this one on are the script's own.
     first_var: usize,
     /// Where the script is among the parse's spans.
@@ -293,14 +291,6 @@ struct Site {
     index: usize,
     /// Which of the script's pipelines it is.
     pipeline: usize,
-}
-
-/// One tap: where it sits, and whether it is its pipeline's first, where
-/// a breakpoint waits.
-#[derive(Clone, Copy, Debug)]
-struct TapSite {
-    point: Point,
-    first: bool,
 }
 
 /// Parses the script and walks the parse.
@@ -323,18 +313,8 @@ fn parse_script(
     if pushed.is_ok() {
         working_set.files.pop();
     }
-    let error: Option<&dyn miette::Diagnostic> = working_set
-        .parse_errors
-        .first()
-        .map(|error| error as &dyn miette::Diagnostic)
-        .or_else(|| {
-            working_set
-                .compile_errors
-                .first()
-                .map(|error| error as &dyn miette::Diagnostic)
-        });
-    if let Some(error) = error {
-        return Err(format_cli_error(None, working_set, error, None));
+    if let Some(error) = engine::first_error(None, working_set) {
+        return Err(error);
     }
     // `nu` runs `main` when the script has it or a subcommand of it, such
     // as `def "main build"`.
@@ -365,7 +345,6 @@ fn parse_script(
                 ..Script::default()
             },
             sites: Vec::new(),
-            taps: Vec::new(),
             first_var,
             bounds: Span::new(start, start + source.len()),
         },
@@ -390,14 +369,6 @@ enum Statement {
     Steps,
 }
 
-/// Where `pipeline`'s first element starts among the parse's spans.
-fn element_start(pipeline: &ast::Pipeline) -> usize {
-    pipeline
-        .elements
-        .first()
-        .map_or(0, |element| element.expr.span.start)
-}
-
 /// Walks a parse, in the order the script reads, building its graph.
 struct Walker<'a, 'b> {
     working_set: &'a StateWorkingSet<'b>,
@@ -416,9 +387,6 @@ impl Walker<'_, '_> {
     fn walk(&mut self, block: &Block, id: Option<BlockId>) -> Vec<Item> {
         let mut items = Vec::new();
         for (index, pipeline) in block.pipelines.iter().enumerate() {
-            if pipeline.elements.is_empty() {
-                continue;
-            }
             match self.statement(pipeline) {
                 Statement::Binding { binding, value } => {
                     let mut value = self.walk_child(value);
@@ -430,7 +398,8 @@ impl Walker<'_, '_> {
                     items.extend(value);
                 }
                 Statement::Holder { text, children } => {
-                    items.extend(self.frames(text, element_start(pipeline), children));
+                    let start = pipeline.elements[0].expr.span.start;
+                    items.extend(self.frames(text, start, children));
                 }
                 Statement::Note(text) => items.push(Item::Note(text)),
                 Statement::Steps => {
@@ -511,18 +480,6 @@ impl Walker<'_, '_> {
             .map(|element| self.element(element))
             .collect();
         let tapped = self.junctions(&pipeline.elements);
-        let first = tapped.iter().position(|tapped| *tapped);
-        for (position, tapped) in tapped.iter().enumerate() {
-            if *tapped {
-                self.walked.taps.push(TapSite {
-                    point: Point {
-                        pipeline: site.pipeline,
-                        position,
-                    },
-                    first: first == Some(position),
-                });
-            }
-        }
         self.walked
             .script
             .pipelines
@@ -835,30 +792,23 @@ impl Walker<'_, '_> {
     }
 }
 
-/// A script parsed with its taps, ready to merge into the copy of the
-/// Session that runs it.
-struct Prepared {
-    block: Arc<Block>,
-    delta: StateDelta,
-    script: Script,
-}
-
 /// Parses the script with a tap at each junction [`Walker::junctions`]
-/// allows, made by `tap` from the taps' sites and the script's first
-/// variable.
+/// allows, made by `tap` from the script's first variable.
+///
+/// # Returns
+///
+/// The script's top block, its parse, ready to merge into the copy of the
+/// Session that runs it, and its outline.
 fn prepare(
     engine_state: &EngineState,
     path: &Path,
     source: &str,
-    tap: impl FnOnce(Arc<[TapSite]>, usize) -> Tap,
-) -> Result<Prepared, String> {
+    tap: impl FnOnce(usize) -> Tap,
+) -> Result<(Arc<Block>, StateDelta, Script), String> {
     let first_block = engine_state.num_blocks();
     let mut working_set = StateWorkingSet::new(engine_state);
-    let (block, mut walked) = parse_script(&mut working_set, path, source)?;
-    let decl = working_set.add_decl(Box::new(tap(
-        Arc::from(std::mem::take(&mut walked.taps)),
-        walked.first_var,
-    )));
+    let (block, walked) = parse_script(&mut working_set, path, source)?;
+    let decl = working_set.add_decl(Box::new(tap(walked.first_var)));
     let mut top = Arc::unwrap_or_clone(block);
     instrument(&mut working_set, &mut top, &walked, decl);
     // Every block of the script with IR of its own compiles again, with its
@@ -878,19 +828,13 @@ fn prepare(
     if let Ok(ir) = nu_engine::compile(&working_set, &top) {
         top.ir_block = Some(ir);
     }
-    Ok(Prepared {
-        block: Arc::new(top),
-        delta: working_set.render(),
-        script: walked.script,
-    })
+    Ok((Arc::new(top), working_set.render(), walked.script))
 }
 
 /// Puts the taps in the parse: before each pipeline's first element and
 /// after each of its elements, at the junctions its [`ScriptPipeline`]
-/// says are tapped. A tap's index is its place among all the taps, in the
-/// order of the sites.
+/// says are tapped.
 fn instrument(working_set: &mut StateWorkingSet, top: &mut Block, walked: &Walked, decl: DeclId) {
-    let mut next_tap: i64 = 0;
     for site in &walked.sites {
         let pipelines = match site.block {
             Some(id) => &working_set.get_block(id).pipelines,
@@ -898,13 +842,18 @@ fn instrument(working_set: &mut StateWorkingSet, top: &mut Block, walked: &Walke
         };
         let elements = pipelines[site.index].elements.clone();
         let tapped = &walked.script.pipelines[site.pipeline].tapped;
+        let first = tapped.iter().position(|tapped| *tapped);
         let mut joined = Vec::with_capacity(elements.len() * 2 + 1);
         for (position, tapped) in tapped.iter().enumerate() {
             if *tapped {
                 // Errors a tap raises point at the element it follows.
                 let near = elements[position.saturating_sub(1)].expr.span;
-                joined.push(tap_element(working_set, decl, next_tap, near));
-                next_tap += 1;
+                let point = Point {
+                    pipeline: site.pipeline,
+                    position,
+                };
+                let is_first = first == Some(position);
+                joined.push(tap_element(working_set, decl, point, is_first, near));
             }
             if let Some(element) = elements.get(position) {
                 joined.push(element.clone());
@@ -921,18 +870,25 @@ fn instrument(working_set: &mut StateWorkingSet, top: &mut Block, walked: &Walke
     }
 }
 
-/// A call of the tap command with its index.
+/// A call of the tap command at `point`, which is its pipeline's `first`
+/// tap or a later one.
 fn tap_element(
     working_set: &mut StateWorkingSet,
     decl: DeclId,
-    index: i64,
+    point: Point,
+    first: bool,
     span: Span,
 ) -> PipelineElement {
-    let index = Expression::new(working_set, Expr::Int(index), span, Type::Int);
+    let arguments = [
+        (Expr::Int(point.pipeline as i64), Type::Int),
+        (Expr::Int(point.position as i64), Type::Int),
+        (Expr::Bool(first), Type::Bool),
+    ]
+    .map(|(value, ty)| Argument::Positional(Expression::new(working_set, value, span, ty)));
     let call = ast::Call {
         decl_id: decl,
         head: span,
-        arguments: vec![Argument::Positional(index)],
+        arguments: arguments.to_vec(),
         parser_info: HashMap::new(),
     };
     PipelineElement {
@@ -1187,15 +1143,11 @@ impl Controller {
         variables: impl FnOnce() -> Vec<(String, Value)>,
     ) -> Result<(), ShellError> {
         let mut state = self.turn(arrival)?;
-        let recording = state
+        let earlier = state.recordings.get(&arrival.point);
+        let hits = 1 + earlier.map_or(0, |recording| recording.hits);
+        state
             .recordings
-            .entry(arrival.point)
-            .or_insert_with(|| Recording {
-                output: output.clone(),
-                hits: 0,
-            });
-        recording.output = output;
-        recording.hits += 1;
+            .insert(arrival.point, Recording { output, hits });
         self.changed.store(true, Ordering::Release);
         if !state.waits_at(arrival) {
             return Ok(());
@@ -1241,7 +1193,6 @@ struct Arrival {
 struct Tap {
     controller: Arc<Controller>,
     bridge: Arc<Bridge>,
-    sites: Arc<[TapSite]>,
     /// Variables from this one on are the script's own.
     first_var: usize,
 }
@@ -1253,7 +1204,13 @@ impl Command for Tap {
 
     fn signature(&self) -> Signature {
         Signature::build(TAP)
-            .required("index", SyntaxShape::Int, "Which junction it is at.")
+            .required("pipeline", SyntaxShape::Int, "Which pipeline it is in.")
+            .required("position", SyntaxShape::Int, "Which junction it is at.")
+            .required(
+                "first",
+                SyntaxShape::Boolean,
+                "Whether it is the first there.",
+            )
             .input_output_types(vec![(Type::Any, Type::Any)])
             .category(Category::Debug)
     }
@@ -1269,10 +1226,13 @@ impl Command for Tap {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let site = self.sites[call.req::<usize>(engine_state, stack, 0)?];
+        let point = Point {
+            pipeline: call.req(engine_state, stack, 0)?,
+            position: call.req(engine_state, stack, 1)?,
+        };
         let arrival = Arrival {
-            point: site.point,
-            first: site.first,
+            point,
+            first: call.req(engine_state, stack, 2)?,
             depth: stack.recursion_count,
             span: call.head,
         };
@@ -1286,7 +1246,7 @@ impl Command for Tap {
             signals: engine_state.signals().clone(),
             publish: (!waits).then(|| Publish {
                 controller: self.controller.clone(),
-                point: site.point,
+                point,
             }),
         };
         let (output, data) = match input {
@@ -1296,10 +1256,10 @@ impl Command for Tap {
                 if matches!(stream.source(), ByteStreamSource::Child(_))
                     && engine::to_screen(engine_state, stack) =>
             {
-                (
-                    self.print(engine_state, stack, stream, metadata)?,
-                    PipelineData::empty(),
-                )
+                let value = stream.into_value()?;
+                let shown = vec![value.clone()];
+                engine::show_values(&self.bridge, engine_state, stack, metadata.as_ref(), shown)?;
+                (Output::new(value, false, metadata), PipelineData::empty())
             }
             input => copy.record(input)?,
         };
@@ -1307,36 +1267,6 @@ impl Command for Tap {
             variables(engine_state, stack, self.first_var)
         })?;
         Ok(data)
-    }
-}
-
-impl Tap {
-    /// Shows a program's output where the script shows what it prints.
-    fn print(
-        &self,
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        stream: ByteStream,
-        metadata: Option<PipelineMetadata>,
-    ) -> Result<Output, ShellError> {
-        let value = stream.into_value()?;
-        engine::show_values(
-            &self.bridge,
-            engine_state,
-            stack,
-            metadata.as_ref(),
-            vec![value.clone()],
-        )?;
-        Ok(output(value, false, metadata))
-    }
-}
-
-fn output(value: Value, truncated: bool, metadata: Option<PipelineMetadata>) -> Output {
-    Output {
-        value: Arc::new(value),
-        truncated,
-        metadata: metadata.map(Arc::new),
-        effects: Arc::default(),
     }
 }
 
@@ -1362,11 +1292,11 @@ impl Copy {
     fn record(self, input: PipelineData) -> Result<(Output, PipelineData), ShellError> {
         let span = self.span;
         Ok(match input {
-            PipelineData::Empty => (output(Value::nothing(span), false, None), input),
+            PipelineData::Empty => (Output::new(Value::nothing(span), false, None), input),
             PipelineData::Value(value, metadata) => {
                 let (copy, truncated) = capped(&value);
                 (
-                    output(copy, truncated, metadata.clone()),
+                    Output::new(copy, truncated, metadata.clone()),
                     PipelineData::Value(value, metadata),
                 )
             }
@@ -1375,7 +1305,7 @@ impl Copy {
                 if matches!(stream.source(), ByteStreamSource::Child(_)) =>
             {
                 (
-                    output(Value::nothing(span), false, metadata.clone()),
+                    Output::new(Value::nothing(span), false, metadata.clone()),
                     PipelineData::byte_stream(stream, metadata),
                 )
             }
@@ -1413,7 +1343,7 @@ impl Copy {
                 }
             };
         (
-            output(Value::list(copy, span), truncated, metadata.clone()),
+            Output::new(Value::list(copy, span), truncated, metadata.clone()),
             PipelineData::list_stream(ListStream::new(items, span, self.signals), metadata),
         )
     }
@@ -1451,7 +1381,7 @@ impl Copy {
             }
         };
         Ok((
-            output(bytes_value(&copy, kind, span), truncated, metadata.clone()),
+            Output::new(bytes_value(&copy, kind, span), truncated, metadata.clone()),
             PipelineData::byte_stream(ByteStream::read(rest, span, self.signals, kind), metadata),
         ))
     }
@@ -1478,7 +1408,7 @@ impl<I> FlowingList<I> {
             let copy = Value::list(std::mem::take(&mut self.kept), span);
             publish
                 .controller
-                .update(publish.point, output(copy, truncated, metadata));
+                .update(publish.point, Output::new(copy, truncated, metadata));
         }
     }
 }
@@ -1520,7 +1450,7 @@ impl<R> FlowingBytes<R> {
             let copy = bytes_value(&self.kept, self.kind, span);
             publish
                 .controller
-                .update(publish.point, output(copy, truncated, metadata));
+                .update(publish.point, Output::new(copy, truncated, metadata));
         }
     }
 }
@@ -1650,27 +1580,18 @@ pub fn start(
     let mut detached = Detached::new(snapshot, interrupt.clone(), events_tx);
     let controller = Arc::new(Controller::new(interrupt));
     let bridge = detached.bridge();
-    let prepared = prepare(
-        detached.engine_state_mut(),
-        path,
-        source,
-        |sites, first_var| Tap {
-            controller: controller.clone(),
-            bridge,
-            sites,
-            first_var,
-        },
-    )?;
+    let tap = |first_var| Tap {
+        controller: controller.clone(),
+        bridge,
+        first_var,
+    };
+    let (block, delta, script) = prepare(detached.engine_state_mut(), path, source, tap)?;
     set_file(&mut detached, path);
     detached
         .engine_state_mut()
-        .merge_delta(prepared.delta)
+        .merge_delta(delta)
         .map_err(|err| err.to_string())?;
-    let main = prepared
-        .script
-        .has_main
-        .then(|| format!("main {arguments}"));
-    let block = prepared.block;
+    let main = script.has_main.then(|| format!("main {arguments}"));
     let run_controller = controller.clone();
     std::thread::Builder::new()
         .name("jake script".into())
@@ -1684,7 +1605,7 @@ pub fn start(
         })
         .map_err(|err| format!("could not start the script: {err}"))?;
     Ok(Run {
-        script: prepared.script,
+        script,
         controller,
         events,
     })
@@ -1714,6 +1635,11 @@ mod tests {
 
     fn path() -> PathBuf {
         std::env::temp_dir().join("jake-script-test.nu")
+    }
+
+    fn outlined(source: &str) -> Script {
+        let snapshot = crate::engine::test_snapshot();
+        outline(&snapshot.engine_state, &path(), source).expect("parses")
     }
 
     fn start_script(source: &str) -> Run {
@@ -1783,7 +1709,7 @@ mod tests {
     fn shown_plainly(source: &str) -> Vec<String> {
         let snapshot = crate::engine::test_snapshot();
         let (sender, events) = async_channel::unbounded();
-        let mut detached = Detached::new(&snapshot, Arc::new(AtomicBool::new(false)), sender);
+        let mut detached = Detached::new(&snapshot, Arc::default(), sender);
         let mut working_set = StateWorkingSet::new(detached.engine_state_mut());
         let (block, walked) = parse_script(&mut working_set, &path(), source).expect("parses");
         let delta = working_set.render();
@@ -1850,14 +1776,13 @@ mod tests {
 
     #[test]
     fn the_final_point_ends_mains_last_pipeline() {
-        let snapshot = crate::engine::test_snapshot();
         let source = "def helper [] { 1 | each {|x| $x } }\n\
             def main [] {\n\
             \x20   let a = [1 2] | each {|x| $x * 2 }\n\
             \x20   $a | length\n\
             }\n";
 
-        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let script = outlined(source);
         let point = script.final_point().expect("a final point");
 
         let labels: Vec<&str> = script.pipelines[point.pipeline]
@@ -1871,10 +1796,9 @@ mod tests {
 
     #[test]
     fn a_script_without_main_ends_with_its_own_last_pipeline() {
-        let snapshot = crate::engine::test_snapshot();
         let source = "def main-ish [] { 1 }\n[1 2] | each {|x| $x }\n3 | into string\n";
 
-        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let script = outlined(source);
         let point = script.final_point().expect("a final point");
 
         assert_eq!(script.main, None);
@@ -1888,10 +1812,9 @@ mod tests {
 
     #[test]
     fn a_body_ending_in_a_branch_has_no_final_point() {
-        let snapshot = crate::engine::test_snapshot();
         let source = "def main [] {\n    if true { 1 } else { 2 }\n}\n";
 
-        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let script = outlined(source);
 
         assert!(script.main.is_some());
         assert_eq!(script.final_point(), None);
@@ -1899,10 +1822,9 @@ mod tests {
 
     #[test]
     fn a_script_with_only_main_subcommands_has_no_final_point() {
-        let snapshot = crate::engine::test_snapshot();
         let source = "def 'main build' [] { 'built' }\n'loaded' | str length\n";
 
-        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let script = outlined(source);
 
         assert!(script.has_main);
         assert_eq!(script.final_point(), None);
@@ -1910,9 +1832,7 @@ mod tests {
 
     #[test]
     fn the_element_at_a_point_is_the_next_one_or_else_the_last() {
-        let snapshot = crate::engine::test_snapshot();
-        let script =
-            outline(&snapshot.engine_state, &path(), "[3 1] | sort | first\n").expect("parses");
+        let script = outlined("[3 1] | sort | first\n");
         let at = |position| {
             script
                 .element_at(Point {
@@ -1930,10 +1850,9 @@ mod tests {
 
     #[test]
     fn an_element_covers_the_lines_its_text_spans() {
-        let snapshot = crate::engine::test_snapshot();
         let source = "# a comment\n[1 2] | each {|x|\n    $x * 2\n} | sum\n";
 
-        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let script = outlined(source);
         let elements = &script.pipelines[0].elements;
 
         assert_eq!(elements[0].lines(source), 1..2);
@@ -1943,7 +1862,6 @@ mod tests {
 
     #[test]
     fn the_outline_nests_bodies_in_frames_and_binds_variables() {
-        let snapshot = crate::engine::test_snapshot();
         let source = "use std/log\n\
             def main [] {\n\
             \x20   let files = [a b] | each { |f| $f | str upcase }\n\
@@ -1951,7 +1869,7 @@ mod tests {
             \x20   let picked = if true { 1 } else { 2 }\n\
             }\n";
 
-        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let script = outlined(source);
 
         let mut lines = Vec::new();
         sketch(&script.items, 0, &mut lines);
@@ -1998,10 +1916,9 @@ mod tests {
 
     #[test]
     fn an_alias_call_cant_change_the_arguments_its_alias_holds() {
-        let snapshot = crate::engine::test_snapshot();
         let source = "alias shout = echo hello\nshout\n";
 
-        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let script = outlined(source);
 
         let call = &script.pipelines.last().expect("a pipeline").elements[0];
         assert!(!call.properties.is_empty());
@@ -2014,13 +1931,12 @@ mod tests {
 
     #[test]
     fn an_element_has_its_arguments_and_flags_as_properties() {
-        let snapshot = crate::engine::test_snapshot();
         let source = "def twice [n: int] { $n * 2 }\n\
             ls | where size > 1kb | sort-by name -r | first 2\n\
             ^echo hi there\n\
             twice 4";
 
-        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let script = outlined(source);
 
         let element =
             |pipeline: usize, element: usize| &script.pipelines[pipeline].elements[element];
@@ -2075,15 +1991,10 @@ mod tests {
 
     #[test]
     fn a_box_that_changes_things_outside_jake_says_so() {
-        let snapshot = crate::engine::test_snapshot();
-
-        let script = outline(
-            &snapshot.engine_state,
-            &path(),
+        let script = outlined(
             "'x' | save -f out.txt
 'x' | str length",
-        )
-        .expect("parses");
+        );
 
         let changes: Vec<Vec<bool>> = script
             .pipelines
@@ -2131,10 +2042,9 @@ mod tests {
 
     #[test]
     fn junctions_skip_programs_redirections_and_what_takes_their_output() {
-        let snapshot = crate::engine::test_snapshot();
         let source = "^echo hi | complete\n[1] o> /dev/null\n[1] | describe";
 
-        let script = outline(&snapshot.engine_state, &path(), source).expect("parses");
+        let script = outlined(source);
 
         let tapped: Vec<&[bool]> = script
             .pipelines
@@ -2193,7 +2103,9 @@ mod tests {
             "def f [] { if true { return 5 }; 6 }\nf",
             "mut s = 0\nfor x in 1..5 { if $x == 2 { continue }; if $x == 4 { break }; $s += $x }\n$s",
             "1..50 | par-each { $in * 2 } | sort | last",
-            "ls | metadata",
+            // Without its span, which moves when another test's `cd` changes
+            // the folder that booting nushell records.
+            "ls | metadata | reject span",
             "^echo hi | complete",
             "[1 2] | each { error make { msg: boom } }",
             "try { error make { msg: inner } } catch { |e| $e.msg }",

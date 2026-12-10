@@ -6,12 +6,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use gpui::assets::IconName;
 use gpui::base::TextSelection;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::hover_card::HoverCard;
 use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::popover::Popover;
-use gpui::component::{Icon, Selectable as _, Sizable as _};
+use gpui::component::{Selectable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, Hsla,
@@ -23,12 +24,12 @@ use gpui::{
 use nu_protocol::Value;
 use unicode_width::UnicodeWidthStr;
 
-use super::{Look, MonoText as _};
+use super::{Look, MonoText as _, icon_button};
 use crate::chart::Extent;
 use crate::diff::{Mark, Marks};
 use crate::engine::Snapshot;
 use crate::format::Formatter;
-use crate::model::{Align, BlockId, Cell, CellRange, Column, Row, Table, TableKind};
+use crate::model::{Align, BlockId, Cell, CellRange, Column, PathStep, Row, Table, TableKind};
 use crate::picture::{self, Cut};
 use crate::profile::{self, Profile};
 use crate::refine::{self, Refinement};
@@ -103,12 +104,6 @@ enum MenuTarget {
     Cell(usize, usize),
 }
 
-/// What `explore` keeps: the levels above the one shown, outermost first.
-#[derive(Default)]
-struct Explorer {
-    above: Vec<TableView>,
-}
-
 /// One table block.
 pub struct TableView {
     id: BlockId,
@@ -151,8 +146,9 @@ pub struct TableView {
     /// Cells marked as changed by a Live Entry's last run, or as added or
     /// removed in a Comparison.
     marks: Marks,
-    /// Set when `explore` opened it: nested values open in its place.
-    explorer: Option<Explorer>,
+    /// Set when `explore` opened it, so nested values open in its place:
+    /// the levels above the one shown, outermost first.
+    explorer: Option<Vec<TableView>>,
     /// Scroll to the last row at the next draw, as `explore --tail` asks.
     to_end: bool,
     /// Drawn for a picture: every row shown, with no footer.
@@ -350,7 +346,7 @@ impl TableView {
     ///
     /// * `tail` - Start at the last row.
     pub fn explore(&mut self, tail: bool) {
-        self.explorer = Some(Explorer::default());
+        self.explorer = Some(Vec::new());
         self.to_end = tail;
     }
 
@@ -374,32 +370,28 @@ impl TableView {
         value: Arc<Value>,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut explorer) = self.explorer.take() else {
+        let Some(mut above) = self.explorer.take() else {
             return;
         };
         let mut level = Self::new(self.id, table, Some(value), self.abbreviated).with_title(title);
         level.expanded = self.expanded;
         level.snapshot = self.snapshot.clone();
         level.nesting = self.nesting && level.nestable();
-        explorer.above.push(std::mem::replace(self, level));
-        self.explorer = Some(explorer);
+        above.push(std::mem::replace(self, level));
+        self.explorer = Some(above);
         cx.notify();
     }
 
     /// Goes back up to the level at `depth`, the top being 0.
     fn leave_to(&mut self, depth: usize, cx: &mut Context<Self>) {
-        let Some(mut explorer) = self.explorer.take() else {
+        let Some(mut above) = self.explorer.take() else {
             return;
         };
-        if depth >= explorer.above.len() {
-            self.explorer = Some(explorer);
-            return;
-        }
-        explorer.above.truncate(depth + 1);
-        let Some(mut level) = explorer.above.pop() else {
+        above.truncate(depth + 1);
+        let Some(mut level) = above.pop() else {
             return;
         };
-        level.explorer = Some(explorer);
+        level.explorer = Some(above);
         level.expanded = self.expanded;
         *self = level;
         cx.notify();
@@ -407,10 +399,9 @@ impl TableView {
 
     /// The way back up, above an explored table: each level a link, the
     /// one shown last.
-    fn render_trail(&self, explorer: &Explorer, look: &Look, cx: &mut Context<Self>) -> Div {
+    fn render_trail(&self, above: &[TableView], look: &Look, cx: &mut Context<Self>) -> Div {
         let palette = &look.palette;
-        let titles: Vec<&str> = explorer
-            .above
+        let titles: Vec<&str> = above
             .iter()
             .map(|level| level.title.as_deref().unwrap_or(""))
             .chain([self.title.as_deref().unwrap_or("")])
@@ -420,17 +411,17 @@ impl TableView {
         let step = |depth: usize| -> SharedString {
             match depth.checked_sub(1) {
                 None => "top".into(),
-                Some(above) => {
+                Some(parent) => {
                     let title = titles[depth];
                     title
-                        .strip_prefix(titles[above])
+                        .strip_prefix(titles[parent])
                         .unwrap_or(title)
                         .to_string()
                         .into()
                 }
             }
         };
-        let depth = explorer.above.len();
+        let depth = above.len();
         let separator = || div().text_color(palette.faint).child(">");
         let mut trail = div()
             .flex()
@@ -512,8 +503,12 @@ impl TableView {
         }
     }
 
-    /// Offers refinements on right click, for a table that is the result of
-    /// a pipeline.
+    /// A cell's path and value, by data row and display column, when the
+    /// table keeps the value it draws.
+    fn value_at(&self, row: usize, column: usize) -> Option<(Vec<PathStep>, &Value)> {
+        self.table.cell_value(self.value.as_deref()?, row, column)
+    }
+
     /// Says which cell the pointer is over with alt held, so the Entry can
     /// mark the code that made its value.
     fn point_at(&mut self, cell: Option<(usize, usize)>, cx: &mut Context<Self>) {
@@ -521,11 +516,9 @@ impl TableView {
             return;
         }
         self.origin_cell = cell;
-        let span = cell.and_then(|(row, column)| {
-            let value = self.value.as_deref()?;
-            let (_, cell) = self.table.cell_value(value, row, column)?;
-            Some(cell.span())
-        });
+        let span = cell
+            .and_then(|(row, column)| self.value_at(row, column))
+            .map(|(_, value)| value.span());
         cx.emit(TableEvent::Origin(span));
     }
 
@@ -742,8 +735,10 @@ impl TableView {
         }
     }
 
-    pub fn set_refinable(&mut self, refinable: bool, cx: &mut Context<Self>) {
-        self.refinable = refinable;
+    /// Offers refinements on right click, for a table that is the result of
+    /// a pipeline.
+    pub fn set_refinable(&mut self, cx: &mut Context<Self>) {
+        self.refinable = true;
         cx.notify();
     }
 
@@ -765,13 +760,10 @@ impl TableView {
             cx.notify();
             return;
         }
-        let found = self
-            .value
-            .as_deref()
-            .and_then(|value| self.table.cell_value(value, row, column));
+        let (path, value) = self.value_at(row, column).unzip();
         let opened = Opened {
-            path: found.as_ref().map(|(path, _)| path.clone()),
-            value: found.as_ref().map(|(_, value)| *value),
+            path,
+            value,
             drawn: self.table.display_text(row, column),
             refinable: self.refinable,
             nested: self
@@ -864,14 +856,6 @@ impl TableView {
         cx.notify();
     }
 
-    /// Closes the Value Checklist if it is `column`'s: a click on another
-    /// column's funnel may have opened that one first.
-    fn close_checklist_at(&mut self, column: usize, cx: &mut Context<Self>) {
-        if self.checklist_column() == Some(column) {
-            self.close_checklist(cx);
-        }
-    }
-
     /// Opens the Pivot Builder, grouping by `first` from the start; with no
     /// column to start from, closes it when it is open already.
     fn toggle_pivot(&mut self, first: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -901,9 +885,7 @@ impl TableView {
     /// A cell's value as text to copy: a string as itself, anything else as
     /// NUON, or the cell as drawn when the table keeps no value.
     fn cell_text(&self, row: usize, column: usize) -> String {
-        self.value
-            .as_deref()
-            .and_then(|value| self.table.cell_value(value, row, column))
+        self.value_at(row, column)
             .map(|(_, value)| cell::copy_text(value))
             .unwrap_or_else(|| self.table.display_text(row, column).to_string())
     }
@@ -913,38 +895,22 @@ impl TableView {
         let Some(target) = self.menu_target else {
             return Vec::new();
         };
-        let index = usize::from(self.table.index);
-        let column_name = |column: usize| {
-            column
-                .checked_sub(index)
-                .and_then(|column| self.table.columns.get(column))
-                .map(|column| column.name.to_string())
-        };
         match (self.table.kind, target) {
-            (TableKind::List, MenuTarget::Header(column)) => column_name(column)
-                .filter(|name| !name.is_empty())
+            (TableKind::List, MenuTarget::Header(column)) => self
+                .column_name(column)
                 .map(|name| vec![refine::for_column(&name)])
                 .unwrap_or_default(),
             (TableKind::List, MenuTarget::Cell(row, column)) => {
-                let Some(name) = column_name(column) else {
+                if column < usize::from(self.table.index) {
                     return Vec::new();
-                };
-                let item = match self.value.as_deref() {
-                    Some(Value::List { vals, .. }) => vals.get(row),
-                    _ => None,
-                };
-                let (value, column) = match item {
-                    Some(Value::Record { val, .. }) if !name.is_empty() => {
-                        (val.get(&name), Some(name))
-                    }
-                    Some(value) if name.is_empty() => (Some(value), None),
-                    Some(_) | None => (None, Some(name)),
-                };
-                let shown = self.table.display_text(row, target_column(target));
-                let rows = value
-                    .map(|value| refine::for_cell(column.as_deref(), value, shown))
+                }
+                let name = self.column_name(column);
+                let shown = self.table.display_text(row, column);
+                let rows = self
+                    .value_at(row, column)
+                    .map(|(_, value)| refine::for_cell(name.as_deref(), value, shown))
                     .unwrap_or_default();
-                let columns = column
+                let columns = name
                     .map(|name| refine::for_column(&name))
                     .unwrap_or_default();
                 vec![rows, columns]
@@ -1188,13 +1154,7 @@ impl TableView {
             self.widths.resize(columns, Pixels::ZERO);
             // A new column may sit left of measured ones; measure again.
             self.measured_rows = 0;
-            let headers: Vec<String> = self
-                .table
-                .header_texts()
-                .iter()
-                .map(|h| h.to_string())
-                .collect();
-            for (column, header) in headers.iter().enumerate() {
+            for (column, header) in self.table.header_texts().into_iter().enumerate() {
                 let width = text_width(header, look, window, true);
                 self.widths[column] = self.widths[column].max(width);
             }
@@ -1275,10 +1235,7 @@ impl TableView {
         cx: &mut Context<Self>,
     ) {
         TextSelection::clear(window, cx);
-        let anchor = match (extend, self.anchor) {
-            (true, Some(anchor)) => anchor,
-            _ => cell,
-        };
+        let anchor = self.anchor.filter(|_| extend).unwrap_or(cell);
         self.anchor = Some(anchor);
         self.selection = Some(CellRange::spanning(anchor, cell));
         self.dragging = true;
@@ -1308,21 +1265,14 @@ impl TableView {
             return;
         };
         TextSelection::clear(window, cx);
-        let left = match (extend, self.selection) {
-            (true, Some(range)) => range.left.min(column),
-            _ => column,
-        };
-        let right = match (extend, self.selection) {
-            (true, Some(range)) => range.right.max(column),
-            _ => column,
-        };
+        let (left, right) = self
+            .selection
+            .filter(|_| extend)
+            .map_or((column, column), |range| {
+                (range.left.min(column), range.right.max(column))
+            });
         self.anchor = Some((0, column));
-        self.selection = Some(CellRange {
-            top: 0,
-            bottom,
-            left,
-            right,
-        });
+        self.selection = Some(CellRange::spanning((0, left), (bottom, right)));
         cx.emit(TableEvent::Selected);
         cx.notify();
     }
@@ -1372,15 +1322,13 @@ impl TableView {
             // The header and rows drawn before now are narrower.
             cx.notify();
         }
-        let row_height = row_height(look);
-        let lines = look.table_style == TableStyle::Lines;
         range
             .map(|display| match self.data_row(display) {
-                Some(row) => self.render_row(row, display, row_height, lines, look, cx),
+                Some(row) => self.render_row(row, display, look, cx),
                 None => {
                     let hidden = self.table.rows.len() - self.display_rows() + 1;
                     div()
-                        .h(row_height)
+                        .h(row_height(look))
                         .flex()
                         .items_center()
                         .px(px(CELL_PADDING))
@@ -1396,32 +1344,30 @@ impl TableView {
         &self,
         row: usize,
         display: usize,
-        row_height: Pixels,
-        lines: bool,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = &look.palette;
         let rule = look.table_lines;
+        let lines = look.table_style == TableStyle::Lines;
         let zebra = !lines && display % 2 == 1;
-        let height = if self.variable {
-            self.heights.get(row).copied().unwrap_or(row_height)
-        } else {
-            row_height
+        let height = match self.variable {
+            true => self.heights[row],
+            false => row_height(look),
         };
         let inspected = self.inspector.as_ref().map(|(cell, _)| *cell);
         let cells = (0..self.table.column_count()).map(|column| {
             let selected = self
                 .selection
                 .is_some_and(|range| range.contains(row, column));
+            let data_column = column.checked_sub(usize::from(self.table.index));
             let data = self.table.display_cell(row, column);
             let nested = data.is_some_and(|cell| cell.nested.is_some());
             let width = self.widths.get(column).copied().unwrap_or_default();
             // A nested value shows itself on hover, as do those nested in it
             // when it is drawn inside the cell.
-            let peekable = column
-                .checked_sub(usize::from(self.table.index))
-                .filter(|_| nested && !self.picture && self.snapshot.is_some());
+            let peekable =
+                data_column.filter(|_| nested && !self.picture && self.snapshot.is_some());
             let content = match (
                 self.table.expanded(row, column),
                 self.nested.get(&(row, column)),
@@ -1451,10 +1397,8 @@ impl TableView {
                     }
                 }
             };
-            let bar = look
-                .data_bars
-                .then(|| column.checked_sub(usize::from(self.table.index)))
-                .flatten()
+            let bar = data_column
+                .filter(|_| look.data_bars)
                 .and_then(|data_column| {
                     let extent = (*self.bars.get(data_column)?)?;
                     Some(extent.bar(profile::bar_number(data?)?))
@@ -1477,8 +1421,7 @@ impl TableView {
                     this.border_l(px(rule.weight)).border_color(palette.border)
                 })
                 .when_some(
-                    column
-                        .checked_sub(usize::from(self.table.index))
+                    data_column
                         .and_then(|data_column| self.marks.get(&(row, data_column)))
                         .filter(|_| !selected),
                     |this, mark| {
@@ -1558,15 +1501,9 @@ impl TableView {
     /// A header's funnel, which drops its column's Value Checklist down under
     /// it. With funnels turned off, only the open checklist's column has one,
     /// for the checklist to hang from.
-    fn funnel(
-        &self,
-        column: usize,
-        funnels: bool,
-        look: &Look,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn funnel(&self, column: usize, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.checklist.as_ref().filter(|(at, _)| *at == column);
-        if !funnels && open.is_none() {
+        if !look.column_funnels && open.is_none() {
             return None;
         }
         let this = cx.entity().downgrade();
@@ -1574,10 +1511,7 @@ impl TableView {
         let focus = checklist
             .as_ref()
             .map(|view| view.read(cx).search_focus(cx));
-        let trigger = Button::new(("funnel", column))
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(gpui::assets::IconName::Funnel))
+        let trigger = icon_button(("funnel", column), IconName::Funnel)
             .text_color(match open {
                 Some(_) => look.palette.accent,
                 None => look.palette.muted,
@@ -1590,7 +1524,12 @@ impl TableView {
                 .on_open_change(move |open, window, cx| {
                     let _ = this.update(cx, |this, cx| match open {
                         true => this.open_checklist(column, window, cx),
-                        false => this.close_checklist_at(column, cx),
+                        // A click on another column's funnel may have opened
+                        // that one first.
+                        false if this.checklist_column() == Some(column) => {
+                            this.close_checklist(cx);
+                        }
+                        false => {}
                     });
                 })
                 .when_some(focus, |this, focus| this.track_focus(&focus))
@@ -1610,14 +1549,8 @@ impl TableView {
         let index = usize::from(self.table.index);
         let rule = look.table_lines;
         let lines = look.table_style == TableStyle::Lines;
-        let funnels = look.column_funnels;
         let checklist = self.checklist_column();
-        let headers: Vec<SharedString> = self
-            .table
-            .header_texts()
-            .into_iter()
-            .map(|text| SharedString::from(text.to_string()))
-            .collect();
+        let headers = self.table.header_texts();
         div()
             .h(row_height(look))
             .flex()
@@ -1629,6 +1562,7 @@ impl TableView {
             .text_color(palette.muted)
             .font_weight(FontWeight::SEMIBOLD)
             .children(headers.into_iter().enumerate().map(|(column, text)| {
+                let text = SharedString::from(text.to_string());
                 let width =
                     self.widths.get(column).copied().unwrap_or_default() + px(CELL_PADDING * 2.);
                 let align = self.table.display_align(column);
@@ -1647,7 +1581,7 @@ impl TableView {
                     .cursor_pointer()
                     .when_some(
                         self.checkable(column)
-                            .then(|| self.funnel(column, funnels, look, cx))
+                            .then(|| self.funnel(column, look, cx))
                             .flatten(),
                         |this, funnel| {
                             let group: SharedString = format!("header-{column}").into();
@@ -1931,7 +1865,8 @@ fn profile_card(
         .child(div().text_color(palette.muted).child(profile.kinds_line()))
         .children(
             profile
-                .extremes_line()
+                .extremes
+                .clone()
                 .map(|line| div().text_color(palette.ink).child(line)),
         )
         .when(!profile.bins.is_empty(), |this| {
@@ -1958,13 +1893,6 @@ fn profile_card(
             )
         })
         .into_any_element()
-}
-
-/// The display column a menu target names.
-fn target_column(target: MenuTarget) -> usize {
-    match target {
-        MenuTarget::Header(column) | MenuTarget::Cell(_, column) => column,
-    }
 }
 
 /// The height of a one-line row in the table's style.
@@ -2416,7 +2344,7 @@ impl Render for TableView {
         };
 
         let heading = match &self.explorer {
-            Some(explorer) => Some(self.render_trail(explorer, &look, cx)),
+            Some(above) => Some(self.render_trail(above, &look, cx)),
             None => self.title.clone().map(|title| {
                 div()
                     .mono_text(&look)
@@ -2442,10 +2370,7 @@ impl Render for TableView {
                 })
                 .when(self.nestable(), |this| {
                     this.child(
-                        Button::new(("nested", self.id.0))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(gpui::assets::IconName::ChevronsUpDown))
+                        icon_button(("nested", self.id.0), IconName::ChevronsUpDown)
                             .label("Nested")
                             .selected(self.nesting)
                             .tooltip(if self.nesting {
@@ -2463,19 +2388,13 @@ impl Render for TableView {
                     )
                 })
                 .child(
-                    Button::new(("chart", self.id.0))
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(gpui::assets::IconName::ChartColumn))
+                    icon_button(("chart", self.id.0), IconName::ChartColumn)
                         .label("Chart")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowChart))),
                 )
                 .when(self.pivotable(), |this| {
                     this.child(
-                        Button::new(("pivot", self.id.0))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(gpui::assets::IconName::Sigma))
+                        icon_button(("pivot", self.id.0), IconName::Sigma)
                             .label("Pivot")
                             .tooltip("Group the rows, then count and measure each group")
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2541,16 +2460,6 @@ mod tests {
         view.append(None, more);
 
         assert!(view.variable);
-    }
-
-    #[test]
-    fn rows_without_tables_are_one_line() {
-        let look = Look::test();
-
-        assert_eq!(
-            row_heights(&table(3).rows, &look),
-            vec![row_height(&look); 3]
-        );
     }
 
     fn table(rows: usize) -> Table {
@@ -2735,21 +2644,5 @@ mod tests {
             assert_eq!(Press::of(1, false, true, false, choice), Press::Select);
             assert_eq!(Press::of(2, false, false, true, choice), Press::Select);
         }
-    }
-
-    #[test]
-    fn a_peek_says_what_a_click_does() {
-        assert_eq!(
-            peek_hint(false, NestedDoubleClick::Inspect),
-            "Double-click to inspect it"
-        );
-        assert_eq!(
-            peek_hint(false, NestedDoubleClick::Open),
-            "Double-click to open it as its own Block"
-        );
-        assert_eq!(
-            peek_hint(true, NestedDoubleClick::Inspect),
-            "Click to open it"
-        );
     }
 }

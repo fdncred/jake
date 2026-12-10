@@ -97,10 +97,16 @@ next:
 
 `tests/tutorial.rs` runs the plain `nu` blocks of each lesson in order, in a
 new Session and a fresh practice folder, so a lesson can't lean on an earlier
-one. It parses the `nu waits` blocks without running them. The practice files
-are in `examples/tutorial`, apart from `find-the-bug.nu`, which is the example
-script. Write keys as `cmd-`. The window shows them as `ctrl-` on Windows and
-Linux.
+one. It parses the `nu waits` blocks without running them. What a block reads
+from this repository on GitHub with `http get`, the test opens from the
+checkout, so it needs no network. A file a lesson links to there is missing
+online until it is pushed to `main`.
+
+The practice files are in `examples/tutorial`, apart from `find-the-bug.nu`,
+which is the example script. A lesson may name a file in code only if it is
+one of them or the lesson saves it, which a test in `src/tutorial.rs` checks.
+To add one, put it in that folder and in the module's `FILES`. Write keys as
+`cmd-`. The window shows them as `ctrl-` on Windows and Linux.
 
 ## Snapshot mode
 

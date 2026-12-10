@@ -6,7 +6,7 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 ### Added
 
-- A tutorial. **Help > Tutorial**, or the book button in the toolbar, opens 23 short lessons in a window beside jake that teach jake and Nushell together. Click a lesson's code to put it in the prompt, and **Set Up Practice Folder** gives the lessons sample files of their own to work on. See [Tutorial](docs/tutorial.md).
+- A tutorial. **Help > Tutorial**, or the book button in the toolbar, opens 23 short lessons in a window beside jake that teach jake and Nushell together. Click a lesson's code to put it in the prompt, and **Set Up Practice Folder** gives the lessons sample files of their own to work on, one for each format they open. See [Tutorial](docs/tutorial.md).
 - Effects. A pipeline that writes, deletes, moves or sends gets an **Effects** button, above the Prompt Editor as you type it and on its Entry once run. It runs the pipeline on a copy of the Session with `save`, `rm`, `mv`, `cp`, `mkdir`, `touch`, `http post` and the other commands that change things only recording what they would do, and lists that. A `save` over a CSV or JSON file shows the rows that would change, and over a text file the lines. It stops at an external program, and won't start on `exec`, a plugin or a redirection. See [Effects](docs/effects.md).
 - Value Checklists. Click the funnel on a result's header, or pick **Value Checklist** from the header's menu, and a menu drops down from the funnel, as a spreadsheet's filter does, with the column's distinct values and their counts, **Select all**, a search, and sorts. Uncheck some and Apply writes `where type in [...]`, or `not-in` when that is shorter. Numbers, sizes, durations and dates also take a range. Escape or a click outside closes it. **Settings > Features > Column Funnels** hides the funnels. See [Value Checklists](docs/tables.md#value-checklists).
 - Pivots. **Pivot** below a table, or **Pivot by** from a header's menu, groups the rows by some columns and counts them, works out `sum`, `avg`, `min`, `max` or `distinct` over others, and can spread a column's values across as columns. Apply writes plain Nushell, or `aggregate` once a Session has run `use std-rfc/tables aggregate`. **Frequency** in a header's menu writes `histogram column`. See [Pivots and frequencies](docs/tables.md#pivots-and-frequencies).
@@ -40,6 +40,7 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 ### Fixed
 
+- `http get` and the other `http` commands failed on every `https` address with "tls crypto provider not found". jake now sets one up as it starts, as `nu` does.
 - Scrolling the Command Search list also scrolled the Transcript under it.
 - On Windows and Linux, ctrl-click on a list or record in a drawn table started a selection, and only the Windows or Super key opened the value. Ctrl-click now opens it as its own Block, as cmd-click does on macOS.
 - `open` of a SQLite file and `stor open` showed one line of text. Like any custom value, a database now shows as `nu` prints it, a record of its tables, while `$ans.last` keeps the database itself for `query db`. A Stage, a Live Entry and `print` show one the same way.

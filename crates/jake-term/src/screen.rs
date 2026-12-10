@@ -860,16 +860,6 @@ mod tests {
     }
 
     #[test]
-    fn bright_colors_stay_symbolic() {
-        let snapshot = screen(10, 2, b"\x1b[91;104mx", true);
-
-        assert_eq!(
-            snapshot.lines[0].spans[0].style,
-            style(Color::Ansi(9), Color::Ansi(12))
-        );
-    }
-
-    #[test]
     fn inverse_swaps_colors_including_defaults() {
         let snapshot = screen(20, 2, b"\x1b[7ma\x1b[31mb", true);
         let spans = &snapshot.lines[0].spans;

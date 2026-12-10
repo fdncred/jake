@@ -6,18 +6,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::assets::IconName;
-use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::{Icon, Sizable as _};
+use gpui::component::Icon;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla, IntoElement,
-    ParentElement, Render, SharedString, Styled, Task, Window, div, px,
+    ParentElement, Render, SharedString, Styled, Task, Window, div,
 };
 
 use super::table::TableView;
 use super::{LocalIds, Look, MonoText as _, lines_element};
 use crate::diff::Comparison;
-use crate::effects::{self, EffectKind, Outcome, Report};
+use crate::effects::{self, Effect, EffectKind, Outcome, Report};
 use crate::engine::Snapshot;
 use crate::model::Line;
 
@@ -158,15 +157,8 @@ impl EffectsView {
         }
     }
 
-    fn render_effect(&self, index: usize, look: &Look) -> AnyElement {
+    fn render_effect(&self, index: usize, effect: &Effect, look: &Look) -> AnyElement {
         let palette = &look.palette;
-        let Some(effect) = self
-            .report
-            .as_ref()
-            .and_then(|report| report.effects.get(index))
-        else {
-            return div().into_any_element();
-        };
         let hidden = effect.targets.len().saturating_sub(SHOWN_TARGETS);
         let targets = effect
             .targets
@@ -261,49 +253,18 @@ impl Render for EffectsView {
                 report.summary().into(),
             ),
         };
-        let count = self
-            .report
-            .as_ref()
-            .map_or(0, |report| report.effects.len());
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(palette.border)
-            .bg(palette.surface)
-            .text_size(look.font_size * 0.86)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(match self.report {
-                            None => IconName::LoaderCircle,
-                            Some(_) => IconName::Zap,
-                        })
-                        .xsmall()
-                        .text_color(icon_color),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(palette.ink)
-                            .child(summary),
-                    )
-                    .child(
-                        Button::new("effects-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Close))
-                            .tooltip("Close")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(EffectsEvent::Close))),
-                    ),
-            )
-            .children((0..count).map(|index| self.render_effect(index, &look)))
+        let icon = Icon::new(match self.report {
+            None => IconName::LoaderCircle,
+            Some(_) => IconName::Zap,
+        })
+        .text_color(icon_color);
+        let close = super::close_button("effects-close", "Close")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(EffectsEvent::Close)));
+        let effects = self.report.iter().flat_map(|report| &report.effects);
+        super::panel(icon, summary, close, &look).children(
+            effects
+                .enumerate()
+                .map(|(index, effect)| self.render_effect(index, effect, &look)),
+        )
     }
 }

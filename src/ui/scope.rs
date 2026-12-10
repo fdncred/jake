@@ -5,9 +5,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use gpui::base::input::InputEvent;
-use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::Sizable as _;
 use gpui::component::input::{Input, InputState};
-use gpui::component::{Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
@@ -15,6 +14,7 @@ use gpui::{
     Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
+use super::sources::chevron;
 use super::{Look, MonoText as _};
 use crate::scope::{Change, Item, Section};
 
@@ -171,14 +171,7 @@ impl ScopePanel {
                         .text_size(look.font_size * 0.78)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(palette.muted)
-                        .child(
-                            Icon::new(if self.collapsed.contains(&section) {
-                                gpui::assets::IconName::ChevronRight
-                            } else {
-                                gpui::assets::IconName::ChevronDown
-                            })
-                            .xsmall(),
-                        )
+                        .child(chevron(!self.collapsed.contains(&section)))
                         .child(self.heading(section, shown))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)),
@@ -281,11 +274,7 @@ impl Render for ScopePanel {
                             .child("Scope"),
                     )
                     .child(
-                        Button::new("scope-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(gpui::assets::IconName::Close))
-                            .tooltip("Hide the Scope Panel")
+                        super::close_button("scope-close", "Hide the Scope Panel")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ScopeEvent::Close))),
                     ),
             )

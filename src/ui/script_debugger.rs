@@ -19,7 +19,7 @@ use gpui::component::tooltip::Tooltip;
 use gpui::component::{Disableable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, Hsla,
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Pixels, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
     UniformListScrollHandle, Window, canvas, div, point, px,
@@ -28,11 +28,11 @@ use nu_protocol::Value;
 
 use super::designer::{self, Preview};
 use super::script_graph::{
-    self, CARD_HEIGHT, Card, DETAIL_SCALE, DOT_RADIUS, Dot, FRAME_TITLE, FrameBox, Graph,
-    NAME_SCALE, Note, Pill, Rect, Wire,
+    self, Card, DETAIL_SCALE, DOT_RADIUS, Dot, FRAME_TITLE, FrameBox, Graph, NAME_SCALE, Note,
+    Pill, Rect, Wire,
 };
 use super::table::TableView;
-use super::{Look, MonoText as _};
+use super::{Look, MonoText as _, Palette};
 use crate::engine::{Ending, EngineEvent, Snapshot};
 use crate::model::{BlockId, Body, plain_text};
 use crate::script::{self, Action, Controller, Element, Kind, Point, Script, Status};
@@ -272,15 +272,11 @@ impl ScriptDebugger {
         if script.pipelines.len() != self.script.pipelines.len() {
             self.breakpoints.clear();
         }
-        let valid = |(pipeline, element): (usize, usize)| {
-            script
-                .pipelines
-                .get(pipeline)
-                .is_some_and(|pipeline| element < pipeline.elements.len())
-        };
-        self.selected = self.selected.filter(|selected| valid(*selected));
-        self.fields.clear();
         self.script = script;
+        self.selected = self
+            .selected
+            .filter(|selected| self.element(*selected).is_some());
+        self.fields.clear();
         self.graph = None;
     }
 
@@ -342,18 +338,12 @@ impl ScriptDebugger {
             Status::Paused(point) if moved => {
                 self.picked = Some(Picked::Junction(point));
                 self.reveal(point);
-                if let Some(lines) = self.point_lines(point) {
-                    self.reveal_code(lines);
-                }
             }
             // The run is over, so what it showed is all there is to see.
             Status::Finished(_) if moved => {
                 self.picked = Some(Picked::Output);
                 if let Some(point) = self.script.final_point() {
                     self.reveal(point);
-                    if let Some(lines) = self.point_lines(point) {
-                        self.reveal_code(lines);
-                    }
                 }
             }
             Status::Paused(_) | Status::Finished(_) | Status::Running => {}
@@ -363,8 +353,12 @@ impl ScriptDebugger {
         }
     }
 
-    /// Scrolls the graph to junction `point`, unless it is in view.
+    /// Scrolls the Code pane and the graph to a junction, unless it is in
+    /// view.
     fn reveal(&self, junction: Point) {
+        if let Some(lines) = self.point_lines(junction) {
+            self.reveal_code(lines);
+        }
         let Some(dot) = self
             .graph
             .as_ref()
@@ -528,12 +522,9 @@ impl ScriptDebugger {
                 .as_ref()
                 .and_then(|controller| controller.recording(*point))
                 .map(|recording| recording.output),
-            Some(Picked::Variable(node)) => node.value(&self.variables).map(|value| Output {
-                value: Arc::new(value.clone()),
-                truncated: false,
-                metadata: None,
-                effects: Arc::default(),
-            }),
+            Some(Picked::Variable(node)) => node
+                .value(&self.variables)
+                .map(|value| Output::new(value.clone(), false, None)),
             Some(Picked::Output) | None => None,
         };
         let Some(output) = output else {
@@ -682,10 +673,11 @@ impl ScriptDebugger {
             None => "Debug runs the script for real, on a copy of the Session".into(),
             Some(Status::Running) => "Running".into(),
             Some(Status::Paused(point)) => match self.script.element_at(point) {
-                Some(element) if element_is_next(&self.script, point) => {
-                    format!("Paused before {} (line {})", element.label, element.line)
+                Some(element) => {
+                    let next = self.element((point.pipeline, point.position));
+                    let side = if next.is_some() { "before" } else { "after" };
+                    format!("Paused {side} {} (line {})", element.label, element.line)
                 }
-                Some(element) => format!("Paused after {} (line {})", element.label, element.line),
                 None => "Paused".into(),
             },
             Some(Status::Finished(Ending::Done)) => "Finished".into(),
@@ -853,7 +845,6 @@ impl ScriptDebugger {
             w: f32::from(size.width) + 2. * VIEW_MARGIN,
             h: f32::from(size.height) + 2. * VIEW_MARGIN,
         };
-        let last = self.script.final_point();
         // A wire across the graph is faint unless it touches the card picked.
         let edges: Vec<(script_graph::Edge, bool)> = graph
             .edges
@@ -866,14 +857,10 @@ impl ScriptDebugger {
                 )
             })
             .collect();
-        let colors = WireColors {
-            pipe: palette.faint,
-            variable: palette.success,
-            call: palette.accent,
-        };
+        let colors = palette.clone();
         let wires = canvas(
             |_, _, _| (),
-            move |bounds, _, window, _| paint_wires(&edges, bounds.origin, colors, window),
+            move |bounds, _, window, _| paint_wires(&edges, bounds.origin, &colors, window),
         )
         .absolute()
         .top_0()
@@ -931,7 +918,7 @@ impl ScriptDebugger {
                             .dots
                             .iter()
                             .filter(|dot| view.overlaps(&Rect::around(&[dot.at])))
-                            .map(|dot| self.render_dot(dot, last, look, cx)),
+                            .map(|dot| self.render_dot(dot, look, cx)),
                     ),
             )
             .into_any_element()
@@ -970,14 +957,8 @@ impl ScriptDebugger {
             ),
             false => format!("{} (line {})", element.label, element.line),
         });
-        let rect = card.rect;
-        div()
+        placed(card.rect)
             .id(point_id("card", after))
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.w))
-            .h(px(CARD_HEIGHT))
             .flex()
             .rounded(px(8.))
             .border_1()
@@ -1045,7 +1026,6 @@ impl ScriptDebugger {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = &look.palette;
-        let rect = pill.rect;
         let picked = match pill.value {
             Some(point) => Picked::Junction(point),
             None => Picked::Variable(Node {
@@ -1055,13 +1035,8 @@ impl ScriptDebugger {
         };
         let chosen = self.picked.as_ref() == Some(&picked);
         let tip = SharedString::from(pill.binding.text.clone());
-        div()
+        placed(pill.rect)
             .id(("script-pill", index))
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.w))
-            .h(px(rect.h))
             .flex()
             .items_center()
             .justify_center()
@@ -1082,15 +1057,7 @@ impl ScriptDebugger {
 
     /// A junction's dot: hollow until data passes it, filled once some has,
     /// red at a breakpoint, and large where the run waits.
-    /// One junction's dot; `last` is the run's last junction, whose dot
-    /// shows the script's Output.
-    fn render_dot(
-        &self,
-        dot: &Dot,
-        last: Option<Point>,
-        look: &Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_dot(&self, dot: &Dot, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let palette = &look.palette;
         let point = dot.point;
         let pipeline = &self.script.pipelines[point.pipeline];
@@ -1098,11 +1065,8 @@ impl ScriptDebugger {
         let paused = self.status == Some(Status::Paused(point));
         // The last dot shows what the script printed and its result, which
         // it can do whether or not a tap watches it.
-        let last = last == Some(point);
-        let picks = match last {
-            true => Picked::Output,
-            false => Picked::Junction(point),
-        };
+        let picks = self.junction_pick(point);
+        let last = picks == Picked::Output;
         let picked = self.picked.as_ref() == Some(&picks);
         let breakpoint = self.breakpoints.contains(&point.pipeline)
             && pipeline.tapped.iter().position(|tapped| *tapped) == Some(point.position);
@@ -1380,31 +1344,23 @@ impl ScriptDebugger {
     }
 }
 
-/// The colors of the wires.
-#[derive(Clone, Copy)]
-struct WireColors {
-    pipe: Hsla,
-    variable: Hsla,
-    call: Hsla,
-}
-
 /// Draws the wires: pipes and variables solid, calls and closures dashed,
 /// and an arrow where each but a pipe ends. A variable's or a call's wire
 /// is bright when `lit`, and faint otherwise.
 fn paint_wires(
     edges: &[(script_graph::Edge, bool)],
     origin: gpui::Point<Pixels>,
-    colors: WireColors,
+    palette: &Palette,
     window: &mut Window,
 ) {
     let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
     for (edge, lit) in edges {
         let (strength, width) = if *lit { (1., 2.5) } else { (0.35, 1.5) };
         let (width, color, dashes): (f32, Hsla, &[Pixels]) = match edge.wire {
-            Wire::Pipe => (2., colors.pipe, &[]),
-            Wire::Variable => (width, colors.variable.opacity(strength), &[]),
-            Wire::Call => (width, colors.call.opacity(strength), &[px(6.), px(4.)]),
-            Wire::Body => (1.5, colors.pipe, &[px(3.), px(3.)]),
+            Wire::Pipe => (2., palette.faint, &[]),
+            Wire::Variable => (width, palette.success.opacity(strength), &[]),
+            Wire::Call => (width, palette.accent.opacity(strength), &[px(6.), px(4.)]),
+            Wire::Body => (1.5, palette.faint, &[px(3.), px(3.)]),
         };
         let [from, first, second, to] = edge.points;
         let mut path = PathBuilder::stroke(px(width)).dash_array(dashes);
@@ -1436,16 +1392,20 @@ fn paint_wires(
     }
 }
 
-/// A frame round a body of the script.
-fn render_frame(frame: &FrameBox, look: &Look) -> AnyElement {
-    let palette = &look.palette;
-    let rect = frame.rect;
+/// A box at `rect` on the graph.
+fn placed(rect: Rect) -> Div {
     div()
         .absolute()
         .left(px(rect.x))
         .top(px(rect.y))
         .w(px(rect.w))
         .h(px(rect.h))
+}
+
+/// A frame round a body of the script.
+fn render_frame(frame: &FrameBox, look: &Look) -> AnyElement {
+    let palette = &look.palette;
+    placed(frame.rect)
         .rounded(px(10.))
         .border_1()
         .border_color(palette.border)
@@ -1479,13 +1439,7 @@ fn render_title(frame: &FrameBox, look: &Look) -> AnyElement {
 
 /// A declaration, such as `use std/log`.
 fn render_note(note: &Note, look: &Look) -> AnyElement {
-    let rect = note.rect;
-    div()
-        .absolute()
-        .left(px(rect.x))
-        .top(px(rect.y))
-        .w(px(rect.w))
-        .h(px(rect.h))
+    placed(note.rect)
         .flex()
         .items_center()
         .justify_center()
@@ -1523,37 +1477,8 @@ fn plain(report: &str) -> SharedString {
     plain_text(&crate::ansi::parse(report.trim_end())).into()
 }
 
-/// Whether a run waiting at `point` has an element of its pipeline still
-/// to run, rather than having run its last.
-fn element_is_next(script: &Script, point: Point) -> bool {
-    script
-        .pipelines
-        .get(point.pipeline)
-        .is_some_and(|pipeline| point.position < pipeline.elements.len())
-}
-
-/// What a pane below the graph holds.
-enum PaneBody {
-    /// What the pane scrolls, with the id its scrolling goes by.
-    Scrolls(&'static str, AnyElement),
-    /// A list, which scrolls itself.
-    List(AnyElement),
-}
-
 /// A pane below the graph: a title over what it shows.
-fn pane(title: SharedString, body: PaneBody, look: &Look) -> AnyElement {
-    let body = match body {
-        PaneBody::Scrolls(id, body) => div()
-            .id(id)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_3()
-            .pb_2()
-            .child(body)
-            .into_any_element(),
-        PaneBody::List(body) => div().flex_1().min_h_0().child(body).into_any_element(),
-    };
+fn pane(title: SharedString, body: AnyElement, look: &Look) -> AnyElement {
     div()
         .size_full()
         .flex()
@@ -1567,7 +1492,7 @@ fn pane(title: SharedString, body: PaneBody, look: &Look) -> AnyElement {
                 .text_color(look.palette.muted)
                 .child(title),
         )
-        .child(body)
+        .child(div().flex_1().min_h_0().child(body))
         .into_any_element()
 }
 
@@ -1625,6 +1550,14 @@ impl Render for ScriptDebugger {
                 ),
             ),
         };
+        let data = div()
+            .id("script-data")
+            .size_full()
+            .overflow_y_scroll()
+            .px_3()
+            .pb_2()
+            .child(data)
+            .into_any_element();
         let code = self.render_code(&look);
         let variables = self.render_variables(&look, cx);
         let width = window.viewport_size().width;
@@ -1652,18 +1585,14 @@ impl Render for ScriptDebugger {
                 resizable_panel()
                     .size(width * CODE_SHARE)
                     .size_range(px(160.)..px(4000.))
-                    .child(pane(code_title, PaneBody::List(code), &look)),
+                    .child(pane(code_title, code, &look)),
             )
-            .child(resizable_panel().child(pane(
-                data_title.into(),
-                PaneBody::Scrolls("script-data", data),
-                &look,
-            )))
+            .child(resizable_panel().child(pane(data_title.into(), data, &look)))
             .child(
                 resizable_panel()
                     .size(px(VARIABLES_WIDTH))
                     .size_range(px(160.)..px(4000.))
-                    .child(pane("Variables".into(), PaneBody::List(variables), &look)),
+                    .child(pane("Variables".into(), variables, &look)),
             );
         div()
             .track_focus(&self.focus)

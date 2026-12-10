@@ -48,6 +48,9 @@ pub fn nu_quote(path: &std::path::Path) -> String {
     }
 }
 
+/// The most characters of a value a menu label shows.
+const LABEL_CHARS: usize = 24;
+
 /// What a path in backticks would still expand as a glob or can't hold.
 /// Braces count, since a glob may expand them as alternatives.
 const LITERAL_ONLY: [char; 5] = ['*', '?', '[', '{', '`'];
@@ -193,7 +196,11 @@ impl Refinement {
             Self::Get { column } => format!("Get {column}"),
             Self::GetCell { path } => format!("Get {}", cell_path(path)),
             Self::SetCell { path, literal } => {
-                format!("Set {} to {}", cell_path(path), shorten(literal))
+                format!(
+                    "Set {} to {}",
+                    cell_path(path),
+                    shorten(literal, LABEL_CHARS)
+                )
             }
             Self::Among {
                 column,
@@ -214,7 +221,7 @@ impl Refinement {
                     "is one of"
                 },
                 match literals.as_slice() {
-                    [only] => shorten(only),
+                    [only] => shorten(only, LABEL_CHARS),
                     many => format!("{} values", many.len()),
                 },
             ),
@@ -243,7 +250,7 @@ impl Refinement {
                     Comparison::Greater => "Keep rows above",
                     Comparison::Less => "Keep rows below",
                 };
-                format!("{verb} {}", shorten(shown))
+                format!("{verb} {}", shorten(shown, LABEL_CHARS))
             }
         }
     }
@@ -582,12 +589,11 @@ pub(crate) fn member(name: &str) -> String {
     }
 }
 
-/// A literal cut short for a menu label.
-fn shorten(literal: &str) -> String {
-    const MAX: usize = 24;
-    match literal.char_indices().nth(MAX) {
-        Some((cut, _)) => format!("{}...", &literal[..cut]),
-        None => literal.to_string(),
+/// `text`, or its first `most` characters followed by `...`.
+pub(crate) fn shorten(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((cut, _)) => format!("{}...", &text[..cut]),
+        None => text.to_string(),
     }
 }
 

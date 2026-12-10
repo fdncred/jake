@@ -443,13 +443,9 @@ fn cut(text: &str) -> std::borrow::Cow<'_, str> {
     if text.len() <= REPLY_LIMIT {
         return text.into();
     }
-    let end = (0..=REPLY_LIMIT)
-        .rev()
-        .find(|&index| text.is_char_boundary(index))
-        .unwrap_or(0);
     format!(
         "{}\n\n(cut at {} KiB of {} KiB; narrow it with select, where or first)",
-        &text[..end],
+        &text[..text.floor_char_boundary(REPLY_LIMIT)],
         REPLY_LIMIT / 1024,
         text.len() / 1024
     )

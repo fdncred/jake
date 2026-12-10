@@ -540,19 +540,8 @@ pub fn compare(old: &Side, new: &Side) -> Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::test_snapshot;
-    use crate::format::Formatter;
-    use crate::model::{Body, plain_text};
-
-    /// The Table `nuon` (a NUON literal) is drawn as.
-    fn table(nuon: &str) -> Table {
-        let snapshot = test_snapshot();
-        let value = nuon::from_nuon(nuon, None).expect("nuon parses");
-        match Formatter::new(&snapshot.engine_state, &snapshot.stack, None).body(&value) {
-            Some(Body::Table(table)) => table,
-            Some(_) | None => panic!("`{nuon}` is not a table"),
-        }
-    }
+    use crate::engine::test_table as table;
+    use crate::model::plain_text;
 
     /// Each row of a Comparison's table as its cell texts.
     fn texts(comparison: &TableComparison) -> Vec<Vec<String>> {

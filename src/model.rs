@@ -696,13 +696,9 @@ impl Table {
 
     /// The alignment of a display column.
     pub fn display_align(&self, column: usize) -> Align {
-        match (self.index, column) {
-            (true, 0) => Align::Right,
-            (true, column) => self
-                .columns
-                .get(column - 1)
-                .map_or(Align::Left, |c| c.align),
-            (false, column) => self.columns.get(column).map_or(Align::Left, |c| c.align),
+        match column.checked_sub(usize::from(self.index)) {
+            None => Align::Right,
+            Some(column) => self.columns.get(column).map_or(Align::Left, |c| c.align),
         }
     }
 }

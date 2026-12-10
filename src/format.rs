@@ -88,7 +88,7 @@ impl<'a> Formatter<'a> {
             Value::List { vals, .. } if vals.is_empty() => Some(Body::Note("empty list".into())),
             Value::Record { val, .. } if val.is_empty() => Some(Body::Note("empty record".into())),
             Value::List { .. } | Value::Record { .. } => {
-                self.nested_table(value, 0).map(Body::Table)
+                self.nested_table(value, 0, usize::MAX).map(Body::Table)
             }
             Value::Error { error, .. } => Some(Body::Error(ansi::parse(&error.to_string()))),
             Value::String { val, .. } => Some(Body::Text(ansi::parse(val))),
@@ -134,15 +134,9 @@ impl<'a> Formatter<'a> {
             .show_index()
             .unwrap_or_else(|| self.shows_index(columns.has_index_column));
         let header = !columns.names.is_empty() && !self.request.no_headers;
-        let mut rows = rows;
-        if !index {
-            for row in &mut rows {
-                row.index = None;
-            }
-        }
         Table {
             kind: TableKind::List,
-            columns: columns.into_columns(),
+            columns: columns.columns(),
             header,
             index,
             rows,
@@ -187,31 +181,27 @@ impl<'a> Formatter<'a> {
     ///
     /// `None` when the value is neither a list nor a record.
     pub fn preview(&self, value: &Value, rows: usize) -> Option<Table> {
+        self.nested_table(value, 0, rows)
+    }
+
+    /// The first `limit` items or fields of a list or record as a table
+    /// whose cells are `depth` levels of nesting deep, or `None` when the
+    /// value is neither.
+    fn nested_table(&self, value: &Value, depth: usize, limit: usize) -> Option<Table> {
         let (mut table, total) = match value {
             Value::List { vals, .. } => {
                 let mut columns = ColumnSet::default();
-                let kept = self.rows_at(&vals[..rows.min(vals.len())], &mut columns, 0, 0);
-                (self.list_table(columns, kept), vals.len())
+                let kept = &vals[..limit.min(vals.len())];
+                let rows = self.rows_at(kept, &mut columns, 0, depth);
+                (self.list_table(columns, rows), vals.len())
             }
-            Value::Record { val, .. } => (self.record_table(val.iter().take(rows), 0), val.len()),
+            Value::Record { val, .. } => {
+                (self.record_table(val.iter().take(limit), depth), val.len())
+            }
             _ => return None,
         };
         table.omitted = total - table.rows.len();
         Some(table)
-    }
-
-    /// A list or record as a table whose cells are `depth` levels of
-    /// nesting deep, or `None` when it is neither.
-    fn nested_table(&self, value: &Value, depth: usize) -> Option<Table> {
-        match value {
-            Value::List { vals, .. } => {
-                let mut columns = ColumnSet::default();
-                let rows = self.rows_at(vals, &mut columns, 0, depth);
-                Some(self.list_table(columns, rows))
-            }
-            Value::Record { val, .. } => Some(self.record_table(val.iter(), depth)),
-            _ => None,
-        }
     }
 
     /// [`Self::rows`] for cells `depth` levels of nesting deep.
@@ -340,7 +330,8 @@ impl<'a> Formatter<'a> {
             _ => None,
         };
         let expanded = if expands && flattened.is_none() {
-            self.nested_table(value, depth + 1).map(Arc::new)
+            self.nested_table(value, depth + 1, usize::MAX)
+                .map(Arc::new)
         } else {
             None
         };
@@ -547,10 +538,6 @@ impl ColumnSet {
             .collect()
     }
 
-    fn into_columns(self) -> Vec<Column> {
-        self.columns()
-    }
-
     /// How many named columns there are so far.
     pub fn len(&self) -> usize {
         self.names.len()
@@ -569,15 +556,7 @@ fn clean_cell_text(text: String) -> String {
     if !text.contains(['\r', '\t']) {
         return text;
     }
-    let mut clean = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '\r' => {}
-            '\t' => clean.push_str("    "),
-            other => clean.push(other),
-        }
-    }
-    clean
+    text.replace('\r', "").replace('\t', "    ")
 }
 
 /// A hex dump of the first bytes of `bytes`, like `xxd`, with a note of the

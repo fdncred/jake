@@ -6,10 +6,9 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use gpui::assets::IconName;
 use gpui::base::SelectableText;
-use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::text::{TextView as RichText, TextViewState};
-use gpui::component::{Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, HighlightStyle,
@@ -20,7 +19,7 @@ use gpui::{
 use nu_protocol::Value;
 use unicode_width::UnicodeWidthStr;
 
-use super::{Look, MonoText as _};
+use super::{Look, MonoText as _, icon_button};
 use crate::model::{BlockId, Line, TableRequest, plain_text};
 use crate::picture::{self, Cut};
 
@@ -142,27 +141,15 @@ impl TextView {
     ///
     /// * `look` - The look it is drawn in.
     pub fn natural_size(&self, look: &Look) -> Size<Pixels> {
-        let down = self.line_guess(look) * self.lines.len() as f32;
+        let width = look.cell_width * (self.columns + 2) as f32;
+        let down = look.line_height() * self.lines.len() as f32;
         // Framed kinds sit in a wash with padding and a rule on the left.
         match self.kind {
-            TextKind::Markdown if !self.show_source => size(px(MARKDOWN_WIDTH), down),
-            TextKind::Plain | TextKind::Markdown => {
-                size(look.cell_width * (self.columns + 2) as f32, down)
+            TextKind::Markdown if !self.show_source => {
+                size(px(MARKDOWN_WIDTH), down * MARKDOWN_LINE_GUESS)
             }
-            TextKind::Error | TextKind::Terminal => size(
-                look.cell_width * (self.columns + 2) as f32 + px(26.),
-                down + px(16.),
-            ),
-        }
-    }
-
-    /// The height a line takes once drawn, guessed for formatted Markdown.
-    fn line_guess(&self, look: &Look) -> Pixels {
-        match self.kind {
-            TextKind::Markdown if !self.show_source => look.line_height() * MARKDOWN_LINE_GUESS,
-            TextKind::Plain | TextKind::Error | TextKind::Terminal | TextKind::Markdown => {
-                look.line_height()
-            }
+            TextKind::Plain | TextKind::Markdown => size(width, down),
+            TextKind::Error | TextKind::Terminal => size(width + px(26.), down + px(16.)),
         }
     }
 
@@ -253,7 +240,6 @@ impl TextView {
     /// result, keeping its scroll position.
     pub fn replace(&mut self, lines: Vec<Line>, value: Option<Arc<Value>>) {
         self.lines.clear();
-        self.source = None;
         self.columns = 0;
         self.value = value;
         self.append(lines);
@@ -366,12 +352,14 @@ impl Render for TextView {
         let palette = &look.palette;
         let line_height = look.line_height();
         let full = line_height * self.lines.len() as f32;
-        let height = if self.picture {
-            full
-        } else if self.expanded {
-            full.min(look.viewport_height)
-        } else {
-            full.min(look.block_max_height)
+        let expanded = self.expanded;
+        let cap = match expanded {
+            true => look.viewport_height,
+            false => look.block_max_height,
+        };
+        let height = match self.picture {
+            true => full,
+            false => full.min(cap),
         };
         let width = look.cell_width * (self.columns + 2) as f32;
         let count = self.lines.len();
@@ -381,7 +369,6 @@ impl Render for TextView {
             TextKind::Terminal => (Some(palette.border), Some(palette.surface)),
         };
 
-        let expanded = self.expanded;
         let overflowing = self.overflows(&look);
         let expandable = expanded || overflowing;
         let markdown = self.kind == TextKind::Markdown;
@@ -413,24 +400,17 @@ impl Render for TextView {
                     })
                     .when(markdown, |this| {
                         let (icon, label) = match show_source {
-                            true => (gpui::assets::IconName::BookOpen, "Preview"),
-                            false => (gpui::assets::IconName::CodeXml, "Source"),
+                            true => (IconName::BookOpen, "Preview"),
+                            false => (IconName::CodeXml, "Source"),
                         };
                         this.child(
-                            Button::new(("markdown-source", self.id.0))
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(icon))
+                            icon_button(("markdown-source", self.id.0), icon)
                                 .label(label)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_source(cx))),
                         )
                     })
             });
         if self.is_formatted() {
-            let cap = match expanded {
-                true => look.viewport_height,
-                false => look.block_max_height,
-            };
             if !self.picture {
                 // How tall formatted text is is known only once it is laid
                 // out, so whether to offer Expand is checked after the frame.
@@ -467,7 +447,7 @@ impl Render for TextView {
                 )
                 .track_scroll(&self.scroll)
                 .h(height)
-                .min_w(width.max(Pixels::ZERO)),
+                .min_w(width),
             );
         let body = super::scroll_area(
             body,

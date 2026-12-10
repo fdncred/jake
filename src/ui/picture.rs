@@ -85,13 +85,8 @@ fn caption_height(look: &Look, caption: Option<&str>) -> Pixels {
 
 /// How wide the caption is: its longest line, in the monospace font.
 fn caption_width(look: &Look, caption: Option<&str>) -> Pixels {
-    let columns = caption.map_or(0, |caption| {
-        caption
-            .lines()
-            .map(UnicodeWidthStr::width)
-            .max()
-            .unwrap_or(0)
-    });
+    let lines = caption.into_iter().flat_map(str::lines);
+    let columns = lines.map(UnicodeWidthStr::width).max().unwrap_or(0);
     look.cell_width * columns as f32
 }
 

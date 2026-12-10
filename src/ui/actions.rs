@@ -3,6 +3,7 @@
 use gpui::component::input::Copy;
 use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SharedString};
 
+use crate::copy::Conversion;
 use crate::settings::{
     CopyFormat, Feature, NestedDoubleClick, Settings, TABLE_WIDTHS, TableStyle, TableViewChoice,
     ThemeChoice, table_width_label,
@@ -31,37 +32,16 @@ gpui::actions!(
         OpenTutorial,
         SearchCommands,
         CopyOrInterrupt,
-        CopyAsText,
-        CopyAsJson,
-        CopyAsNuon,
-        CopyAsCsv,
-        CopyAsTsv,
-        CopyAsMarkdown,
         Interrupt,
         RestartSession,
         RestartWithoutConfig,
         RestartWithoutConfigOrStdLib,
         ClearTranscript,
-        ThemeSystem,
-        ThemeLight,
-        ThemeDark,
         ToggleTheme,
-        TableStyleCard,
-        TableStyleLines,
-        TableStyleCardMono,
-        CopyFormatTable,
-        CopyFormatAligned,
-        CopyFormatTsv,
-        TableViewDrawn,
-        TableViewText,
         ToggleTableView,
         ToggleDataBars,
         ToggleSignatureHelp,
         ToggleOpenStages,
-        TableWidthNone,
-        TableWidth80,
-        TableWidth120,
-        TableWidth200,
         IncreaseFontSize,
         DecreaseFontSize,
         ResetFontSize,
@@ -73,16 +53,31 @@ gpui::actions!(
     ]
 );
 
-/// Draws monospace text in the named font; an empty name picks the best
-/// one installed.
+/// Copies the result through a [`Conversion`].
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = jake, no_json)]
-pub struct SetMonoFont(pub SharedString);
+pub struct CopyAs(pub Conversion);
 
-/// Sets what a double-click on a nested list or record does.
+/// Picks one of a setting's choices.
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = jake, no_json)]
-pub struct SetNestedDoubleClick(pub NestedDoubleClick);
+pub enum Choose {
+    /// Light, dark or the system's.
+    Theme(ThemeChoice),
+    /// How tables are drawn.
+    TableStyle(TableStyle),
+    /// What copying table cells gives.
+    CopyFormat(CopyFormat),
+    /// How table Blocks open.
+    TableView(TableViewChoice),
+    /// The most columns a table's text takes; 0 for no limit.
+    TableWidth(u32),
+    /// What a double-click on a nested list or record does.
+    NestedDoubleClick(NestedDoubleClick),
+    /// The font monospace text is drawn in; an empty name picks the best
+    /// one installed.
+    MonoFont(SharedString),
+}
 
 /// Turns a [`Feature`] on or off.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -117,7 +112,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("s"), SaveTranscript, context),
         KeyBinding::new(secondary!("shift-o"), OpenNotebook, context),
         KeyBinding::new(secondary!("shift-s"), SaveNotebook, context),
-        KeyBinding::new(secondary!("shift-c"), CopyAsText, context),
+        KeyBinding::new(secondary!("shift-c"), CopyAs(Conversion::Table), context),
         KeyBinding::new(secondary!("k"), ClearTranscript, context),
         KeyBinding::new("ctrl-l", ClearTranscript, context),
         KeyBinding::new(secondary!("."), Interrupt, context),
@@ -205,17 +200,6 @@ pub fn app_menu() -> Menu {
     ])
 }
 
-/// A menu item with a check mark when `on`.
-fn check(name: impl Into<SharedString>, action: Box<dyn Action>, on: bool) -> MenuItem {
-    MenuItem::Action {
-        name: name.into(),
-        action,
-        os_action: None,
-        checked: on,
-        disabled: false,
-    }
-}
-
 /// The menus after the app menu, with the current settings checked.
 ///
 /// # Arguments
@@ -240,14 +224,9 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Copy", Copy, OsAction::Copy),
-            MenuItem::submenu(Menu::new("Copy Result As").items([
-                MenuItem::action("Text", CopyAsText),
-                MenuItem::action("JSON", CopyAsJson),
-                MenuItem::action("NUON", CopyAsNuon),
-                MenuItem::action("CSV", CopyAsCsv),
-                MenuItem::action("TSV", CopyAsTsv),
-                MenuItem::action("Markdown", CopyAsMarkdown),
-            ])),
+            MenuItem::submenu(Menu::new("Copy Result As").items(
+                Conversion::ALL.map(|format| MenuItem::action(format.label(), CopyAs(format))),
+            )),
         ]),
         Menu::new("View").items([
             MenuItem::action("Toggle Light and Dark", ToggleTheme),
@@ -279,115 +258,63 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
             MenuItem::action("Edit env.nu", OpenEnvConfig),
         ]),
         Menu::new("Settings").items([
-            MenuItem::submenu(Menu::new("Appearance").items([
-                check(
-                    "Match System",
-                    Box::new(ThemeSystem),
-                    settings.theme == ThemeChoice::System,
+            MenuItem::submenu(
+                Menu::new("Appearance").items(
+                    [
+                        ("Match System", ThemeChoice::System),
+                        ("Light", ThemeChoice::Light),
+                        ("Dark", ThemeChoice::Dark),
+                    ]
+                    .map(|(name, theme)| {
+                        MenuItem::action(name, Choose::Theme(theme))
+                            .checked(settings.theme == theme)
+                    }),
                 ),
-                check(
-                    "Light",
-                    Box::new(ThemeLight),
-                    settings.theme == ThemeChoice::Light,
-                ),
-                check(
-                    "Dark",
-                    Box::new(ThemeDark),
-                    settings.theme == ThemeChoice::Dark,
-                ),
-            ])),
+            ),
             MenuItem::submenu(
                 Menu::new("Font").items(
-                    std::iter::once(check(
-                        "Automatic",
-                        Box::new(SetMonoFont(SharedString::default())),
-                        settings.mono_font.is_empty(),
-                    ))
-                    .chain(fonts.iter().map(|font| {
-                        check(
-                            font.clone(),
-                            Box::new(SetMonoFont(font.clone())),
-                            settings.mono_font == font.as_ref(),
-                        )
-                    })),
+                    std::iter::once(("Automatic".into(), SharedString::default()))
+                        .chain(fonts.iter().map(|font| (font.clone(), font.clone())))
+                        .map(|(name, font)| {
+                            let chosen = settings.mono_font == font.as_ref();
+                            MenuItem::action(name, Choose::MonoFont(font)).checked(chosen)
+                        }),
                 ),
             ),
-            MenuItem::submenu(Menu::new("Table Style").items([
-                check(
-                    TableStyle::Card.label(),
-                    Box::new(TableStyleCard),
-                    settings.table_style == TableStyle::Card,
-                ),
-                check(
-                    TableStyle::Lines.label(),
-                    Box::new(TableStyleLines),
-                    settings.table_style == TableStyle::Lines,
-                ),
-                check(
-                    TableStyle::CardMono.label(),
-                    Box::new(TableStyleCardMono),
-                    settings.table_style == TableStyle::CardMono,
-                ),
-            ])),
+            MenuItem::submenu(Menu::new("Table Style").items(TableStyle::ALL.map(|style| {
+                MenuItem::action(style.label(), Choose::TableStyle(style))
+                    .checked(settings.table_style == style)
+            }))),
             MenuItem::submenu(
                 Menu::new("Show Tables").items(TableViewChoice::ALL.map(|view| {
-                    check(
-                        view.label(),
-                        table_view_action(view),
-                        settings.table_view == view,
-                    )
+                    MenuItem::action(view.label(), Choose::TableView(view))
+                        .checked(settings.table_view == view)
                 })),
             ),
-            check("Data Bars", Box::new(ToggleDataBars), settings.data_bars),
+            MenuItem::action("Data Bars", ToggleDataBars).checked(settings.data_bars),
             MenuItem::submenu(Menu::new("Table Width").items(TABLE_WIDTHS.map(|width| {
-                check(
-                    table_width_label(width),
-                    table_width_action(width),
-                    settings.table_width == width,
-                )
+                MenuItem::action(table_width_label(width), Choose::TableWidth(width))
+                    .checked(settings.table_width == width)
             }))),
-            MenuItem::submenu(Menu::new("Copy Table Cells As").items([
-                check(
-                    CopyFormat::Table.label(),
-                    Box::new(CopyFormatTable),
-                    settings.copy_format == CopyFormat::Table,
-                ),
-                check(
-                    CopyFormat::Aligned.label(),
-                    Box::new(CopyFormatAligned),
-                    settings.copy_format == CopyFormat::Aligned,
-                ),
-                check(
-                    CopyFormat::Tsv.label(),
-                    Box::new(CopyFormatTsv),
-                    settings.copy_format == CopyFormat::Tsv,
-                ),
-            ])),
+            MenuItem::submenu(Menu::new("Copy Table Cells As").items(CopyFormat::ALL.map(
+                |format| {
+                    MenuItem::action(format.label(), Choose::CopyFormat(format))
+                        .checked(settings.copy_format == format)
+                },
+            ))),
             MenuItem::submenu(Menu::new("Double-Click Nested Values").items(
                 NestedDoubleClick::ALL.map(|choice| {
-                    check(
-                        choice.label(),
-                        Box::new(SetNestedDoubleClick(choice)),
-                        settings.nested_double_click == choice,
-                    )
+                    MenuItem::action(choice.label(), Choose::NestedDoubleClick(choice))
+                        .checked(settings.nested_double_click == choice)
                 }),
             )),
-            check(
-                "Signature Help",
-                Box::new(ToggleSignatureHelp),
-                settings.signature_help,
-            ),
-            check(
-                "Open Stages After Running",
-                Box::new(ToggleOpenStages),
-                settings.open_stages,
-            ),
+            MenuItem::action("Signature Help", ToggleSignatureHelp)
+                .checked(settings.signature_help),
+            MenuItem::action("Open Stages After Running", ToggleOpenStages)
+                .checked(settings.open_stages),
             MenuItem::submenu(Menu::new("Features").items(Feature::ALL.map(|feature| {
-                check(
-                    feature.label(),
-                    Box::new(ToggleFeature(feature)),
-                    feature.enabled(settings),
-                )
+                MenuItem::action(feature.label(), ToggleFeature(feature))
+                    .checked(feature.enabled(settings))
             }))),
             MenuItem::separator(),
             MenuItem::action("Open Settings File", OpenSettingsFile),
@@ -398,25 +325,6 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
         ]),
         Menu::new("Help").items([MenuItem::action("Tutorial", OpenTutorial)]),
     ]
-}
-
-/// The action that makes table Blocks open as `view`.
-pub fn table_view_action(view: TableViewChoice) -> Box<dyn Action> {
-    match view {
-        TableViewChoice::Drawn => Box::new(TableViewDrawn),
-        TableViewChoice::Text => Box::new(TableViewText),
-    }
-}
-
-/// The action that sets the Table Width to `width`, one of
-/// [`TABLE_WIDTHS`]; any other width is the settings file's to set.
-pub fn table_width_action(width: u32) -> Box<dyn Action> {
-    match width {
-        80 => Box::new(TableWidth80),
-        120 => Box::new(TableWidth120),
-        200 => Box::new(TableWidth200),
-        _ => Box::new(TableWidthNone),
-    }
 }
 
 #[cfg(test)]

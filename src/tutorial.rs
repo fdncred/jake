@@ -5,30 +5,54 @@ use std::path::{Path, PathBuf};
 
 use gpui::SharedString;
 
+use crate::engine::Snapshot;
+
 /// The tutorial as written, with a `##` heading for each lesson.
 const TEXT: &str = include_str!("../docs/tutorial.md");
 
 /// Where the pages that lessons link to are read online.
 const PAGES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/");
 
-/// The practice folder's files, by name.
-const FILES: [(&str, &str); 7] = [
+/// The practice folder's files, by name. They are online too, in
+/// `examples/tutorial`, where a lesson reads one with `http get`.
+const FILES: [(&str, &[u8]); 10] = [
     (
         "customers.json",
-        include_str!("../examples/tutorial/customers.json"),
+        include_bytes!("../examples/tutorial/customers.json"),
     ),
     (
         "find-the-bug.nu",
-        include_str!("../examples/find-the-bug.nu"),
+        include_bytes!("../examples/find-the-bug.nu"),
     ),
-    ("notes.md", include_str!("../examples/tutorial/notes.md")),
+    ("notes.md", include_bytes!("../examples/tutorial/notes.md")),
     (
         "orders.nuon",
-        include_str!("../examples/tutorial/orders.nuon"),
+        include_bytes!("../examples/tutorial/orders.nuon"),
     ),
-    ("shop.json", include_str!("../examples/tutorial/shop.json")),
-    ("shop.yaml", include_str!("../examples/tutorial/shop.yaml")),
-    ("stock.csv", include_str!("../examples/tutorial/stock.csv")),
+    (
+        "reviews.db",
+        include_bytes!("../examples/tutorial/reviews.db"),
+    ),
+    (
+        "sales.xlsx",
+        include_bytes!("../examples/tutorial/sales.xlsx"),
+    ),
+    (
+        "shop.json",
+        include_bytes!("../examples/tutorial/shop.json"),
+    ),
+    (
+        "shop.yaml",
+        include_bytes!("../examples/tutorial/shop.yaml"),
+    ),
+    (
+        "stock.csv",
+        include_bytes!("../examples/tutorial/stock.csv"),
+    ),
+    (
+        "suppliers.toml",
+        include_bytes!("../examples/tutorial/suppliers.toml"),
+    ),
 ];
 
 /// One lesson.
@@ -38,6 +62,19 @@ pub struct Lesson {
     pub title: SharedString,
     /// What it says and what it has you try, in order.
     pub parts: Vec<Part>,
+}
+
+impl Lesson {
+    /// Whether its code opens practice files or saves files of its own, so
+    /// it belongs in the practice folder.
+    pub fn uses_files(&self) -> bool {
+        self.parts.iter().any(|part| match part {
+            Part::Try { source, .. } => {
+                source.contains("| save ") || FILES.iter().any(|(name, _)| source.contains(name))
+            }
+            Part::Prose(_) => false,
+        })
+    }
 }
 
 /// A piece of a lesson.
@@ -151,6 +188,16 @@ pub fn folder() -> Option<PathBuf> {
     dirs::cache_dir().map(|caches| caches.join("jake").join("tutorial"))
 }
 
+/// Whether a Session is in the practice folder.
+///
+/// # Arguments
+///
+/// * `snapshot` - The Session.
+pub fn is_practicing(snapshot: &Snapshot) -> bool {
+    let cwd = snapshot.engine_state.cwd(Some(&snapshot.stack));
+    folder().is_some_and(|folder| cwd.is_ok_and(|cwd| cwd.as_std_path() == folder))
+}
+
 /// Makes a folder hold the practice files as they first were, and nothing
 /// else. The folder itself stays, since a Session may be in it and a Live
 /// Entry may be watching it.
@@ -211,6 +258,53 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn lessons_that_open_or_save_files_belong_in_the_practice_folder() {
+        let text = "## Opens\n```nu\nopen stock.csv\n```\n\
+                    ## Saves\n```nu\nls | save list.json\n```\n\
+                    ## Neither\nAbout `stock.csv`.\n```nu\nls\n```\n";
+
+        let uses: Vec<bool> = parse(text).iter().map(Lesson::uses_files).collect();
+
+        assert_eq!(uses, [true, true, false]);
+    }
+
+    /// A lesson names a file in code, its own or a span of its prose. Each
+    /// must come with the practice folder or be saved by the lesson.
+    #[test]
+    fn lessons_name_only_files_that_are_there() {
+        let extensions: Vec<&str> = FILES
+            .iter()
+            .filter_map(|(name, _)| name.split('.').next_back())
+            .collect();
+        for lesson in lessons() {
+            let mut made = String::new();
+            let mut spans = Vec::new();
+            for part in &lesson.parts {
+                match part {
+                    Part::Try { source, .. } => {
+                        made.push_str(source);
+                        spans.push(source.as_ref());
+                    }
+                    // Between backticks, the odd pieces are code.
+                    Part::Prose(text) => spans.extend(text.split('`').skip(1).step_by(2)),
+                }
+            }
+            for word in spans
+                .iter()
+                .flat_map(|span| span.split([' ', '\n', '(', ')']))
+            {
+                let named = word.split_once('.').is_some_and(|(stem, extension)| {
+                    !stem.is_empty() && extensions.contains(&extension)
+                });
+                let there = FILES.iter().any(|(name, _)| *name == word)
+                    || made.contains(&format!("--force {word}"))
+                    || made.contains(&format!("into sqlite {word}"));
+                assert!(!named || there, "{}: there is no {word}", lesson.title);
+            }
+        }
     }
 
     #[test]

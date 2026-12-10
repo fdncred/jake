@@ -10,12 +10,12 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 /// Where collected output goes.
 type Sink = Box<dyn Fn(String) + Send>;
 
-static SINK: OnceLock<Mutex<Option<Sink>>> = OnceLock::new();
+static SINK: Mutex<Option<Sink>> = Mutex::new(None);
 
 /// Sends collected output to `sink`, replacing any earlier one.
 ///
@@ -23,17 +23,13 @@ static SINK: OnceLock<Mutex<Option<Sink>>> = OnceLock::new();
 ///
 /// * `sink` - Called with each chunk of text written to stdout or stderr.
 pub fn set_sink(sink: impl Fn(String) + Send + 'static) {
-    let slot = SINK.get_or_init(|| Mutex::new(None));
-    if let Ok(mut slot) = slot.lock() {
+    if let Ok(mut slot) = SINK.lock() {
         *slot = Some(Box::new(sink));
     }
 }
 
 fn deliver(text: String) {
-    let Some(slot) = SINK.get() else {
-        return;
-    };
-    if let Ok(slot) = slot.lock()
+    if let Ok(slot) = SINK.lock()
         && let Some(sink) = slot.as_ref()
     {
         sink(text);
@@ -48,32 +44,15 @@ fn deliver(text: String) {
 /// could not be redirected and were left alone.
 #[cfg(unix)]
 pub fn redirect() -> Option<File> {
-    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::fd::{AsFd, AsRawFd};
 
     let null = File::options()
         .read(true)
         .write(true)
         .open("/dev/null")
         .ok()?;
-    let mut ends = [0; 2];
-    // SAFETY: `ends` has room for the two descriptors `pipe` writes.
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: `pipe` succeeded, so both are open descriptors that nothing
-    // else owns; `OwnedFd` closes them when dropped.
-    let (reader, writer) =
-        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-    // SAFETY: duplicating descriptor 2 has no preconditions; the result is
-    // checked before it is owned.
-    let original = unsafe { libc::dup(libc::STDERR_FILENO) };
-    if original < 0 {
-        return None;
-    }
-    // SAFETY: `original` is a fresh descriptor nothing else owns.
-    let original = unsafe { File::from_raw_fd(original) };
-
-    use std::os::fd::AsRawFd;
+    let (reader, writer) = std::io::pipe().ok()?;
+    let original = File::from(std::io::stderr().as_fd().try_clone_to_owned().ok()?);
     // SAFETY: `dup2` atomically replaces the standard descriptors with
     // valid open ones; the sources stay owned by `null` and `writer`.
     let redirected = unsafe {
@@ -87,7 +66,7 @@ pub fn redirect() -> Option<File> {
     let tee = original.try_clone().ok();
     std::thread::Builder::new()
         .name("jake-stdio".into())
-        .spawn(move || pump(File::from(reader), tee))
+        .spawn(move || pump(reader, tee))
         .ok()?;
     Some(original)
 }
@@ -178,19 +157,10 @@ mod tests {
         set_sink(move |text| {
             let _ = sender.send(text);
         });
-        let input = tempfile_with(b"one\ntw");
 
-        pump(input, None);
+        pump(&b"one\ntw"[..], None);
 
         let received: Vec<String> = receiver.try_iter().collect();
         assert_eq!(received, vec!["one\n".to_string(), "tw".to_string()]);
-    }
-
-    fn tempfile_with(bytes: &[u8]) -> File {
-        let path = std::env::temp_dir().join(format!("jake-stdio-test-{}", std::process::id()));
-        std::fs::write(&path, bytes).expect("write temp file");
-        let file = File::open(&path).expect("open temp file");
-        let _ = std::fs::remove_file(&path);
-        file
     }
 }

@@ -1,26 +1,24 @@
 //! The tutorial's window, which opens beside jake's. It shows one lesson at
 //! a time, and a click on a lesson's code puts it in jake's prompt.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui::component::scroll::Scrollbar;
 use gpui::component::text::TextView as RichText;
 use gpui::component::tooltip::Tooltip;
-use gpui::component::{Disableable as _, Root, Sizable as _};
+use gpui::component::{Disableable as _, Sizable as _};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, StyledText, Subscription, Window,
-    WindowHandle, div, point, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, EventEmitter,
+    FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Subscription,
+    Window, div, point, px, size,
 };
 
 use super::editor::highlight_lines;
 use super::{Look, MonoText as _};
 use crate::engine::Snapshot;
-use crate::model::Line;
+use crate::model::{Line, TextStyle};
 use crate::tutorial::{self, Ending, Lesson, Part};
 
 /// How wide the window opens.
@@ -45,6 +43,8 @@ pub struct TutorialView {
     current: usize,
     /// Colors the code as the prompt does, once nushell has started.
     snapshot: Option<Snapshot>,
+    /// Whether jake is in the practice folder.
+    practicing: bool,
     /// The shown lesson's code, highlighted, in order.
     code: Vec<Vec<Line>>,
     scroll: ScrollHandle,
@@ -66,6 +66,7 @@ impl TutorialView {
         let mut view = Self {
             lessons: tutorial::lessons(),
             current: 0,
+            practicing: snapshot.as_ref().is_some_and(tutorial::is_practicing),
             snapshot,
             code: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -87,19 +88,46 @@ impl TutorialView {
     /// Turns to a lesson, from its top.
     fn show(&mut self, lesson: usize, cx: &mut Context<Self>) {
         self.current = lesson;
-        self.code = self.lessons[lesson]
+        self.highlight();
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// Follows jake's Session as it changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - The Session as it is now.
+    /// * `cx` - The view's context.
+    pub fn set_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        self.practicing = tutorial::is_practicing(&snapshot);
+        self.snapshot = Some(snapshot);
+        self.highlight();
+        cx.notify();
+    }
+
+    fn highlight(&mut self) {
+        self.code = self.lessons[self.current]
             .parts
             .iter()
             .filter_map(|part| match part {
                 Part::Try { source, .. } => Some(match &self.snapshot {
-                    Some(snapshot) => highlight_lines(snapshot, source),
+                    Some(snapshot) => {
+                        let mut lines = highlight_lines(snapshot, source);
+                        // Only mistakes get a background. Here that is a
+                        // variable an earlier block will make.
+                        for span in lines.iter_mut().flatten() {
+                            if span.style.bg.is_some() {
+                                span.style = TextStyle::default();
+                            }
+                        }
+                        lines
+                    }
                     None => crate::ansi::parse(source),
                 }),
                 Part::Prose(_) => None,
             })
             .collect();
-        self.scroll.set_offset(point(px(0.), px(0.)));
-        cx.notify();
     }
 
     /// The line over the lesson: which one it is, as a menu of them all, and
@@ -143,7 +171,10 @@ impl TutorialView {
             )
             .child(
                 Button::new("set-up")
-                    .outline()
+                    .map(|this| match self.practicing {
+                        true => this.outline(),
+                        false => this.primary(),
+                    })
                     .small()
                     .label("Set Up Practice Folder")
                     .tooltip(
@@ -152,6 +183,23 @@ impl TutorialView {
                     )
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TutorialEvent::SetUp))),
             )
+    }
+
+    /// Asks for the practice folder when jake isn't in it and the lesson
+    /// uses its files.
+    fn render_notice(&self, look: &Look) -> Option<impl IntoElement> {
+        (!self.practicing && self.lessons[self.current].uses_files()).then(|| {
+            div()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(look.palette.border)
+                .bg(look.palette.accent_soft)
+                .child(
+                    "This lesson uses files in the practice folder, and jake isn't there. \
+                     Set Up Practice Folder, above, writes the files and moves jake to them.",
+                )
+        })
     }
 
     /// The lesson's heading, prose and code.
@@ -269,6 +317,7 @@ impl Render for TutorialView {
                     .child(div().font_weight(FontWeight::BOLD).child("Tutorial")),
             )
             .child(self.render_header(&look, cx))
+            .children(self.render_notice(&look))
             .child(
                 div()
                     .relative()
@@ -334,7 +383,7 @@ pub fn open(
     snapshot: Option<Snapshot>,
     window: &mut Window,
     cx: &mut App,
-) -> anyhow::Result<(WindowHandle<Root>, Entity<TutorialView>)> {
+) -> anyhow::Result<(AnyWindowHandle, Entity<TutorialView>)> {
     let bounds = window.display(cx).map(|display| {
         let (bounds, narrowed) = beside(window.bounds(), display.visible_bounds());
         // Windows can't resize a maximized window, nor macOS a full screen.
@@ -350,17 +399,9 @@ pub fn open(
         titlebar.title = Some("jake tutorial".into());
     }
     let jake = window.window_handle().window_id();
-    let made: Rc<Cell<Option<Entity<TutorialView>>>> = Rc::default();
-    let keep = made.clone();
-    let opened = cx.open_window(options, move |window, cx| {
-        let view = cx.new(|cx| TutorialView::new(snapshot, jake, window, cx));
-        keep.set(Some(view.clone()));
-        cx.new(|cx| Root::new(view, window, cx))
-    })?;
-    let view = made
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("the tutorial's window opened without it"))?;
-    Ok((opened, view))
+    gpui::open_window(options, cx, |window, cx| {
+        cx.new(|cx| TutorialView::new(snapshot, jake, window, cx))
+    })
 }
 
 #[cfg(test)]

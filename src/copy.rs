@@ -297,15 +297,20 @@ pub fn sub_value(value: &Value, table: &Table, range: CellRange) -> Option<Value
 /// * `table` - The table as drawn.
 /// * `range` - The selected cells, in display columns.
 pub fn aligned(table: &Table, range: CellRange) -> String {
-    let rows = grid(table, range);
-    let mut widths = vec![0; range.right + 1 - range.left];
-    for row in &rows {
+    let align = |offset| table.display_align(range.left + offset);
+    padded(&grid(table, range), align).join("\n")
+}
+
+/// Rows of cells as lines, each column padded to its widest cell. The
+/// first row has every column; `align` says how each one lines up.
+pub(crate) fn padded(rows: &[Vec<&str>], align: impl Fn(usize) -> Align) -> Vec<String> {
+    let mut widths = vec![0; rows.first().map_or(0, Vec::len)];
+    for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.width());
         }
     }
-    let lines: Vec<String> = rows
-        .iter()
+    rows.iter()
         .map(|row| {
             let cells: Vec<String> = row
                 .iter()
@@ -313,7 +318,7 @@ pub fn aligned(table: &Table, range: CellRange) -> String {
                 .enumerate()
                 .map(|(offset, (cell, width))| {
                     let pad = " ".repeat(width.saturating_sub(cell.width()));
-                    match table.display_align(range.left + offset) {
+                    match align(offset) {
                         Align::Right => format!("{pad}{cell}"),
                         Align::Left | Align::Center => format!("{cell}{pad}"),
                     }
@@ -321,8 +326,7 @@ pub fn aligned(table: &Table, range: CellRange) -> String {
                 .collect();
             cells.join("  ").trim_end().to_string()
         })
-        .collect();
-    lines.join("\n")
+        .collect()
 }
 
 /// A whole table as aligned plain text, as the Transcript copies it.
@@ -389,8 +393,6 @@ pub fn is_tabular(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use nu_protocol::record;
 
     use super::*;
@@ -470,22 +472,6 @@ mod tests {
         assert_eq!(tsv(&table(), range), "Cargo.toml");
     }
 
-    fn snapshot() -> Snapshot {
-        let engine_state = nu_cmd_lang::create_default_context();
-        let engine_state = nu_command::add_shell_command_context(engine_state);
-        let engine_state = nu_cmd_extra::add_extra_command_context(engine_state);
-        // `table` colors a `name` column as paths, relative to `$env.PWD`,
-        // which must be absolute without a trailing separator.
-        let mut stack = nu_protocol::engine::Stack::new();
-        let pwd = std::env::current_dir().expect("a working directory");
-        let pwd = pwd.to_string_lossy().into_owned();
-        stack.add_env_var("PWD".into(), Value::test_string(pwd));
-        Snapshot {
-            engine_state: Arc::new(engine_state),
-            stack: Arc::new(stack),
-        }
-    }
-
     fn two_rows() -> Value {
         let row = |name: &str, size: i64| {
             Value::test_record(record! {
@@ -498,7 +484,7 @@ mod tests {
 
     #[test]
     fn table_cells_keep_row_numbers_and_drop_an_unselected_index() {
-        let snapshot = snapshot();
+        let snapshot = crate::engine::test_snapshot();
         let second_row = CellRange {
             top: 1,
             bottom: 1,
@@ -545,7 +531,7 @@ mod tests {
 
     #[test]
     fn convert_runs_nushell_on_a_snapshot() {
-        let snapshot = snapshot();
+        let snapshot = crate::engine::test_snapshot();
         let value = Value::test_list(vec![Value::test_record(
             record! { "a" => Value::test_int(1) },
         )]);

@@ -11,12 +11,13 @@ use gpui::component::tooltip::Tooltip;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
+    ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
     Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
+use nucleo_matcher::pattern::CaseMatching;
 
-use super::{DesignerView, PaletteDrag};
-use crate::ask::{Case, Choices};
+use super::DesignerView;
+use crate::ask::Choices;
 use crate::help::Command;
 use crate::ui::{Look, MonoText as _};
 
@@ -46,11 +47,28 @@ const COMMON: &[(&str, &str)] = &[
 
 /// A command the palette offers.
 #[derive(Clone, Debug, PartialEq)]
-struct Entry {
+pub(super) struct Entry {
     name: SharedString,
     /// The text a new box starts with.
-    template: SharedString,
+    pub(super) template: SharedString,
     description: SharedString,
+}
+
+/// The command as it looks while dragged onto the canvas.
+impl Render for Entry {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = cx.global::<Look>();
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(look.palette.accent)
+            .bg(look.palette.surface)
+            .mono_text(look)
+            .text_color(look.palette.ink)
+            .child(self.name.clone())
+    }
 }
 
 /// The palette's commands and its search.
@@ -143,22 +161,16 @@ impl DesignerView {
         self.palette.shown = self
             .palette
             .names
-            .matching(filter.trim(), Case::Smart, false);
+            .matching(filter.trim(), CaseMatching::Smart, false);
         self.palette.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
     fn add_first_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(template) = self
-            .palette
-            .shown
-            .first()
-            .and_then(|&index| self.palette.entries.get(index))
-            .map(|entry| entry.template.clone())
-        else {
-            return;
-        };
-        self.add(&template, None, window, cx);
+        if let Some(&index) = self.palette.shown.first() {
+            let template = self.palette.entries[index].template.clone();
+            self.add(&template, None, window, cx);
+        }
     }
 
     pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -205,10 +217,6 @@ impl DesignerView {
         range
             .filter_map(|row| {
                 let entry = self.palette.entries.get(*self.palette.shown.get(row)?)?;
-                let drag = PaletteDrag {
-                    label: entry.name.clone(),
-                    template: entry.template.clone(),
-                };
                 let template = entry.template.clone();
                 let tip = match entry.description.is_empty() {
                     true => entry.name.clone(),
@@ -230,7 +238,7 @@ impl DesignerView {
                             row.rounded_none().border_t_1().border_color(palette.border)
                         })
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_drag(entry.clone(), |drag, _, _, cx| cx.new(|_| drag.clone()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.add(&template, None, window, cx)
                         }))

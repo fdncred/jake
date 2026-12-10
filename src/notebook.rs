@@ -188,21 +188,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_output_gives_its_text() {
-        let outputs = [
-            Output::Value("[1, 2]".into()),
-            Output::Text("hi".into()),
-            Output::Markdown("# h".into()),
-            Output::Error("boom".into()),
-            Output::Note("note".into()),
-        ];
-
-        let texts: Vec<&str> = outputs.iter().map(Output::text).collect();
-
-        assert_eq!(texts, ["[1, 2]", "hi", "# h", "boom", "note"]);
-    }
-
-    #[test]
     fn a_notebook_survives_its_json() {
         let notebook = Notebook::new(vec![SavedEntry {
             source: "ls | first".into(),

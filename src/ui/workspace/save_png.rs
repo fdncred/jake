@@ -79,11 +79,6 @@ impl Workspace {
         matches!(self.picture_subject(cx), Ok((_, Subject::Chart(_))))
     }
 
-    /// Asks where to save a Block as PNG, then saves it.
-    pub(super) fn save_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_for_new_path("result.png", window, cx, Self::save_png_to);
-    }
-
     /// Saves a Block as PNG at `path`: the table with cells selected, or
     /// else the last Block in the Transcript, drawn whole under its Entry's
     /// source, then says how it went.
@@ -137,15 +132,10 @@ impl Workspace {
             size,
             scale: window.scale_factor(),
         };
-        let notes: Vec<String> = cut
-            .map(|cut| cut.to_string())
-            .into_iter()
-            .chain(
-                picture
-                    .too_wide()
-                    .then(|| "cut at the right edge".to_string()),
-            )
-            .collect();
+        let mut notes: Vec<String> = cut.iter().map(ToString::to_string).collect();
+        if picture.too_wide() {
+            notes.push("cut at the right edge".to_string());
+        }
         cx.spawn_in(window, async move |_, cx| {
             if let Some(text) = parsing {
                 let deadline = Instant::now() + PARSE_WAIT;
@@ -160,7 +150,6 @@ impl Workspace {
             let Ok(taken) = cx.update(|_, cx| drawing::take(&picture, cx)) else {
                 return;
             };
-            let mut notes = notes;
             let written = match taken {
                 Ok(drawing::Taken {
                     image,

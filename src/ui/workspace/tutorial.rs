@@ -15,7 +15,7 @@ impl Workspace {
     /// Opens the tutorial beside this window, or brings it forward when it
     /// is open already.
     pub(super) fn open_tutorial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.tutorial.is_some_and(|open| {
+        let shown = self.tutorial.as_ref().is_some_and(|(open, _)| {
             open.update(cx, |_, window, _| window.activate_window())
                 .is_ok()
         });
@@ -24,7 +24,7 @@ impl Workspace {
         }
         match crate::ui::tutorial::open(self.snapshot.clone(), window, cx) {
             Ok((opened, view)) => {
-                self.tutorial = Some(opened);
+                self.tutorial = Some((opened, view.downgrade()));
                 cx.subscribe_in(&view, window, |this, _, event, window, cx| {
                     match event {
                         TutorialEvent::Try(source) => this.set_prompt(source, window, cx),
@@ -53,7 +53,7 @@ impl Workspace {
             });
         match folder {
             Ok(folder) => {
-                self.run(format!("cd {}", nu_quote(&folder)), window, cx);
+                self.run(format!("cd {}", nu_quote(&folder)), cx);
             }
             Err(err) => {
                 log::error!("{err:#}");

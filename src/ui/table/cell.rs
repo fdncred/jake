@@ -3,10 +3,9 @@
 //! pipeline's result, code that gets the cell or sets it.
 
 use gpui::assets::IconName;
-use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::notification::Notification;
-use gpui::component::{Icon, Sizable as _, WindowExt as _};
+use gpui::component::{Sizable as _, WindowExt as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _,
@@ -19,7 +18,7 @@ use nuon::{ToNuonConfig, ToStyle};
 
 use crate::model::PathStep;
 use crate::refine::{self, Refinement};
-use crate::ui::{Look, MonoText as _, lines_element};
+use crate::ui::{Look, MonoText as _, close_button, icon_button, lines_element};
 
 /// The lines of a value shown before it scrolls.
 const SHOWN_LINES: f32 = 12.0;
@@ -41,7 +40,7 @@ pub struct CellInspector {
     kind: SharedString,
     /// The whole value as text: a string as itself, anything else as NUON.
     shown: SharedString,
-    /// The value as NUON, when it has a NUON form.
+    /// A string as the NUON literal that writes it.
     nuon: Option<String>,
     /// Whether the edit box holds a string's own text, quoted when written,
     /// rather than nushell code.
@@ -83,7 +82,9 @@ impl CellInspector {
             Some(value) => (
                 value.get_type().to_string(),
                 copy_text(value),
-                to_nuon(value, ToStyle::Spaces(2)),
+                matches!(value, Value::String { .. })
+                    .then(|| to_nuon(value, ToStyle::Spaces(2)))
+                    .flatten(),
                 editable(value),
             ),
             None => (
@@ -122,14 +123,6 @@ impl CellInspector {
             path,
             literal: literal(&text, self.raw_string),
         }));
-    }
-
-    fn button(id: &'static str, icon: IconName, label: &'static str) -> Button {
-        Button::new(id)
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(icon))
-            .label(label)
     }
 }
 
@@ -173,31 +166,24 @@ impl Render for CellInspector {
                             .child(self.kind.clone()),
                     )
                     .child(
-                        Self::button("cell-copy", IconName::Copy, "Copy")
+                        icon_button("cell-copy", IconName::Copy)
+                            .label("Copy")
                             .tooltip("Copy the value: a string as itself, anything else as NUON")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                let text = this.nuon.clone().filter(|_| !this.raw_string);
-                                copy(
-                                    text.unwrap_or_else(|| this.shown.to_string()),
-                                    "the value",
-                                    window,
-                                    cx,
-                                );
+                                copy(this.shown.to_string(), "the value", window, cx);
                             })),
                     )
-                    .when(self.nuon.is_some() && self.raw_string, |this| {
-                        this.child(
-                            Self::button("cell-nuon", IconName::Braces, "NUON")
-                                .tooltip("Copy the value as a NUON literal")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(nuon) = this.nuon.clone() {
-                                        copy(nuon, "as NUON", window, cx);
-                                    }
-                                })),
-                        )
-                    })
+                    .children(self.nuon.clone().map(|nuon| {
+                        icon_button("cell-nuon", IconName::Braces)
+                            .label("NUON")
+                            .tooltip("Copy the value as a NUON literal")
+                            .on_click(move |_, window, cx| {
+                                copy(nuon.clone(), "as NUON", window, cx);
+                            })
+                    }))
                     .children(path.map(|path| {
-                        Self::button("cell-path", IconName::Route, "Path")
+                        icon_button("cell-path", IconName::Route)
+                            .label("Path")
                             .tooltip("Copy the cell path")
                             .on_click(move |_, window, cx| {
                                 copy(path.clone(), "the cell path", window, cx);
@@ -205,17 +191,14 @@ impl Render for CellInspector {
                     }))
                     .when(self.nested, |this| {
                         this.child(
-                            Self::button("cell-open", IconName::ExternalLink, "Open")
+                            icon_button("cell-open", IconName::ExternalLink)
+                                .label("Open")
                                 .tooltip("Open the value as its own Block")
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(CellEvent::Open))),
                         )
                     })
                     .child(
-                        Button::new("cell-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Close))
-                            .tooltip("Close")
+                        close_button("cell-close", "Close")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(CellEvent::Close))),
                     ),
             )
@@ -241,7 +224,8 @@ impl Render for CellInspector {
                                 .child(Input::new(&self.editor).small()),
                         )
                         .child(
-                            Self::button("cell-set", IconName::Pencil, "Set")
+                            icon_button("cell-set", IconName::Pencil)
+                                .label("Set")
                                 .tooltip(if self.raw_string {
                                     "Write `update` with this text to the Prompt Editor"
                                 } else {
@@ -250,7 +234,8 @@ impl Render for CellInspector {
                                 .on_click(cx.listener(|this, _, _, cx| this.write_update(cx))),
                         )
                         .child(
-                            Self::button("cell-get", IconName::ArrowDownToLine, "Get")
+                            icon_button("cell-get", IconName::ArrowDownToLine)
+                                .label("Get")
                                 .tooltip("Write `get` for this cell to the Prompt Editor")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(path) = this.path.clone() {

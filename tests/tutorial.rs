@@ -6,14 +6,20 @@ use jake::model::EntryId;
 use jake::refine::nu_quote;
 use jake::tutorial::{self, Ending, Part};
 
+/// Where lessons find this repository's files online.
+const ONLINE: &str = "http get https://raw.githubusercontent.com/fdncred/jake/main";
+
 /// Each lesson runs in a new Session and a fresh practice folder, since any
 /// of them can be the first one a person opens. Code that waits for an
-/// answer is only parsed, as the body of a closure nothing calls.
+/// answer is only parsed, as the body of a closure nothing calls. What a
+/// lesson reads online comes from this checkout instead, through `open`,
+/// which picks the format by the extension as `http get` does.
 #[test]
 fn every_lesson_runs_on_its_own() {
     let home = std::env::temp_dir();
     let folder = home.join(format!("jake-lessons-{}", std::process::id()));
     let mut failed = Vec::new();
+    let checkout = format!("open ('{}')", env!("CARGO_MANIFEST_DIR"));
     let lessons = tutorial::lessons();
     assert!(!lessons.is_empty(), "the tutorial has no lessons");
     for lesson in lessons {
@@ -26,7 +32,7 @@ fn every_lesson_runs_on_its_own() {
         let (engine, events) = engine::spawn(options, false).expect("the engine starts");
         let sources = lesson.parts.iter().filter_map(|part| match part {
             Part::Try { source, ending } => match ending {
-                Ending::Enter => Some(source.to_string()),
+                Ending::Enter => Some(source.replace(ONLINE, &checkout)),
                 Ending::Waits => Some(format!("{{|| {source} }} | describe")),
                 Ending::Unfinished => None,
             },

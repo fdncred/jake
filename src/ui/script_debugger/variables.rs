@@ -34,13 +34,9 @@ pub(super) struct Node {
 
 impl Node {
     fn child(&self, step: PathStep) -> Self {
-        let mut path = Vec::with_capacity(self.path.len() + 1);
-        path.extend(self.path.iter().cloned());
-        path.push(step);
-        Self {
-            variable: self.variable.clone(),
-            path,
-        }
+        let mut child = self.clone();
+        child.path.push(step);
+        child
     }
 
     /// Its value among `variables`, when the variable and the path to it

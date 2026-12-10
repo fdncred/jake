@@ -12,25 +12,6 @@ use crate::model::{Table, ValueKind};
 /// How many ranges a profile counts a column's numbers in.
 pub const PROFILE_BINS: usize = 10;
 
-/// A column's lowest and highest values.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Extremes {
-    /// Numbers, sizes, durations or dates, as their place on a number line.
-    Numbers {
-        /// The kind most cells hold, which says how to write the ends.
-        kind: ValueKind,
-        /// The lowest and highest.
-        extent: Extent,
-    },
-    /// Text, first and last in alphabetical order.
-    Text {
-        /// The first.
-        first: SharedString,
-        /// The last.
-        last: SharedString,
-    },
-}
-
 /// What one column of a Table holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
@@ -42,8 +23,9 @@ pub struct Profile {
     pub unique: usize,
     /// How many cells hold each kind of value, most first.
     pub kinds: Vec<(ValueKind, usize)>,
-    /// The lowest and highest values, for numbers and text.
-    pub extremes: Option<Extremes>,
+    /// The lowest and highest values, for numbers and text, written as the
+    /// table writes them.
+    pub extremes: Option<String>,
     /// How the column's numbers spread, as counts in equal ranges from
     /// lowest to highest; empty when it holds no numbers.
     pub bins: Vec<usize>,
@@ -91,11 +73,12 @@ impl Profile {
             }
         }
         let extremes = match (Extent::of(numbers.iter().copied()), first, last) {
-            (Some(extent), _, _) => Some(Extremes::Numbers { kind: main, extent }),
-            (None, Some(first), Some(last)) => Some(Extremes::Text {
-                first: first.clone(),
-                last: last.clone(),
-            }),
+            (Some(Extent { low, high }), _, _) => Some(format!(
+                "{} to {}",
+                chart::format_value(main, low),
+                chart::format_value(main, high),
+            )),
+            (None, Some(first), Some(last)) => Some(format!("{first} to {last}")),
             (None, Some(_) | None, Some(_) | None) => None,
         };
         let bins = chart::histogram(&numbers, PROFILE_BINS)
@@ -122,18 +105,6 @@ impl Profile {
             .map(|(kind, count)| format!("{} {count}", kind.label()))
             .collect::<Vec<_>>()
             .join(" \u{00b7} ")
-    }
-
-    /// The lowest and highest values, written as the table writes them.
-    pub fn extremes_line(&self) -> Option<String> {
-        match self.extremes.as_ref()? {
-            Extremes::Numbers { kind, extent } => Some(format!(
-                "{} to {}",
-                chart::format_value(*kind, extent.low),
-                chart::format_value(*kind, extent.high),
-            )),
-            Extremes::Text { first, last } => Some(format!("{first} to {last}")),
-        }
     }
 }
 
@@ -173,19 +144,7 @@ pub fn bar_number(cell: &crate::model::Cell) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::test_snapshot;
-    use crate::format::Formatter;
-    use crate::model::Body;
-
-    /// The Table `nuon` (a NUON literal) is drawn as.
-    fn table(nuon: &str) -> Table {
-        let snapshot = test_snapshot();
-        let value = nuon::from_nuon(nuon, None).expect("nuon parses");
-        match Formatter::new(&snapshot.engine_state, &snapshot.stack, None).body(&value) {
-            Some(Body::Table(table)) => table,
-            Some(_) | None => panic!("`{nuon}` is not a table"),
-        }
-    }
+    use crate::engine::test_table as table;
 
     #[test]
     fn numbers_profile_with_extremes_and_bins() {
@@ -198,10 +157,7 @@ mod tests {
         assert_eq!(profile.unique, 3);
         assert_eq!(profile.kinds, vec![(ValueKind::Filesize, 4)]);
         assert_eq!(profile.kinds_line(), "filesize 4");
-        assert_eq!(
-            profile.extremes_line().as_deref(),
-            Some("1.0 kB to 10.0 kB")
-        );
+        assert_eq!(profile.extremes.as_deref(), Some("1.0 kB to 10.0 kB"));
         assert_eq!(profile.bins.len(), PROFILE_BINS);
         assert_eq!(profile.bins.iter().sum::<usize>(), 4);
         assert_eq!(profile.bins[..2], [1, 2]);
@@ -219,7 +175,7 @@ mod tests {
             vec![(ValueKind::String, 3), (ValueKind::Int, 1)]
         );
         assert_eq!(profile.kinds_line(), "string 3 \u{00b7} int 1");
-        assert_eq!(profile.extremes_line().as_deref(), Some("apple to pear"));
+        assert_eq!(profile.extremes.as_deref(), Some("apple to pear"));
         assert!(profile.bins.is_empty());
     }
 

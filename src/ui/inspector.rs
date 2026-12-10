@@ -11,8 +11,9 @@ use gpui::component::tooltip::Tooltip;
 use gpui::component::{Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Task, Window, div, px,
+    AnyElement, Context, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Task, Window,
+    div, px,
 };
 use nu_protocol::{ShellError, Value};
 
@@ -173,12 +174,7 @@ impl StageStrip {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut statuses = vec![StageStatus::Waiting; pipeline.stages.len()];
         if let (Some(value), Some(last)) = (result, statuses.last_mut()) {
-            *last = StageStatus::Done(Output {
-                value,
-                truncated: false,
-                metadata: None,
-                effects: Arc::default(),
-            });
+            *last = StageStatus::Done(Output::new(value, false, None));
         }
         let deadline = (mode == StripMode::Live).then(|| {
             let cancel = cancel.clone();
@@ -344,9 +340,6 @@ impl StageStrip {
     }
 
     fn click(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.mode == StripMode::Live {
-            return;
-        }
         match self.statuses[index] {
             StageStatus::Done(_) => self.show(index, cx),
             StageStatus::Waiting if !self.halted => {
@@ -365,14 +358,11 @@ impl StageStrip {
         let live = self.mode == StripMode::Live;
         let (status, tip): (AnyElement, Option<SharedString>) = match &self.statuses[index] {
             StageStatus::Done(output) if !output.effects.is_empty() => (
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
-                    .text_color(palette.accent)
-                    .child(Icon::new(IconName::Zap).xsmall())
-                    .child(effects_label(&output.effects))
-                    .into_any_element(),
+                words(
+                    Some(IconName::Zap),
+                    effects_label(&output.effects),
+                    palette.accent,
+                ),
                 Some(
                     format!(
                         "Recorded, not done: {}",
@@ -387,10 +377,7 @@ impl StageStrip {
                 ),
             ),
             StageStatus::Done(output) => (
-                div()
-                    .text_color(palette.muted)
-                    .child(output.summary())
-                    .into_any_element(),
+                words(None, output.summary(), palette.muted),
                 Some(match live {
                     true => "A preview. To see what this Stage passed on, run the pipeline and \
                              open Stages on its Entry"
@@ -405,37 +392,19 @@ impl StageStrip {
                     .into_any_element(),
                 None,
             ),
-            StageStatus::Failed(message) => (
-                div()
-                    .text_color(palette.danger)
-                    .child("error")
-                    .into_any_element(),
-                Some(message.clone()),
-            ),
+            StageStatus::Failed(message) => {
+                (words(None, "error", palette.danger), Some(message.clone()))
+            }
             StageStatus::Waiting if self.halted => (
-                div()
-                    .text_color(palette.faint)
-                    .child("-")
-                    .into_any_element(),
+                words(None, "-", palette.faint),
                 Some("An earlier Stage failed".into()),
             ),
-            StageStatus::Waiting if self.runs_unasked(stage) => (
-                div()
-                    .text_color(palette.faint)
-                    .child("...")
-                    .into_any_element(),
-                None,
-            ),
+            StageStatus::Waiting if self.runs_unasked(stage) => {
+                (words(None, "...", palette.faint), None)
+            }
             StageStatus::Waiting if live => self.held(stage, look),
             StageStatus::Waiting => (
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
-                    .text_color(palette.accent)
-                    .child(Icon::new(IconName::Play).xsmall())
-                    .child("run")
-                    .into_any_element(),
+                words(Some(IconName::Play), "run", palette.accent),
                 Some("Runs this Stage and those before it again, with whatever they change".into()),
             ),
         };
@@ -486,12 +455,7 @@ impl StageStrip {
     /// point back to that.
     fn held(&self, stage: &Stage, look: &Look) -> (AnyElement, Option<SharedString>) {
         let palette = &look.palette;
-        let not_previewed = || {
-            div()
-                .text_color(palette.faint)
-                .child("not previewed")
-                .into_any_element()
-        };
+        let not_previewed = || words(None, "not previewed", palette.faint);
         let hold = if self.record {
             &self.pipeline.record_hold
         } else {
@@ -499,14 +463,7 @@ impl StageStrip {
         };
         match hold {
             Some(hold) if stage.range.contains(&hold.at) => (
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
-                    .text_color(palette.muted)
-                    .child(Icon::new(IconName::Info).xsmall())
-                    .child(hold.kind.label())
-                    .into_any_element(),
+                words(Some(IconName::Info), hold.kind.label(), palette.muted),
                 Some(
                     format!(
                         "Not previewed: {}. Only commands that read and compute run as you type",
@@ -522,6 +479,18 @@ impl StageStrip {
             None => (not_previewed(), None),
         }
     }
+}
+
+/// A chip's status: a few words, after an icon when it has one.
+fn words(icon: Option<IconName>, words: impl Into<SharedString>, color: Hsla) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .text_color(color)
+        .children(icon.map(|icon| Icon::new(icon).xsmall()))
+        .child(words.into())
+        .into_any_element()
 }
 
 /// A chip's few words for what a Stage would change, such as `would write

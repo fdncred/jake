@@ -17,7 +17,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nu_engine::command_prelude::*;
 use nu_engine::{eval_block_with_early_return, eval_ir_call, glob_from};
@@ -27,12 +27,12 @@ use nu_protocol::shell_error::generic::GenericError;
 use nu_protocol::{ByteStreamType, Config, DeprecationEntry, NuGlob, OutDest, Signals, ir};
 
 use crate::diff::{self, Comparison, Side};
-use crate::engine::{self, Snapshot};
+use crate::engine::{self, Snapshot, wraps_nushell};
 use crate::format::Formatter;
 use crate::model::Body;
 use crate::stages::{self, Hold};
 
-/// The most paths one effect lists.
+/// The most paths an effect lists for one pattern.
 const PATH_LIMIT: usize = 10_000;
 /// The most bytes of a file a write's comparison reads, before and after.
 const COMPARE_BYTES: u64 = 1024 * 1024;
@@ -151,8 +151,6 @@ pub struct PlannedWrite {
 pub struct Effect {
     /// What kind of thing.
     pub kind: EffectKind,
-    /// The call that would do it, such as `save -f data.csv`.
-    pub call: String,
     /// What it acts on: paths, a URL, a `stor` table or a command line.
     pub targets: Vec<String>,
     /// More about it, such as `replaces it` or `3 files, 1 directory`.
@@ -218,36 +216,36 @@ type Probes = Vec<(usize, Option<Arc<Recorder>>)>;
 
 static PROBES: Mutex<Probes> = Mutex::new(Vec::new());
 
-/// Marks an engine as a Probe's for as long as it lives.
+fn probes() -> MutexGuard<'static, Probes> {
+    PROBES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Marks an engine as a Probe's for as long as it lives. It holds the
+/// engine's config, since the address of a freed one could become the next
+/// Probe's, which this mark's end would then unmark.
 #[derive(Debug)]
-pub struct ProbeMark(usize);
+pub struct ProbeMark(Arc<Config>);
 
 impl ProbeMark {
-    /// Gives the marked Probe a recorder, or with `None` takes it away, so
-    /// what runs from now on changes things for real.
-    pub fn set_recorder(&self, recorder: Option<Arc<Recorder>>) {
-        if let Some(entry) = PROBES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter_mut()
-            .find(|(key, _)| *key == self.0)
-        {
-            entry.1 = recorder;
+    /// Takes the marked Probe's recorder away, so what runs from now on
+    /// changes things for real.
+    pub fn stop_recording(&self) {
+        let mark = key(&self.0);
+        if let Some((_, recorder)) = probes().iter_mut().find(|(key, _)| *key == mark) {
+            *recorder = None;
         }
     }
 }
 
 impl Drop for ProbeMark {
     fn drop(&mut self) {
-        PROBES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(key, _)| *key != self.0);
+        let mark = key(&self.0);
+        probes().retain(|(key, _)| *key != mark);
     }
 }
 
-fn key(engine_state: &EngineState) -> usize {
-    Arc::as_ptr(engine_state.get_config()) as usize
+fn key(config: &Arc<Config>) -> usize {
+    Arc::as_ptr(config) as usize
 }
 
 /// Marks `engine_state`, a Probe's own copy of the Session, so jake's
@@ -264,32 +262,23 @@ fn key(engine_state: &EngineState) -> usize {
 ///
 /// The mark, which must live as long as the copy runs anything.
 pub fn mark(engine_state: &mut EngineState, recorder: Option<Arc<Recorder>>) -> ProbeMark {
-    engine_state.set_config(Arc::new(Config::clone(engine_state.get_config())));
-    let key = key(engine_state);
-    PROBES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((key, recorder));
-    ProbeMark(key)
+    let config = Arc::new(Config::clone(engine_state.get_config()));
+    engine_state.set_config(config.clone());
+    probes().push((key(&config), recorder));
+    ProbeMark(config)
 }
 
 /// Whether `engine_state` is a Probe's copy of the Session, or a copy made
 /// from it, such as the one each `par-each` closure runs on.
 pub fn in_probe(engine_state: &EngineState) -> bool {
-    let key = key(engine_state);
-    PROBES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .any(|(probe, _)| *probe == key)
+    let key = key(engine_state.get_config());
+    probes().iter().any(|(probe, _)| *probe == key)
 }
 
 /// The recorder of the Effect Probe `engine_state` belongs to, if any.
 pub fn recorder(engine_state: &EngineState) -> Option<Arc<Recorder>> {
-    let key = key(engine_state);
-    PROBES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    let key = key(engine_state.get_config());
+    probes()
         .iter()
         .find(|(probe, _)| *probe == key)
         .and_then(|(_, recorder)| recorder.clone())
@@ -332,29 +321,7 @@ struct Recorded {
 }
 
 impl Command for Recorded {
-    fn name(&self) -> &str {
-        self.inner.name()
-    }
-
-    fn signature(&self) -> Signature {
-        self.inner.signature()
-    }
-
-    fn description(&self) -> &str {
-        self.inner.description()
-    }
-
-    fn extra_description(&self) -> &str {
-        self.inner.extra_description()
-    }
-
-    fn search_terms(&self) -> Vec<&str> {
-        self.inner.search_terms()
-    }
-
-    fn examples(&self) -> Vec<Example<'_>> {
-        self.inner.examples()
-    }
+    wraps_nushell!();
 
     fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
         self.inner.pipe_redirection()
@@ -406,7 +373,6 @@ pub(crate) fn stop_at_external(
     let line = words.join(" ");
     recorder.push(Effect {
         kind: EffectKind::Run,
-        call: source_of(engine_state, call),
         targets: vec![line.clone()],
         detail: String::new(),
         write: None,
@@ -423,14 +389,6 @@ pub(crate) fn stop_at_external(
     ))
 }
 
-/// The source text of a call.
-fn source_of(engine_state: &EngineState, call: &Call) -> String {
-    String::from_utf8_lossy(engine_state.get_span_contents(call.span()))
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// Works out what the command `name` would do with these arguments.
 fn plan(
     name: &str,
@@ -443,7 +401,6 @@ fn plan(
     let signals = engine_state.signals().clone();
     let effect = |kind, targets, detail: String, write| Effect {
         kind,
-        call: source_of(engine_state, call),
         targets,
         detail,
         write,
@@ -627,9 +584,9 @@ fn shown_path(path: &Path, cwd: &Path) -> String {
         .into_owned()
 }
 
-/// The paths `patterns` match from `cwd`, at most [`PATH_LIMIT`], and the
-/// span of the first pattern that matches nothing, which stands for itself
-/// in the list.
+/// The paths `patterns` match from `cwd`, at most [`PATH_LIMIT`] each, and
+/// the span of the first pattern that matches nothing, which stands for
+/// itself in the list.
 fn expand(
     patterns: &[Spanned<NuGlob>],
     cwd: &Path,
@@ -640,10 +597,7 @@ fn expand(
     for pattern in patterns {
         let matched: Vec<PathBuf> =
             match glob_from(pattern, cwd, pattern.span, None, signals.clone()) {
-                Ok((_, found)) => found
-                    .filter_map(Result::ok)
-                    .take(PATH_LIMIT - paths.len().min(PATH_LIMIT))
-                    .collect(),
+                Ok((_, found)) => found.filter_map(Result::ok).take(PATH_LIMIT).collect(),
                 Err(_) => Vec::new(),
             };
         if matched.is_empty() {
@@ -676,9 +630,6 @@ fn count_kinds(paths: &[PathBuf]) -> String {
     let directories = paths.iter().filter(|path| path.is_dir()).count();
     let missing = paths.iter().filter(|path| !path.exists()).count();
     let files = paths.len() - directories - missing;
-    let plural = |count: usize, one: &str, many: &str| {
-        format!("{count} {}", if count == 1 { one } else { many })
-    };
     [
         (files, "file", "files"),
         (directories, "directory", "directories"),
@@ -686,7 +637,7 @@ fn count_kinds(paths: &[PathBuf]) -> String {
     ]
     .into_iter()
     .filter(|(count, ..)| *count > 0)
-    .map(|(count, one, many)| plural(count, one, many))
+    .map(|(count, one, many)| format!("{count} {}", plural(count, one, many)))
     .collect::<Vec<_>>()
     .join(", ")
 }
@@ -820,29 +771,15 @@ impl Report {
                 continue;
             }
             let targets: usize = of_kind.iter().map(|effect| effect.targets.len()).sum();
-            let noun = match kind {
-                EffectKind::Send => ("request", "requests"),
-                EffectKind::Store => ("change", "changes"),
-                EffectKind::Run => ("program", "programs"),
-                EffectKind::MakeDir => ("", ""),
-                _ => ("path", "paths"),
+            let (verb, one, many) = match kind {
+                EffectKind::MakeDir => ("make", "directory", "directories"),
+                EffectKind::Write | EffectKind::Append => (kind.verb(), "file", "files"),
+                EffectKind::Send => (kind.verb(), "request", "requests"),
+                EffectKind::Store => (kind.verb(), "change", "changes"),
+                EffectKind::Run => (kind.verb(), "program", "programs"),
+                _ => (kind.verb(), "path", "paths"),
             };
-            parts.push(match (kind, noun) {
-                (EffectKind::MakeDir, _) => format!(
-                    "make {targets} {}",
-                    plural(targets, "directory", "directories")
-                ),
-                (EffectKind::Write | EffectKind::Append, _) => {
-                    format!(
-                        "{} {targets} {}",
-                        kind.verb(),
-                        plural(targets, "file", "files")
-                    )
-                }
-                (_, (one, many)) => {
-                    format!("{} {targets} {}", kind.verb(), plural(targets, one, many))
-                }
-            });
+            parts.push(format!("{verb} {targets} {}", plural(targets, one, many)));
         }
         let found = match parts.as_slice() {
             [] => "Changes nothing outside jake".to_string(),
@@ -884,7 +821,7 @@ pub fn probe(snapshot: &Snapshot, source: &str, cancel: Arc<AtomicBool>) -> Repo
         };
     }
     let mut engine_state = snapshot.engine_state.as_ref().clone();
-    engine_state.set_signals(Signals::new(cancel));
+    engine_state.set_signals(Signals::new(cancel.clone()));
     let recorder = Arc::new(Recorder::default());
     let _mark = mark(&mut engine_state, Some(recorder.clone()));
     // Captured, so nothing counts as reaching the screen.
@@ -921,13 +858,17 @@ pub fn probe(snapshot: &Snapshot, source: &str, cancel: Arc<AtomicBool>) -> Repo
         }
         (Err(err), None) => Outcome::Failed(err.to_string()),
     };
+    let after = Snapshot {
+        engine_state: Arc::new(engine_state),
+        stack: Arc::new(stack),
+    };
     let effects = recorder.take();
     let comparisons = effects
         .iter()
         .enumerate()
         .filter_map(|(index, effect)| {
             let write = effect.write.as_deref()?;
-            compare_write(&engine_state, &stack, write).map(|comparison| WriteComparison {
+            compare_write(&after, &cancel, write).map(|comparison| WriteComparison {
                 effect: index,
                 comparison,
             })
@@ -944,22 +885,22 @@ pub fn probe(snapshot: &Snapshot, source: &str, cancel: Arc<AtomicBool>) -> Repo
 /// table over a file `open` reads as one, else line by line. `None` for a
 /// new file, binary data or content nobody knows.
 fn compare_write(
-    engine_state: &EngineState,
-    stack: &Stack,
+    snapshot: &Snapshot,
+    cancel: &Arc<AtomicBool>,
     write: &PlannedWrite,
 ) -> Option<Comparison> {
     if !write.existed {
         return None;
     }
-    let formatter = Formatter::new(engine_state, stack, None);
+    let formatter = Formatter::new(&snapshot.engine_state, &snapshot.stack, None);
     let table = |value: &Value| match formatter.body(value) {
         Some(Body::Table(table)) => Some(table),
         _ => None,
     };
     if let Some(new) = write.value.as_ref().and_then(table)
-        && let Some(old) = open_file(engine_state, stack, &write.path)
-            .as_ref()
-            .and_then(table)
+        && let open = format!("open {}", crate::refine::nu_quote(&write.path))
+        && let Some(old) = stages::probe_source(snapshot, &open, cancel.clone())
+            .and_then(|output| table(&output.value))
     {
         return Some(diff::compare(&Side::Table(old), &Side::Table(new)));
     }
@@ -974,34 +915,6 @@ fn compare_write(
         .ok()?;
     let old = String::from_utf8(old).ok()?;
     Some(diff::compare(&Side::Text(old), &Side::Text(new.clone())))
-}
-
-/// What `open` makes of a file, run on a copy of the Probe's Session.
-fn open_file(engine_state: &EngineState, stack: &Stack, path: &Path) -> Option<Value> {
-    let mut engine_state = engine_state.clone();
-    let mut stack = stack.clone();
-    let source = format!("open {}", crate::refine::nu_quote(path));
-    let block = {
-        let mut working_set = StateWorkingSet::new(&engine_state);
-        let block = nu_parser::parse(&mut working_set, None, source.as_bytes(), false);
-        if !working_set.parse_errors.is_empty() {
-            return None;
-        }
-        let delta = working_set.render();
-        engine_state.merge_delta(delta).ok()?;
-        block
-    };
-    let data = eval_block_with_early_return::<WithoutDebug>(
-        &engine_state,
-        &mut stack,
-        &block,
-        PipelineData::empty(),
-    )
-    .ok()?
-    .body;
-    stages::collect(data)
-        .ok()
-        .map(|output| Arc::unwrap_or_clone(output.value))
 }
 
 #[cfg(test)]
@@ -1040,7 +953,43 @@ mod tests {
     }
 
     fn run(source: &str) -> Report {
-        probe(&test_snapshot(), source, Arc::new(AtomicBool::new(false)))
+        probe(&test_snapshot(), source, Arc::default())
+    }
+
+    #[test]
+    fn a_pattern_still_matches_after_others_reach_the_limit() {
+        let scratch = Scratch::new("limit");
+        for index in 0..100 {
+            scratch.file(&format!("{index}.log"), "");
+        }
+        let last = scratch.file("last.txt", "");
+        let pattern = |text: &str| NuGlob::Expand(text.to_string()).into_spanned(Span::unknown());
+        let mut patterns = vec![pattern("*.log"); PATH_LIMIT / 100];
+        patterns.push(pattern("*.txt"));
+
+        let (paths, unmatched) = expand(&patterns, &scratch.0, &Signals::empty());
+
+        assert_eq!(unmatched, None);
+        assert_eq!(
+            paths.last().and_then(|path| path.file_name()),
+            last.file_name()
+        );
+    }
+
+    #[test]
+    fn a_probe_ending_leaves_the_next_one_recording() {
+        let copy = || test_snapshot().engine_state.as_ref().clone();
+        let mut ended = copy();
+        let ended_mark = mark(&mut ended, None);
+
+        // An engine can go before its mark, which frees its config's
+        // address for the next Probe's.
+        drop(ended);
+        let mut next = copy();
+        let _next_mark = mark(&mut next, Some(Arc::default()));
+        drop(ended_mark);
+
+        assert!(recorder(&next).is_some(), "or it would run for real");
     }
 
     #[test]
@@ -1192,20 +1141,14 @@ mod tests {
     #[test]
     fn what_no_probe_can_record_stops_it_before_it_starts() {
         let snapshot = test_snapshot();
-        let held = |source: &str| match probe(&snapshot, source, Arc::new(AtomicBool::new(false)))
-            .outcome
-        {
+        let held = |source: &str| match probe(&snapshot, source, Arc::default()).outcome {
             Outcome::Held(hold) => Some(hold.kind),
             _ => None,
         };
 
         let (defined, _) =
             crate::engine::test_snapshots_after(&["def launch [] { if true { exec ls } }"]);
-        let in_a_body = probe(
-            &defined,
-            "[1] | each { launch }",
-            Arc::new(AtomicBool::new(false)),
-        );
+        let in_a_body = probe(&defined, "[1] | each { launch }", Arc::default());
 
         assert_eq!(held("exec ls"), Some(crate::stages::HoldKind::Effects));
         assert!(
@@ -1231,7 +1174,7 @@ mod tests {
         let report = probe(
             &snapshot,
             "[1 2 3] | par-each {|x| print $x; $x } | length",
-            Arc::new(AtomicBool::new(false)),
+            Arc::default(),
         );
 
         assert_eq!(report.outcome, Outcome::Finished);
@@ -1242,7 +1185,6 @@ mod tests {
     fn the_summary_counts_each_kind() {
         let effect = |kind, targets: &[&str]| Effect {
             kind,
-            call: String::new(),
             targets: targets.iter().map(|target| target.to_string()).collect(),
             detail: String::new(),
             write: None,
