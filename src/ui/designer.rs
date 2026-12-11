@@ -497,8 +497,17 @@ impl DesignerView {
         let source = match std::fs::read_to_string(&path) {
             Ok(source) => source,
             Err(err) => {
-                self.problem = Some(format!("Could not read {}: {err}", path.display()).into());
-                cx.notify();
+                let problem = format!("Could not read {}: {err}", path.display()).into();
+                // A script covers the pipeline's status bar, so its own says.
+                match &self.script {
+                    Some((debugger, _)) => {
+                        debugger.update(cx, |debugger, cx| debugger.report(problem, cx));
+                    }
+                    None => {
+                        self.problem = Some(problem);
+                        cx.notify();
+                    }
+                }
                 return;
             }
         };
@@ -1721,6 +1730,23 @@ mod window_tests {
 
         assert!(!has_script(&designer, cx));
         assert_eq!(read(&path), EDITED);
+        let _ = std::fs::remove_dir_all(path.parent().expect("its folder"));
+    }
+
+    #[gpui::test]
+    fn a_script_that_cannot_be_read_is_reported_over_the_one_open(cx: &mut TestAppContext) {
+        let (designer, path, cx) = open(cx, "unreadable", false);
+        let missing = path.with_file_name("missing.nu");
+
+        designer.update_in(cx, |designer, window, cx| {
+            designer.load_script(missing, "", window, cx);
+        });
+
+        let problem = cx.read(|cx| {
+            let (debugger, _) = designer.read(cx).script.as_ref().expect("still open");
+            debugger.read(cx).problem().cloned()
+        });
+        assert!(problem.is_some_and(|problem| problem.contains("missing.nu")));
         let _ = std::fs::remove_dir_all(path.parent().expect("its folder"));
     }
 

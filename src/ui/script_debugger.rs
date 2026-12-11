@@ -292,6 +292,24 @@ impl ScriptDebugger {
         self.edited = true;
     }
 
+    /// What the status bar says went wrong.
+    #[cfg(all(test, feature = "snapshot"))]
+    pub(super) fn problem(&self) -> Option<&SharedString> {
+        self.problem.as_ref()
+    }
+
+    /// Says in the status bar that something went wrong, such as another
+    /// script that couldn't be opened.
+    ///
+    /// # Arguments
+    ///
+    /// * `problem` - What went wrong.
+    /// * `cx` - The view's context.
+    pub(super) fn report(&mut self, problem: SharedString, cx: &mut Context<Self>) {
+        self.problem = Some(problem);
+        cx.notify();
+    }
+
     /// Its panes, for the button that shows and hides them.
     pub(super) fn docking(&self) -> &Entity<Docking<Self>> {
         &self.docking

@@ -26,6 +26,7 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 - Quitting right after a save, an export or **Save Image** could lose the file, as jake didn't wait for it to be written. jake now finishes writing before it quits.
 - A save cut short, by a full disk or a crash, could leave the file empty or half written, losing what it held before. jake now writes a new file beside it and puts it in place once it is whole, keeping the old file's permissions. Saves, exports, images, settings, pane layouts and scripts saved from the debugger are all written this way.
 - In the script debugger, going back to the pipeline, opening another script or closing the window dropped edits that weren't saved, without asking. jake now asks whether to save them, drop them or stay.
+- **Open Script...** did nothing when the script picked couldn't be read while another script was open. The debugger's status bar now says why.
 
 ## [0.3.0] - 2026-12-10
 
