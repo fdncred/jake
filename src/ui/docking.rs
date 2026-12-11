@@ -86,10 +86,11 @@ pub trait Docked: Render {
 /// What the panes tell the view they belong to.
 #[derive(Clone, Copy, Debug)]
 pub enum DockingEvent {
-    /// Nothing in the panes needs the keyboard: a pane took it, as when its
-    /// tab is clicked, or one that may have had it was hidden. A field in a
-    /// pane that takes it doesn't count. Comes again each time the panes are
-    /// drawn until something takes the keyboard from them.
+    /// Nothing in the panes needs the keyboard: a pane took it, as when the
+    /// space around its tabs is clicked, or the pane that had it, or a field
+    /// in it, was hidden. A field in a pane that takes it doesn't count.
+    /// Comes again each time the panes are drawn until something takes the
+    /// keyboard from them.
     KeyboardFree,
 }
 
@@ -541,11 +542,15 @@ impl<V: Docked> Docking<V> {
         self.pane(pane).is_some_and(|pane| !pane.read(cx).hidden)
     }
 
-    /// Whether a pane is in the window with no tab over it.
+    /// Whether a pane is in the window with no tab over it, and no other
+    /// pane zoomed to fill the window.
     pub fn is_in_front(&self, pane: V::Pane, cx: &App) -> bool {
         let Some(id) = self.pane(pane).map(|view| PanelId::from(view.entity_id())) else {
             return false;
         };
+        if self.is_covered(id, cx) {
+            return false;
+        }
         let area = self.area.read(cx);
         let tabs = area
             .layout(DockPlacement::Center)
@@ -558,6 +563,29 @@ impl<V: Docked> Docking<V> {
         // In place of a hidden one the dock shows the first that isn't.
         let front = panels.get(active_ix).filter(shown);
         front.or_else(|| panels.iter().find(shown)) == Some(&id)
+    }
+
+    /// Whether a pane other than `id`, or the tabs it is among, is zoomed
+    /// to fill the window.
+    fn is_covered(&self, id: PanelId, cx: &App) -> bool {
+        let area = self.area.read(cx);
+        let Some(zoomed) = area.zoomed_group() else {
+            return false;
+        };
+        let node = area
+            .layout(DockPlacement::Center)
+            .and_then(|tree| tree.find_panel_node(id));
+        node != Some(zoomed)
+    }
+
+    /// Whether the dock, or a pane rather than something in it, has the
+    /// keyboard.
+    fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.area.focus_handle(cx).is_focused(window)
+            || self
+                .panes
+                .iter()
+                .any(|pane| pane.read(cx).focus.is_focused(window))
     }
 
     /// Whether every pane is hidden.
@@ -585,14 +613,20 @@ impl<V: Docked> Docking<V> {
         self.raise(pane, window, cx);
     }
 
-    /// Puts a pane over the tabs beside it, unless it is hidden.
+    /// Puts a pane over the tabs beside it, unless it is hidden. A pane
+    /// zoomed over it zooms out.
     pub fn raise(&mut self, pane: V::Pane, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.pane(pane).filter(|view| !view.read(cx).hidden) else {
             return;
         };
         let id = PanelId::from(view.entity_id());
-        self.area
-            .update(cx, |area, cx| area.select_panel(id, window, cx));
+        let covered = self.is_covered(id, cx);
+        self.area.update(cx, |area, cx| {
+            if covered {
+                area.set_zoomed_out(window, cx);
+            }
+            area.select_panel(id, window, cx);
+        });
     }
 
     /// Hides a pane, which keeps its place for later.
@@ -610,6 +644,11 @@ impl<V: Docked> Docking<V> {
         if self.is_shown(pane, cx) != hidden || (hidden && !pane.hides()) {
             return;
         }
+        // Read before it goes, while the last frame still has it.
+        let had_keyboard = hidden
+            && self
+                .pane(pane)
+                .is_some_and(|view| view.read(cx).focus.contains_focused(window, cx));
         let mut state = self.arrangement(cx);
         set_hidden(&mut state.center, pane.key(), hidden);
         // A pane that fills the window would cover the one shown, or leave
@@ -617,7 +656,7 @@ impl<V: Docked> Docking<V> {
         self.area
             .update(cx, |area, cx| area.set_zoomed_out(window, cx));
         self.arrange(state.center, window, cx);
-        if hidden {
+        if had_keyboard {
             cx.emit(DockingEvent::KeyboardFree);
         }
         self.save_soon(cx);
@@ -667,12 +706,15 @@ impl<V: Docked> Render for Docking<V> {
         // Checked on every draw, as `on_focus` compares one frame with the
         // next. A view that takes the keyboard back from a pane loses it again
         // if the pane takes it twice before the next frame, and that is no
-        // change from one to the other.
-        let mut panes = self.panes.iter().map(|pane| &pane.read(cx).focus);
-        if self.area.focus_handle(cx).is_focused(window)
-            || panes.any(|focus| focus.is_focused(window))
-        {
-            cx.emit(DockingEvent::KeyboardFree);
+        // change from one to the other. And checked again once the frame is
+        // done, as an input event handled with it may have moved the keyboard
+        // on, such as into a field.
+        if self.has_keyboard(window, cx) {
+            cx.defer_in(window, |this, window, cx| {
+                if this.has_keyboard(window, cx) {
+                    cx.emit(DockingEvent::KeyboardFree);
+                }
+            });
         }
         let room = self.room.clone();
         let measure = canvas(
@@ -687,6 +729,34 @@ impl<V: Docked> Render for Docking<V> {
             .child(measure)
             .child(self.area.clone())
     }
+}
+
+/// Gives the keyboard to `focus` whenever the panes leave it free, so that
+/// a view's keys keep working after the pane that had them is hidden.
+///
+/// # Arguments
+///
+/// * `docking` - The view's panes.
+/// * `focus` - What takes the keyboard, such as the view's own handle.
+/// * `window` - The window they are in.
+/// * `cx` - The view's context.
+///
+/// # Returns
+///
+/// The subscription, which the view keeps for as long as it should.
+pub fn hand_keyboard_to<V: Docked>(
+    docking: &Entity<Docking<V>>,
+    focus: FocusHandle,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Subscription {
+    cx.subscribe_in(
+        docking,
+        window,
+        move |_, _, event, window, cx| match event {
+            DockingEvent::KeyboardFree => window.focus(&focus, cx),
+        },
+    )
 }
 
 /// The button whose menu shows, hides and resets a window's panes.
@@ -860,24 +930,23 @@ mod window_tests {
     }
 
     /// A view whose panes all start hidden, and which takes the keyboard
-    /// when they leave it free.
+    /// when they leave it free. The text pane has a field.
     struct Parts {
         docking: Entity<Docking<Self>>,
         focus: FocusHandle,
-        _freed: Subscription,
+        field: FocusHandle,
+        _keyboard: Subscription,
     }
 
     impl Parts {
         fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
             let docking = Docking::open(below_bars(window), window, cx);
-            let freed =
-                cx.subscribe_in(&docking, window, |this, _, event, window, cx| match event {
-                    DockingEvent::KeyboardFree => this.focus.focus(window, cx),
-                });
+            let focus = cx.focus_handle();
             Self {
+                _keyboard: hand_keyboard_to(&docking, focus.clone(), window, cx),
                 docking,
-                focus: cx.focus_handle(),
-                _freed: freed,
+                focus,
+                field: cx.focus_handle(),
             }
         }
     }
@@ -891,8 +960,13 @@ mod window_tests {
             hidden(column([(pane("list"), 0.), (pane("text"), 0.)]))
         }
 
-        fn render_pane(&mut self, _: Part, _: &mut Window, _: &mut Context<Self>) -> AnyElement {
-            div().size_full().into_any_element()
+        fn render_pane(&mut self, part: Part, _: &mut Window, _: &mut Context<Self>) -> AnyElement {
+            let pane = div().size_full();
+            match part {
+                Part::List => pane,
+                Part::Text => pane.child(div().h(px(20.)).track_focus(&self.field)),
+            }
+            .into_any_element()
         }
     }
 
@@ -902,44 +976,115 @@ mod window_tests {
         }
     }
 
-    #[gpui::test]
-    fn panes_show_before_they_were_drawn_and_hand_back_the_keyboard(cx: &mut TestAppContext) {
+    /// A window of [`Parts`], with the keyboard.
+    fn open(cx: &mut TestAppContext) -> (Entity<Parts>, &mut gpui::VisualTestContext) {
         cx.update(|cx| {
             gpui::init(cx);
             let look = Look::new(&Settings::default(), true, &MonoFonts::new("", &[]));
             cx.set_global(look);
         });
         let (parts, cx) = cx.add_window_view(Parts::new);
-        let docking = cx.read(|cx| parts.read(cx).docking.clone());
         // A window without the keyboard never says where in it the focus is.
         cx.update(|window, _| window.activate_window());
+        (parts, cx)
+    }
+
+    #[gpui::test]
+    fn panes_show_before_they_were_drawn_and_hand_back_the_keyboard(cx: &mut TestAppContext) {
+        let (parts, cx) = open(cx);
+        let docking = cx.read(|cx| parts.read(cx).docking.clone());
         assert!(cx.read(|cx| docking.read(cx).is_empty(cx)));
+        let show = |part, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                docking.update(cx, |docking, cx| docking.show(part, window, cx));
+            });
+            cx.run_until_parked();
+        };
+        let hide = |part, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                docking.update(cx, |docking, cx| docking.hide(part, window, cx));
+            });
+            cx.run_until_parked();
+        };
+        let focus = |handle: &dyn Fn(&Parts) -> FocusHandle, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| handle(parts.read(cx)).focus(window, cx));
+            cx.run_until_parked();
+        };
+        let focused = |handle: &dyn Fn(&Parts) -> FocusHandle, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| handle(parts.read(cx)).is_focused(window))
+        };
+
+        show(Part::Text, cx);
+
+        let in_front = |part, cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| docking.read(cx).is_in_front(part, cx))
+        };
+        assert!(in_front(Part::Text, cx) && !in_front(Part::List, cx));
+        assert!(!focused(&|parts| parts.focus.clone(), cx));
+
+        cx.simulate_click(point(px(200.), px(200.)), Modifiers::none());
+        cx.run_until_parked();
+
+        assert!(focused(&|parts| parts.focus.clone(), cx));
+
+        focus(&|parts| parts.field.clone(), cx);
+        hide(Part::Text, cx);
+
+        assert!(cx.read(|cx| docking.read(cx).is_empty(cx)));
+        assert!(focused(&|parts| parts.focus.clone(), cx));
+
+        // Something outside the panes keeps the keyboard.
+        show(Part::Text, cx);
+        let outside = cx.update(|window, cx| {
+            let outside = cx.focus_handle();
+            outside.focus(window, cx);
+            outside
+        });
+        hide(Part::Text, cx);
+
+        assert!(cx.update(|window, _| outside.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn a_pane_shown_over_a_zoomed_one_zooms_it_out(cx: &mut TestAppContext) {
+        let (parts, cx) = open(cx);
+        let docking = cx.read(|cx| parts.read(cx).docking.clone());
+        cx.update(|window, cx| {
+            docking.update(cx, |docking, cx| {
+                docking.show(Part::List, window, cx);
+                docking.show(Part::Text, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let in_front = |part, cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| docking.read(cx).is_in_front(part, cx))
+        };
+        assert!(in_front(Part::List, cx) && in_front(Part::Text, cx));
+
+        cx.update(|window, cx| {
+            let area = docking.read(cx).area.clone();
+            let list = docking
+                .read(cx)
+                .pane(Part::List)
+                .map(|view| view.entity_id());
+            let node = area
+                .read(cx)
+                .layout(DockPlacement::Center)
+                .and_then(|tree| tree.find_panel_node(PanelId::from(list.expect("a list pane"))));
+            area.update(cx, |area, cx| {
+                area.set_zoomed_in(node.expect("the list's tabs"), window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert!(in_front(Part::List, cx) && !in_front(Part::Text, cx));
 
         cx.update(|window, cx| {
             docking.update(cx, |docking, cx| docking.show(Part::Text, window, cx));
         });
         cx.run_until_parked();
 
-        let in_front = |part| cx.read(|cx| docking.read(cx).is_in_front(part, cx));
-        assert!(in_front(Part::Text) && !in_front(Part::List));
-        let has_keyboard = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| parts.read(cx).focus.is_focused(window))
-        };
-        assert!(!has_keyboard(cx));
-
-        cx.simulate_click(point(px(200.), px(200.)), Modifiers::none());
-        cx.run_until_parked();
-
-        assert!(has_keyboard(cx));
-
-        cx.update(|window, cx| {
-            // As a field in the pane would have it.
-            cx.focus_handle().focus(window, cx);
-            docking.update(cx, |docking, cx| docking.hide(Part::Text, window, cx));
-        });
-        cx.run_until_parked();
-
-        assert!(cx.read(|cx| docking.read(cx).is_empty(cx)));
-        assert!(has_keyboard(cx));
+        assert!(cx.read(|cx| !docking.read(cx).area.read(cx).is_zoomed()));
+        assert!(in_front(Part::Text, cx));
     }
 }

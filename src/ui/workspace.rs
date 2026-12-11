@@ -643,10 +643,10 @@ impl Workspace {
             EngineEvent::Clear => self.clear_transcript(window, cx),
             // `exit` in a branch closes its window and leaves the rest.
             EngineEvent::Quit(_) if self.branched => window.remove_window(),
-            EngineEvent::Quit(code) => {
+            EngineEvent::Quit(code) => crate::ui::writes::after(cx, move |cx| {
                 cx.quit();
                 std::process::exit(code);
-            }
+            }),
             EngineEvent::Failed(message) => {
                 self.phase = Phase::Failed(message.clone().into());
                 window.push_notification(Notification::error(message), cx);

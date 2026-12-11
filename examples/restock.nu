@@ -15,7 +15,7 @@
 #   dashed wires point at. Step Out takes you back to `main`.
 # - Type `--threshold 8` next to `main` in the toolbar, then Debug again.
 # - Pick the `sort-by` box and take `--reverse` out of its source in the
-#   inspector.
+#   Properties pane.
 
 const STOCK = [
     [item, category, stock, price];

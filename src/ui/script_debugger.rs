@@ -193,6 +193,8 @@ pub struct ScriptDebugger {
     focus: FocusHandle,
     _poll: Task<()>,
     _enter: Subscription,
+    /// Takes the keyboard back for the keys above when a pane leaves it.
+    _keyboard: Subscription,
 }
 
 impl Drop for ScriptDebugger {
@@ -236,6 +238,7 @@ impl ScriptDebugger {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let docking = Docking::open(docking::below_bars(window), window, cx);
         Self {
             snapshot,
             path,
@@ -261,7 +264,8 @@ impl ScriptDebugger {
             selected: None,
             fields: Vec::new(),
             scroll: ScrollHandle::new(),
-            docking: Docking::open(docking::below_bars(window), window, cx),
+            _keyboard: docking::hand_keyboard_to(&docking, focus.clone(), window, cx),
+            docking,
             focus,
             _poll: Task::ready(()),
             _enter: enter,
@@ -279,6 +283,31 @@ impl ScriptDebugger {
     /// Whether the script holds edits not saved to its file.
     pub(super) fn is_edited(&self) -> bool {
         self.edited
+    }
+
+    /// Edits the script as a field would, without parsing it.
+    #[cfg(all(test, feature = "snapshot"))]
+    pub(super) fn edit_for_test(&mut self, source: &str) {
+        self.source = source.to_string();
+        self.edited = true;
+    }
+
+    /// What the status bar says went wrong.
+    #[cfg(all(test, feature = "snapshot"))]
+    pub(super) fn problem(&self) -> Option<&SharedString> {
+        self.problem.as_ref()
+    }
+
+    /// Says in the status bar that something went wrong, such as another
+    /// script that couldn't be opened.
+    ///
+    /// # Arguments
+    ///
+    /// * `problem` - What went wrong.
+    /// * `cx` - The view's context.
+    pub(super) fn report(&mut self, problem: SharedString, cx: &mut Context<Self>) {
+        self.problem = Some(problem);
+        cx.notify();
     }
 
     /// Its panes, for the button that shows and hides them.
@@ -401,13 +430,16 @@ impl ScriptDebugger {
                 self.reveal(point);
             }
             // The run is over, so what it showed is all there is to see.
-            Status::Finished(_) if moved => {
+            Status::Finished(ending) if moved => {
                 if let Some(point) = self.script.final_point() {
                     self.picked = Some(Picked::Junction(point));
                     self.reveal(point);
                 }
-                self.docking
-                    .update(cx, |docking, cx| docking.raise(Pane::Output, window, cx));
+                self.docking.update(cx, |docking, cx| match ending {
+                    // The status sends the reader of a failed run there.
+                    Ending::Failed => docking.show(Pane::Output, window, cx),
+                    Ending::Done | Ending::Stopped => docking.raise(Pane::Output, window, cx),
+                });
             }
             Status::Paused(_) | Status::Finished(_) | Status::Running => {}
         }
@@ -471,13 +503,19 @@ impl ScriptDebugger {
         cx.notify();
     }
 
-    /// Shows what passed a junction, or a variable's value, in the Data
-    /// pane. The last junction is where the script's Output is.
-    fn pick(&mut self, picked: Picked, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = match &picked {
+    /// The pane that shows `picked`: the Output for the last junction, where
+    /// the script's output is, or else the Data pane.
+    fn pane_showing(&self, picked: &Picked) -> Pane {
+        match picked {
             Picked::Junction(point) if self.is_final(*point) => Pane::Output,
             Picked::Junction(_) | Picked::Variable(_) => Pane::Data,
-        };
+        }
+    }
+
+    /// Shows what passed a junction, or a variable's value, in the pane for
+    /// it, even a hidden one.
+    fn pick(&mut self, picked: Picked, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.pane_showing(&picked);
         self.picked = Some(picked);
         self.load_picked(cx);
         self.docking
@@ -494,14 +532,16 @@ impl ScriptDebugger {
     /// beside them.
     fn inspect(&mut self, card: (usize, usize), window: &mut Window, cx: &mut Context<Self>) {
         self.select(card, window, cx);
-        self.picked = Some(Picked::Junction(Point {
+        let picked = Picked::Junction(Point {
             pipeline: card.0,
             position: card.1 + 1,
-        }));
+        });
+        let pane = self.pane_showing(&picked);
+        self.picked = Some(picked);
         self.load_picked(cx);
         self.docking.update(cx, |docking, cx| {
             docking.raise(Pane::Properties, window, cx);
-            docking.raise(Pane::Data, window, cx);
+            docking.raise(pane, window, cx);
         });
         cx.notify();
     }
@@ -582,9 +622,14 @@ impl ScriptDebugger {
         cx.notify();
     }
 
-    /// Writes the edited script to its file.
-    fn save(&mut self, cx: &mut Context<Self>) {
-        match std::fs::write(&self.path, &self.source) {
+    /// Writes the edited script to its file. On failure it stays edited,
+    /// and the status bar says why.
+    ///
+    /// # Arguments
+    ///
+    /// * `cx` - The view's context.
+    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+        match crate::files::write(&self.path, &self.source) {
             Ok(()) => {
                 self.edited = false;
                 self.problem = None;

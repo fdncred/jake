@@ -26,6 +26,7 @@ mod text;
 mod trace;
 mod tutorial;
 mod workspace;
+pub mod writes;
 
 use std::cell::Cell;
 use std::collections::HashSet;

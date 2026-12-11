@@ -95,12 +95,14 @@ impl SidePanels {
         let docking = Docking::open(room, window, cx);
         let loaded = cx.new(|cx| LoadedPanel::new(window, cx));
         let subscriptions = [
-            cx.observe(&docking, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&docking, window, |this, _, event, window, cx| match event {
-                DockingEvent::KeyboardFree => {
-                    this.hide_idle_code(window, cx);
-                    cx.emit(SideEvent::KeyboardFree);
-                }
+            // However a pane was hidden, the Code pane may be left with
+            // nothing to show.
+            cx.observe_in(&docking, window, |this, _, window, cx| {
+                this.hide_idle_code(window, cx);
+                cx.notify();
+            }),
+            cx.subscribe(&docking, |_, _, event, cx| match event {
+                DockingEvent::KeyboardFree => cx.emit(SideEvent::KeyboardFree),
             }),
             cx.subscribe_in(&loaded, window, |this, _, event, window, cx| match event {
                 LoadedEvent::Picked => this.docking.update(cx, |docking, cx| {

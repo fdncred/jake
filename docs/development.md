@@ -129,6 +129,7 @@ other variables, in the order the snapshot uses them:
 
 | Variable | What it does |
 | --- | --- |
+| `JAKE_SNAPSHOT_LAYOUTS=layouts.json` | Reads and saves the panes' layouts in this file. Without it, a snapshot starts from the default layouts and saves none, so yours are left alone |
 | `JAKE_SNAPSHOT_OPEN=file.jakenb` | Opens a notebook before the first line runs |
 | `JAKE_SNAPSHOT_AFTER=ms` | Takes the picture that long after the last line starts, while it still runs |
 | `JAKE_SNAPSHOT_PROMPT=text` | Puts text in the Prompt Editor |

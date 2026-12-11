@@ -136,6 +136,9 @@ impl Workspace {
         if picture.too_wide() {
             notes.push("cut at the right edge".to_string());
         }
+        // Held until the image is written, or isn't, so that quitting waits
+        // for it.
+        let done = crate::ui::writes::start(cx);
         cx.spawn_in(window, async move |_, cx| {
             if let Some(text) = parsing {
                 let deadline = Instant::now() + PARSE_WAIT;
@@ -160,7 +163,9 @@ impl Workspace {
                     }
                     let path = path.clone();
                     cx.background_spawn(async move {
-                        std::fs::write(&path, picture::png(&image)?).map_err(PictureError::from)
+                        let _done = done;
+                        crate::files::write(&path, picture::png(&image)?)
+                            .map_err(PictureError::from)
                     })
                     .await
                 }

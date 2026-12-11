@@ -424,7 +424,7 @@ impl Settings {
             path: path.clone(),
             source,
         })?;
-        std::fs::write(&path, text).map_err(|source| SettingsError::Io { path, source })
+        crate::files::write(&path, text).map_err(|source| SettingsError::Io { path, source })
     }
 
     /// Parses settings, filling anything missing with defaults and keeping
