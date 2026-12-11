@@ -429,6 +429,9 @@ impl DesignerView {
             docking: Docking::open(docking::below_bars(window), window, cx),
             _subscriptions: vec![subscription],
         };
+        let keyboard =
+            docking::hand_keyboard_to(&designer.docking, designer.focus.clone(), window, cx);
+        designer._subscriptions.push(keyboard);
         window.focus(&designer.focus, cx);
         let cwd = designer
             .snapshot
@@ -589,11 +592,17 @@ impl DesignerView {
         };
         let text = node.text.clone();
         self.selected = Some(index);
-        self.input
-            .update(cx, |input, cx| input.set_value(text, window, cx));
+        // With the caret at the end, as what is typed next goes after the
+        // command.
+        let end = text.len();
+        self.input.update(cx, |input, cx| {
+            input.set_value(text, window, cx);
+            input.set_selected_range(end..end, cx);
+        });
         self.show(index, cx);
+        // Its field takes what is typed next, so it has to be there.
         self.docking.update(cx, |docking, cx| {
-            docking.raise(Pane::Stage, window, cx);
+            docking.show(Pane::Stage, window, cx);
             docking.raise(Pane::Data, window, cx);
         });
         cx.notify();
