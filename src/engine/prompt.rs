@@ -1,16 +1,18 @@
 //! The prompt, drawn from Nushell's shared prompt state as `nu` draws it,
 //! including what background jobs push with `commandline set-prompt`.
 
+use std::path::Path;
 use std::sync::{Arc, PoisonError};
 
+use nu_cli::NushellPrompt;
 use nu_protocol::engine::{EngineState, PromptContents, Stack};
+// `as _` brings the trait's methods into scope without its name, which would
+// clash with jake's own `Prompt`.
+use reedline::{Color, Prompt as _, PromptEditMode};
 
 use super::{Bridge, EngineEvent, Prompt};
 use crate::ansi;
 use crate::model::Line;
-
-/// The indicator `nu` shows when none renders.
-const DEFAULT_INDICATOR: &str = "> ";
 
 /// Starts a new prompt, before the hooks that prepare it run. A background
 /// job those hooks start may push its segments before the prompt itself is
@@ -28,6 +30,66 @@ pub(crate) fn begin(engine_state: &EngineState) {
     engine_state.prompt_state.begin_update(first_job);
 }
 
+/// What `nu` shows for each part of the prompt that nothing sets or that fails
+/// to render: the directory, the time and `> `. Under `nu -n` that is all of
+/// it.
+///
+/// Make it once for each prompt. The time in it would otherwise make a prompt
+/// drawn again a second later look like one a background job changed.
+///
+/// # Arguments
+///
+/// * `engine_state` - The session's engine.
+/// * `stack` - The session's stack, which holds the config and environment.
+///
+/// # Returns
+///
+/// The left and right prompt, in `nu`'s colors unless the config turns colors
+/// off, and the indicator.
+pub(crate) fn fallback(engine_state: &EngineState, stack: &Stack) -> PromptContents {
+    // With nothing set, this is `nu`'s own fallback. Its directory is the
+    // process's, which a Session's `cd` doesn't change, so only that is
+    // jake's.
+    let unset = NushellPrompt::shared(Arc::default());
+    let cwd = engine_state
+        .cwd(Some(stack))
+        .map(|cwd| shorten_home(cwd.as_ref(), dirs::home_dir().as_deref()))
+        .unwrap_or_default();
+    let colored = stack
+        .get_config(engine_state)
+        .use_ansi_coloring
+        .get(engine_state);
+    let paint = |color: Color, text: &str| -> Arc<str> {
+        match colored {
+            true => color.paint(text).to_string().into(),
+            false => text.into(),
+        }
+    };
+    PromptContents {
+        left: Some(paint(unset.get_prompt_color(), &cwd)),
+        right: Some(paint(
+            unset.get_prompt_right_color(),
+            &unset.render_prompt_right(),
+        )),
+        indicator: Some(
+            unset
+                .render_prompt_indicator(PromptEditMode::Default)
+                .into(),
+        ),
+        ..PromptContents::default()
+    }
+}
+
+/// `path` with the home directory at its start written as `~`.
+fn shorten_home(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        // Joining an empty path would leave a slash after the `~`.
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
 /// Evaluates the prompt for the next Entry, and sends the UI every later
 /// change a background job pushes to it.
 ///
@@ -39,17 +101,23 @@ pub(crate) fn begin(engine_state: &EngineState) {
 /// * `engine_state` - The session's engine.
 /// * `stack` - The session's stack, which holds the config and environment.
 /// * `bridge` - Where pushed prompts go.
+/// * `fallback` - The parts to show where the prompt has none; see
+///   [`fallback`].
 ///
 /// # Returns
 ///
 /// The styled prompt. A part that fails to render falls back to what `nu`
 /// shows without one, so a broken prompt never blocks the REPL.
-pub(crate) fn update(engine_state: &EngineState, stack: &Stack, bridge: &Arc<Bridge>) -> Prompt {
+pub(crate) fn update(
+    engine_state: &EngineState,
+    stack: &Stack,
+    bridge: &Arc<Bridge>,
+    fallback: &PromptContents,
+) -> Prompt {
     let config = stack.get_config(engine_state);
     nu_cli::update_prompt(&config, engine_state, stack);
-    let cwd = cwd(engine_state, stack);
-    listen_for_pushes(engine_state, bridge, cwd.clone());
-    from_contents(&engine_state.prompt_state.contents(), &cwd)
+    listen_for_pushes(engine_state, bridge, fallback.clone());
+    latest(engine_state, fallback)
 }
 
 /// The prompt as it stands now, background jobs' pushes included.
@@ -60,32 +128,20 @@ pub(crate) fn update(engine_state: &EngineState, stack: &Stack, bridge: &Arc<Bri
 /// # Arguments
 ///
 /// * `engine_state` - The session's engine.
-/// * `stack` - The session's stack.
+/// * `fallback` - The fallback [`update`] drew the prompt with.
 ///
 /// # Returns
 ///
 /// The styled prompt.
-pub(crate) fn latest(engine_state: &EngineState, stack: &Stack) -> Prompt {
-    from_contents(
-        &engine_state.prompt_state.contents(),
-        &cwd(engine_state, stack),
-    )
-}
-
-/// The working directory, the left prompt when none is configured.
-fn cwd(engine_state: &EngineState, stack: &Stack) -> Arc<str> {
-    engine_state
-        .cwd(Some(stack))
-        .map(|path| path.display().to_string())
-        .unwrap_or_default()
-        .into()
+pub(crate) fn latest(engine_state: &EngineState, fallback: &PromptContents) -> Prompt {
+    from_contents(&engine_state.prompt_state.contents(), fallback)
 }
 
 /// Sends the UI the prompt each time a background job pushes to it.
 ///
 /// As in `nu`, the listener is installed only while a job thread runs, under
 /// the jobs lock; the last job thread to end removes it.
-fn listen_for_pushes(engine_state: &EngineState, bridge: &Arc<Bridge>, cwd: Arc<str>) {
+fn listen_for_pushes(engine_state: &EngineState, bridge: &Arc<Bridge>, fallback: PromptContents) {
     let jobs = engine_state
         .jobs
         .lock()
@@ -97,7 +153,7 @@ fn listen_for_pushes(engine_state: &EngineState, bridge: &Arc<Bridge>, cwd: Arc<
         let bridge = Arc::downgrade(bridge);
         Arc::new(move || {
             if let (Some(state), Some(bridge)) = (state.upgrade(), bridge.upgrade()) {
-                let prompt = from_contents(&state.contents(), &cwd);
+                let prompt = from_contents(&state.contents(), &fallback);
                 bridge.send(EngineEvent::Prompt(Box::new(prompt)));
             }
         }) as Arc<dyn Fn() + Send + Sync>
@@ -105,14 +161,15 @@ fn listen_for_pushes(engine_state: &EngineState, bridge: &Arc<Bridge>, cwd: Arc<
     engine_state.prompt_state.set_repainter(listener);
 }
 
-/// The prompt as jake draws it, from the strings Nushell rendered.
-fn from_contents(contents: &PromptContents, cwd: &str) -> Prompt {
-    let left = contents.left.as_deref().unwrap_or(cwd);
-    let indicator = contents.indicator.as_deref().unwrap_or(DEFAULT_INDICATOR);
-    let (left, indicator) = join(ansi::parse(left), ansi::parse(indicator));
+/// The prompt as jake draws it, from the strings Nushell rendered and, for
+/// those it has none of, `fallback`'s.
+fn from_contents(contents: &PromptContents, fallback: &PromptContents) -> Prompt {
+    let contents = fallback.overridden_by(contents);
+    let lines = |part: Option<Arc<str>>| ansi::parse(part.as_deref().unwrap_or_default());
+    let (left, indicator) = join(lines(contents.left), lines(contents.indicator));
     Prompt {
         left,
-        right: ansi::parse(contents.right.as_deref().unwrap_or_default()),
+        right: lines(contents.right),
         indicator,
     }
 }
@@ -155,10 +212,33 @@ mod tests {
     }
 
     #[test]
-    fn an_unset_left_prompt_shows_the_directory() {
-        let prompt = from_contents(&PromptContents::default(), "/work");
+    fn only_the_unset_parts_fall_back() {
+        let contents = PromptContents {
+            right: Some("main".into()),
+            ..PromptContents::default()
+        };
+        let fallback = PromptContents {
+            left: Some("/work".into()),
+            right: Some("noon".into()),
+            indicator: Some("> ".into()),
+            ..PromptContents::default()
+        };
+
+        let prompt = from_contents(&contents, &fallback);
 
         assert_eq!(plain_text(&prompt.left), "/work");
+        assert_eq!(plain_text(&prompt.right), "main");
         assert_eq!(plain_text(&[prompt.indicator]), "> ");
+    }
+
+    #[test]
+    fn only_whole_folder_names_shorten_to_the_home_directory() {
+        let shorten = |path: &str| shorten_home(Path::new(path), Some(Path::new("/home/ann")));
+        let in_home = Path::new("~").join("src").display().to_string();
+
+        assert_eq!(shorten("/home/ann"), "~");
+        assert_eq!(shorten("/home/ann/src"), in_home);
+        assert_eq!(shorten("/home/anna"), "/home/anna");
+        assert_eq!(shorten_home(Path::new("/srv"), None), "/srv");
     }
 }

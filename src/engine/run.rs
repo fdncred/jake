@@ -12,7 +12,7 @@ use nu_engine::command_prelude::*;
 use nu_engine::eval_block_with_early_return;
 use nu_parser::parse;
 use nu_protocol::debugger::WithoutDebug;
-use nu_protocol::engine::StateWorkingSet;
+use nu_protocol::engine::{PromptContents, StateWorkingSet};
 use nu_protocol::{
     ByteStream, ByteStreamType, HistoryFileFormat, ListStream, OutDest, PipelineMetadata, Signals,
     format_cli_error,
@@ -52,6 +52,8 @@ pub(crate) struct Session {
     /// Whether jake turned `rm.always_trash` on over the config's `false`,
     /// so turning the setting off gives the config its own value back.
     forced_trash: bool,
+    /// What the current prompt shows for the parts nothing sets.
+    fallback_prompt: PromptContents,
 }
 
 impl Session {
@@ -111,6 +113,7 @@ impl Session {
             hostname: None,
             result: None,
             forced_trash: false,
+            fallback_prompt: PromptContents::default(),
         }
     }
 
@@ -268,7 +271,7 @@ impl Session {
     /// was drawn. Its own repaint may have reached the UI before `sent`
     /// did, and been replaced by it.
     fn send_newer_prompt(&self, sent: &Prompt) {
-        let latest = prompt::latest(&self.engine_state, &self.stack);
+        let latest = prompt::latest(&self.engine_state, &self.fallback_prompt);
         if latest != *sent {
             self.bridge.send(EngineEvent::Prompt(Box::new(latest)));
         }
@@ -639,7 +642,13 @@ impl Session {
         // So the Probes made from the Session while the next Entry is typed
         // see it too.
         self.apply_trash();
-        prompt::update(&self.engine_state, &self.stack, &self.bridge)
+        self.fallback_prompt = prompt::fallback(&self.engine_state, &self.stack);
+        prompt::update(
+            &self.engine_state,
+            &self.stack,
+            &self.bridge,
+            &self.fallback_prompt,
+        )
     }
 
     pub(crate) fn snapshot(&self) -> Snapshot {
@@ -892,6 +901,7 @@ pub(super) mod tests {
 
     use super::super::test_session;
     use super::*;
+    use crate::model::Paint;
 
     /// A session as `nu -n` starts, and the events it sends.
     fn session() -> (Session, async_channel::Receiver<EngineEvent>) {
@@ -971,6 +981,55 @@ pub(super) mod tests {
         assert_eq!(crate::model::plain_text(&configured.left), "configured");
         assert_eq!(crate::model::plain_text(&[configured.indicator]), "I> ");
         assert_eq!(crate::model::plain_text(&legacy.left), "legacy");
+    }
+
+    #[test]
+    fn without_startup_files_the_prompt_is_the_directory_and_the_time() {
+        for load_std_lib in [true, false] {
+            let (mut session, receiver) = test_session(load_std_lib, Arc::default());
+
+            session.run_entry(EntryId(1), "cd src");
+
+            let events = events(&receiver);
+            let prompt = &finished(&events).prompt;
+            let left = crate::model::plain_text(&prompt.left);
+            assert_eq!(
+                std::path::Path::new(&left).file_name(),
+                Some("src".as_ref())
+            );
+            assert_eq!(prompt.left[0][0].style.fg, Some(Paint::Ansi(10)));
+            // Such as `12/10/2026 06:33:03 PM`.
+            let right = crate::model::plain_text(&prompt.right);
+            let shape = right.replace(|c: char| c.is_ascii_digit(), "0");
+            assert!(
+                ["00/00/0000 00:00:00 AM", "00/00/0000 00:00:00 PM"].contains(&shape.as_str()),
+                "not a date and time: {right:?}"
+            );
+            assert_eq!(prompt.right[0][0].style.fg, Some(Paint::Ansi(5)));
+        }
+    }
+
+    #[test]
+    fn the_prompt_without_startup_files_follows_the_color_setting() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "$env.config.use_ansi_coloring = false");
+
+        let events = events(&receiver);
+        let prompt = &finished(&events).prompt;
+        assert_eq!(prompt.left[0][0].style.fg, None);
+        assert_eq!(prompt.right[0][0].style.fg, None);
+    }
+
+    #[test]
+    fn the_time_in_the_prompt_is_not_mistaken_for_a_push() {
+        let (mut session, receiver) = session();
+        let drawn = session.prepare_prompt();
+
+        std::thread::sleep(Duration::from_millis(1100));
+        session.send_newer_prompt(&drawn);
+
+        assert!(events(&receiver).is_empty());
     }
 
     #[test]

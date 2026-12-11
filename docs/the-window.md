@@ -143,6 +143,9 @@ would with flags:
 - **Restart Nushell as nu -n --no-std-lib** skips the standard library too, so
   `use std/...` fails.
 
+Either way the prompt is the plain one `nu -n` shows, the directory on the left
+and the date and time on the right, until you set your own.
+
 Restart Nushell always loads everything again. The Transcript stays, and an
 Entry that was still running is marked interrupted. A command that never
 checks for interrupts can't be stopped. Restart leaves it running in the

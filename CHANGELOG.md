@@ -2,6 +2,12 @@
 
 Notable changes to jake, newest first. Version numbers follow [Semantic Versioning](https://semver.org/). Binaries for each release are on its [GitHub release](https://github.com/fdncred/jake/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- After **Restart Nushell as nu -n**, with or without `--no-std-lib`, the prompt showed the full path of the directory, uncolored, and nothing on the right. It now matches `nu -n`: the directory with your home directory as `~`, and the date and time on the right, in the same colors. A prompt your config leaves unset or that fails to render falls back to the same.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
