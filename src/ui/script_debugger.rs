@@ -285,6 +285,13 @@ impl ScriptDebugger {
         self.edited
     }
 
+    /// Edits the script as a field would, without parsing it.
+    #[cfg(all(test, feature = "snapshot"))]
+    pub(super) fn edit_for_test(&mut self, source: &str) {
+        self.source = source.to_string();
+        self.edited = true;
+    }
+
     /// Its panes, for the button that shows and hides them.
     pub(super) fn docking(&self) -> &Entity<Docking<Self>> {
         &self.docking
@@ -597,8 +604,13 @@ impl ScriptDebugger {
         cx.notify();
     }
 
-    /// Writes the edited script to its file.
-    fn save(&mut self, cx: &mut Context<Self>) {
+    /// Writes the edited script to its file. On failure it stays edited,
+    /// and the status bar says why.
+    ///
+    /// # Arguments
+    ///
+    /// * `cx` - The view's context.
+    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
         match crate::files::write(&self.path, &self.source) {
             Ok(()) => {
                 self.edited = false;

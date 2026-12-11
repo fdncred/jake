@@ -22,8 +22,9 @@ use gpui::component::{Disableable as _, Icon, Sizable as _, TitleBar};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, PathBuilder, PathPromptOptions, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, canvas, div, point, px,
+    ParentElement, PathBuilder, PathPromptOptions, Pixels, Point, PromptLevel, Render,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, canvas, div,
+    point, px,
 };
 use nu_protocol::engine::{Command, CommandType, EngineState};
 
@@ -432,6 +433,13 @@ impl DesignerView {
         let keyboard =
             docking::hand_keyboard_to(&designer.docking, designer.focus.clone(), window, cx);
         designer._subscriptions.push(keyboard);
+        // Closing the window asks about a script's edits first, as the
+        // close button gives no other chance.
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
+        });
         window.focus(&designer.focus, cx);
         let cwd = designer
             .snapshot
@@ -467,7 +475,11 @@ impl DesignerView {
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.load_script(path, "", window, cx)
+                    this.leave_script(
+                        move |this, window, cx| this.load_script(path, "", window, cx),
+                        window,
+                        cx,
+                    );
                 });
             }
         })
@@ -497,6 +509,68 @@ impl DesignerView {
         let subscription = cx.observe(&debugger, |_, _, cx| cx.notify());
         self.script = Some((debugger, subscription));
         cx.notify();
+    }
+
+    /// Runs `then`, which leaves the script, once its edits are saved or
+    /// to be dropped. With edits, it asks which first, or whether to stay.
+    fn leave_script(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(debugger) = self
+            .script
+            .as_ref()
+            .map(|(debugger, _)| debugger.clone())
+            .filter(|debugger| debugger.read(cx).is_edited())
+        else {
+            then(self, window, cx);
+            return;
+        };
+        let message = format!("Save your changes to {}?", debugger.read(cx).name());
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some("They are lost if you don't save them."),
+            &Unsaved::ALL.map(Unsaved::label),
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            // Closing the prompt without an answer stays.
+            let answer = answer
+                .await
+                .ok()
+                .and_then(|index| Unsaved::ALL.get(index).copied());
+            let _ = this.update_in(cx, |this, window, cx| {
+                match answer {
+                    Some(Unsaved::Save) => {
+                        debugger.update(cx, |debugger, cx| debugger.save(cx));
+                        // It couldn't be saved, and the status bar says why.
+                        if debugger.read(cx).is_edited() {
+                            return;
+                        }
+                    }
+                    Some(Unsaved::Drop) => {}
+                    Some(Unsaved::Stay) | None => return,
+                }
+                then(this, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Whether the window may close now. With a script's edits to ask
+    /// about, it asks, and closes once they are saved or dropped.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let edited = self
+            .script
+            .as_ref()
+            .is_some_and(|(debugger, _)| debugger.read(cx).is_edited());
+        if edited {
+            self.leave_script(|_, window, _| window.remove_window(), window, cx);
+        }
+        !edited
     }
 
     /// Goes back from the script to the pipeline.
@@ -1220,7 +1294,7 @@ impl DesignerView {
                                     .small()
                                     .tooltip("Back to the pipeline")
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_script(window, cx);
+                                        this.leave_script(Self::close_script, window, cx);
                                     })),
                             ),
                     )
@@ -1398,7 +1472,11 @@ impl Render for DesignerView {
         };
         div()
             .track_focus(&self.focus)
-            .on_action(|_: &super::actions::CloseWindow, window, _| window.remove_window())
+            .on_action(
+                cx.listener(|this, _: &super::actions::CloseWindow, window, cx| {
+                    this.leave_script(|_, window, _| window.remove_window(), window, cx);
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -1407,6 +1485,29 @@ impl Render for DesignerView {
             .text_color(look.palette.ink)
             .child(self.render_title(&look, cx))
             .child(content)
+    }
+}
+
+/// What to do with a script's edits on leaving it, as the prompt's
+/// buttons say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unsaved {
+    Save,
+    Drop,
+    Stay,
+}
+
+impl Unsaved {
+    /// The buttons, in order.
+    const ALL: [Self; 3] = [Self::Save, Self::Drop, Self::Stay];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Save => "Save",
+            Self::Drop => "Don't Save",
+            // GPUI makes a button with this label the one Escape presses.
+            Self::Stay => "Cancel",
+        }
     }
 }
 
@@ -1524,5 +1625,116 @@ mod tests {
 
         assert_eq!(second.x - first.x, px(NODE_WIDTH + GAP));
         assert_eq!(second.y, first.y);
+    }
+}
+
+/// Tests that draw a window, which need gpui's test platform.
+#[cfg(all(test, feature = "snapshot"))]
+mod window_tests {
+    use std::path::Path;
+
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::settings::Settings;
+    use crate::ui::{MonoFonts, actions};
+
+    const SAVED: &str = "def main [] { 1 }\n";
+    const EDITED: &str = "def main [] { 2 }\n";
+
+    /// A designer showing a script of its own, edited or not, in a window
+    /// with the keyboard.
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+        name: &str,
+        edited: bool,
+    ) -> (Entity<DesignerView>, PathBuf, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui::init(cx);
+            cx.set_global(Look::new(
+                &Settings::default(),
+                true,
+                &MonoFonts::new("", &[]),
+            ));
+        });
+        let folder =
+            std::env::temp_dir().join(format!("jake-designer-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a scratch folder");
+        let path = folder.join("build.nu");
+        std::fs::write(&path, SAVED).expect("a script");
+        let snapshot = crate::engine::test_snapshot();
+        let (designer, cx) =
+            cx.add_window_view(|window, cx| DesignerView::new(snapshot, "", false, window, cx));
+        cx.update(|window, _| window.activate_window());
+        let script = path.clone();
+        designer.update_in(cx, |designer, window, cx| {
+            designer.load_script(script, "", window, cx);
+        });
+        if edited {
+            let debugger =
+                cx.read(|cx| designer.read(cx).script.as_ref().map(|(it, _)| it.clone()));
+            let debugger = debugger.expect("the script is open");
+            debugger.update(cx, |debugger, _| debugger.edit_for_test(EDITED));
+        }
+        (designer, path, cx)
+    }
+
+    fn has_script(designer: &Entity<DesignerView>, cx: &VisualTestContext) -> bool {
+        cx.read(|cx| designer.read(cx).script.is_some())
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).expect("the script")
+    }
+
+    #[gpui::test]
+    fn closing_asks_about_edits_and_cancel_stays(cx: &mut TestAppContext) {
+        let (designer, path, cx) = open(cx, "cancel", true);
+
+        cx.dispatch_action(actions::CloseWindow);
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(has_script(&designer, cx));
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+
+        // The close button asks too, and Don't Save closes without writing.
+        assert!(!cx.simulate_close());
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.windows().len()), 0);
+        assert_eq!(read(&path), SAVED);
+        let _ = std::fs::remove_dir_all(path.parent().expect("its folder"));
+    }
+
+    #[gpui::test]
+    fn save_writes_the_edits_before_going_back(cx: &mut TestAppContext) {
+        let (designer, path, cx) = open(cx, "save", true);
+
+        designer.update_in(cx, |designer, window, cx| {
+            designer.leave_script(DesignerView::close_script, window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+
+        assert!(!has_script(&designer, cx));
+        assert_eq!(read(&path), EDITED);
+        let _ = std::fs::remove_dir_all(path.parent().expect("its folder"));
+    }
+
+    #[gpui::test]
+    fn a_script_without_edits_is_left_at_once(cx: &mut TestAppContext) {
+        let (designer, path, cx) = open(cx, "unedited", false);
+
+        designer.update_in(cx, |designer, window, cx| {
+            designer.leave_script(DesignerView::close_script, window, cx);
+        });
+
+        assert!(!cx.has_pending_prompt());
+        assert!(!has_script(&designer, cx));
+        assert!(cx.simulate_close());
+        let _ = std::fs::remove_dir_all(path.parent().expect("its folder"));
     }
 }

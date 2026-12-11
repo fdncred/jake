@@ -165,9 +165,11 @@ of `first 2`, and its source.
 Change an argument or the source and press Enter, or click elsewhere, to
 take the edit in. The graph is drawn again from the changed script and the
 title bar marks it **edited**. Debug then runs it as changed. **Save** writes
-it over the script's file, and nothing else does. An edit that doesn't
-parse stays in its field with the parser's error under it. The script
-can't change while it runs, so Stop first.
+it over the script's file, and nothing else does. Going back to the
+pipeline, opening another script or closing the window with edits not
+saved asks whether to save them first. An edit that doesn't parse stays in
+its field with the parser's error under it. The script can't change while
+it runs, so Stop first.
 
 A flag that takes no value, such as `--reverse`, and an argument that
 spans lines show without a field. Change those in the source.
