@@ -988,7 +988,12 @@ pub(super) mod tests {
         for load_std_lib in [true, false] {
             let (mut session, receiver) = test_session(load_std_lib, Arc::default());
 
-            session.run_entry(EntryId(1), "cd src");
+            // Absolute, since Sessions in other tests move the process's
+            // working directory, where this one starts.
+            session.run_entry(
+                EntryId(1),
+                concat!("cd '", env!("CARGO_MANIFEST_DIR"), "/src'"),
+            );
 
             let events = events(&receiver);
             let prompt = &finished(&events).prompt;

@@ -1967,6 +1967,17 @@ impl Workspace {
             theme.colors.title_bar_border = palette.border;
             theme.colors.status_bar = palette.canvas;
             theme.colors.status_bar_border = palette.border;
+            theme.colors.sidebar = palette.surface;
+            theme.colors.sidebar_foreground = palette.ink;
+            theme.colors.sidebar_border = palette.border;
+            theme.colors.sidebar_accent = palette.accent_soft;
+            theme.colors.sidebar_accent_foreground = palette.ink;
+            theme.colors.group_box = palette.surface;
+            theme.colors.group_box_foreground = palette.ink;
+            theme.colors.popover = palette.surface;
+            theme.colors.popover_foreground = palette.ink;
+            theme.colors.accent = palette.band;
+            theme.colors.accent_foreground = palette.ink;
         });
         cx.set_global(look);
         actions::install_menus(&self.settings, &mono.choices, cx);
@@ -3108,15 +3119,12 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &actions::OpenSettingsFile, window, cx| {
-                    this.reload_settings();
-                    if let Err(err) = this.settings.save() {
-                        window.push_notification(Notification::error(err.to_string()), cx);
-                    }
-                    if let Ok(path) = Settings::path() {
-                        cx.open_with_system(&path);
-                    }
+                    this.open_settings_file(window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &actions::OpenSettings, window, cx| {
+                this.open_settings(window, cx)
+            }))
             .child(self.render_toolbar(cx))
             .child(
                 div()
