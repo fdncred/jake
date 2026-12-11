@@ -2,9 +2,11 @@
 
 pub mod actions;
 mod ask;
+mod cards;
 mod chart;
 mod chips;
 mod command_search;
+pub mod docking;
 mod editor;
 mod effects;
 mod inspector;

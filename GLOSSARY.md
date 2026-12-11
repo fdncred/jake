@@ -310,10 +310,20 @@ _Avoid_: slider, spinner
 
 **Pipeline Designer**:
 A window that draws a pipeline's Stages as boxes joined from left to right,
-to add, edit, reorder and run them, with what each passed on along the line
-to the next. It also draws a whole script as a graph of those boxes, to debug
-it and change it.
+to add, edit, reorder and run them, with what each passed on in its box. It
+also draws a whole script as a graph of those boxes, to debug it and change
+it.
 _Avoid_: flow editor, node graph
+
+**Pane**:
+A part of a window the user can move, resize, hide or zoom, such as the
+designer's Stage or the debugger's Variables. Each has a tab with its name.
+_Avoid_: dock, widget, view
+
+**Layout**:
+Where a window's Panes are and how big, which jake keeps from one run to the
+next.
+_Avoid_: workspace, perspective
 
 **Junction**:
 A point before, between or after the elements of a pipeline in a script

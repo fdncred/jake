@@ -1983,6 +1983,12 @@ impl Workspace {
             theme.colors.popover_foreground = palette.ink;
             theme.colors.accent = palette.band;
             theme.colors.accent_foreground = palette.ink;
+            theme.colors.tab_bar = palette.band;
+            theme.colors.tab_active = palette.canvas;
+            theme.colors.tab_foreground = palette.muted;
+            theme.colors.tab_active_foreground = palette.ink;
+            theme.colors.drag_border = palette.accent;
+            theme.colors.drop_target = palette.accent_soft;
         });
         cx.set_global(look);
         actions::install_menus(&self.settings, &mono.choices, cx);

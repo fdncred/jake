@@ -68,7 +68,7 @@ impl ScriptDebugger {
         self.point_lines(point)
     }
 
-    /// The lines of the box in the inspector, counted from 0.
+    /// The lines of the box in the Properties pane, counted from 0.
     pub(super) fn selected_lines(&self) -> Option<Range<usize>> {
         let element = self.element(self.selected?)?;
         Some(element.lines(&self.source))
@@ -114,7 +114,7 @@ impl ScriptDebugger {
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .track_scroll(&self.code_scroll)
         .size_full()
-        .pb_2()
+        .py_1()
         .into_any_element()
     }
 }

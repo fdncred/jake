@@ -63,6 +63,9 @@ The settings file is `settings.json` in jake's configuration directory:
 | Windows | `%APPDATA%\jake\settings.json` |
 | Linux | `~/.config/jake/settings.json` |
 
+`layouts.json` beside it holds where the Pipeline Designer's
+[panes](designer.md#arranging-the-panes) are.
+
 ```json
 {
   "theme": "system",

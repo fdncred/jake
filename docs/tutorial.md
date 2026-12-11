@@ -411,9 +411,9 @@ open orders.nuon | where status == delivered | group-by category | transpose cat
 
 1. Click **Run** and watch the data move from box to box.
 2. Click a box to see what it passed on.
-3. Click the `where` box, change `delivered` to `pending` in the field under
-   the canvas, and press Enter. Run it again.
-4. Search the palette on the left for `first` and click it to add a box.
+3. Click the `where` box, change `delivered` to `pending` in the Stage pane,
+   and press Enter. Run it again.
+4. Search the Commands pane for `first` and click it to add a box.
 5. Click **Apply to Prompt** to bring the pipeline back to jake.
 
 Nothing you do on the canvas changes your Session until you run the pipeline
@@ -612,8 +612,8 @@ prompt again, and press cmd-shift-g this time instead of Enter.
 run find-the-bug.nu
 ```
 
-The designer opens the script as a graph. Click **Debug**, then **Step**, and
-watch how many rows pass each dot. The box where the count drops too far
+The designer opens the script as a graph. Click **Debug**, then press F11 to
+step, and watch how many rows pass each dot. The box where the count drops too far
 holds the first bug. Click a dot to see its rows, and a box to change it.
 
 **Save** writes your fixes to the script. Run it again, and the list names

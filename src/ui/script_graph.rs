@@ -16,7 +16,7 @@ pub const CARD_HEIGHT: f32 = 62.;
 const CARD_MIN: f32 = 136.;
 const CARD_MAX: f32 = 300.;
 /// A card's padding either side of its text, and the stripe of its kind.
-const CARD_PADDING: f32 = 28.;
+const CARD_PADDING: f32 = 32.;
 /// The line into a pipeline's first card, and out of its last.
 const STUB: f32 = 28.;
 /// The line between two cards, with a junction in its middle.
@@ -35,6 +35,8 @@ const FRAME_GAP: f32 = 20.;
 const PILL_HEIGHT: f32 = 26.;
 const PILL_GAP: f32 = 18.;
 const NOTE_HEIGHT: f32 = 26.;
+/// The text size the sizes here are for; a graph is scaled from it.
+pub const STANDARD_FONT_SIZE: f32 = 14.;
 /// How wide a character is, for the font size, in a monospace font.
 const CHAR_WIDTH: f32 = 0.6;
 /// The size of a card's name and of the rest of its text, for the font
@@ -208,6 +210,32 @@ impl Graph {
             .find(|card| card.pipeline == pipeline && card.element == element)
     }
 
+    /// The graph with everything `scale` times as big.
+    fn scaled(mut self, scale: f32) -> Self {
+        let Self {
+            frames,
+            cards,
+            dots,
+            pills,
+            notes,
+            edges,
+            width,
+            height,
+        } = &mut self;
+        let rects = (frames.iter_mut().map(|frame| &mut frame.rect))
+            .chain(cards.iter_mut().map(|card| &mut card.rect))
+            .chain(pills.iter_mut().map(|pill| &mut pill.rect))
+            .chain(notes.iter_mut().map(|note| &mut note.rect))
+            .flat_map(|Rect { x, y, w, h }| [x, y, w, h]);
+        let points = (dots.iter_mut().map(|dot| &mut dot.at))
+            .chain(edges.iter_mut().flat_map(|edge| &mut edge.points))
+            .flat_map(|(x, y)| [x, y]);
+        for length in rects.chain(points).chain([width, height]) {
+            *length *= scale;
+        }
+        self
+    }
+
     /// The dot of junction `point`.
     pub fn dot(&self, point: Point) -> Option<&Dot> {
         self.dots.iter().find(|dot| dot.point == point)
@@ -219,8 +247,7 @@ impl Graph {
 /// # Arguments
 ///
 /// * `script` - The script.
-/// * `font_size` - The size of the text, which cards and pills are sized
-///   to hold.
+/// * `font_size` - The size of the text, which everything is sized to hold.
 ///
 /// # Returns
 ///
@@ -228,8 +255,8 @@ impl Graph {
 pub fn layout(script: &Script, font_size: f32) -> Graph {
     let mut layout = Layout {
         script,
-        name_char: font_size * NAME_SCALE * CHAR_WIDTH,
-        detail_char: font_size * DETAIL_SCALE * CHAR_WIDTH,
+        name_char: STANDARD_FONT_SIZE * NAME_SCALE * CHAR_WIDTH,
+        detail_char: STANDARD_FONT_SIZE * DETAIL_SCALE * CHAR_WIDTH,
         graph: Graph::default(),
         pills: HashMap::new(),
         defines: HashMap::new(),
@@ -241,6 +268,7 @@ pub fn layout(script: &Script, font_size: f32) -> Graph {
         height: height + MARGIN * 2.,
         ..layout.graph
     }
+    .scaled(font_size / STANDARD_FONT_SIZE)
 }
 
 /// The state of a layout under way.

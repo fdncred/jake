@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
+use gpui::assets::IconName;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, SharedString,
@@ -15,7 +16,7 @@ use super::{Picked, ScriptDebugger};
 use crate::model::PathStep;
 use crate::stages::summarize;
 use crate::ui::sources::chevron;
-use crate::ui::{Look, MonoText as _};
+use crate::ui::{Look, MonoText as _, cards};
 
 /// The most items or fields an opened value lists; a row counts the rest.
 const SHOWN_CHILDREN: usize = 100;
@@ -50,6 +51,17 @@ impl Node {
                 (PathStep::Field(field), Value::Record { val, .. }) => val.get(field),
                 (PathStep::Row(_) | PathStep::Field(_), _) => None,
             })
+    }
+}
+
+/// The variable and the path to the value, such as `$orders.0.price`.
+impl std::fmt::Display for Node {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "${}", self.variable)?;
+        self.path.iter().try_for_each(|step| match step {
+            PathStep::Row(index) => write!(f, ".{index}"),
+            PathStep::Field(field) => write!(f, ".{field}"),
+        })
     }
 }
 
@@ -200,11 +212,11 @@ impl ScriptDebugger {
 
     pub(super) fn render_variables(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         if self.variable_rows.is_empty() {
-            return div()
-                .px_3()
-                .text_color(look.palette.faint)
-                .child("The script's variables show here while it waits")
-                .into_any_element();
+            return cards::empty(
+                IconName::Braces,
+                "The script's variables show here while it waits",
+                look,
+            );
         }
         uniform_list(
             "script-variables",
@@ -216,6 +228,7 @@ impl ScriptDebugger {
         )
         .track_scroll(&self.variables_scroll)
         .size_full()
+        .py_1()
         .into_any_element()
     }
 
@@ -285,8 +298,8 @@ impl ScriptDebugger {
                             .text_color(palette.muted)
                             .child(row.summary.clone()),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pick(Picked::Variable(node.clone()), cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick(Picked::Variable(node.clone()), window, cx);
                     }))
                     .into_any_element()
             })
@@ -378,6 +391,17 @@ mod tests {
         assert_eq!(rows.len(), 1 + SHOWN_CHILDREN + 1);
         assert_eq!(rows.last().map(|row| row.label.as_ref()), Some("150 more"));
         assert_eq!(rows.last().and_then(|row| row.node.clone()), None);
+    }
+
+    #[test]
+    fn a_node_is_written_as_the_path_to_it() {
+        let price = node(
+            "orders",
+            vec![PathStep::Row(0), PathStep::Field("price".into())],
+        );
+
+        assert_eq!(price.to_string(), "$orders.0.price");
+        assert_eq!(node("over", Vec::new()).to_string(), "$over");
     }
 
     #[test]

@@ -10,6 +10,9 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 - cmd-s now saves the Transcript as a notebook, which jake can open again. It used to write plain text. The first save asks for a name, and later ones write to the same file, as they do for a notebook you opened. The title bar shows the file's name, and clearing the Transcript lets go of it. cmd-shift-s saves to another file. See [Saving and opening](https://github.com/fdncred/jake/blob/main/docs/notebooks.md#saving-and-opening).
 - **File > Export Transcript As** holds the formats jake can't open again: plain text, which was **Save Transcript As**, Markdown and a Nushell script.
 - The three ways to restart Nushell are together under **Session > Restart...**.
+- The Pipeline Designer and the script debugger are laid out in panes you can arrange. Drag a pane's tab to move it beside another or into its tabs, drag the borders to resize, and hide or zoom a pane from its menu. jake keeps each window's layout for next time, and **Reset Layout** puts it back. The boxes, toolbars and status bar are redrawn to match each other. See [Arranging the panes](https://github.com/fdncred/jake/blob/main/docs/designer.md#arranging-the-panes).
+- In the Pipeline Designer, a Stage has a pane of its own that says what its command does and takes more than one line, with shift-Enter. Row counts are in the boxes rather than on the lines between them.
+- In the script debugger, the script's output has a pane of its own, the inspector is now the Properties pane, and one button starts a run and continues it, as F5 does.
 
 ### Fixed
 

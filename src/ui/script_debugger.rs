@@ -1,8 +1,9 @@
 //! The Pipeline Designer's script mode: a Nushell script as a graph of
 //! cards, each pipeline's from left to right, each body in a frame, with
 //! wires from variables to what reads them and from calls to their `def`s;
-//! an inspector for the card picked, whose arguments can be changed; and a
-//! debugger that runs the script and waits at the junctions between cards.
+//! the properties of the card picked, which can be changed; and a debugger
+//! that runs the script and waits at the junctions between cards. Each part
+//! is a pane that can be moved.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -11,25 +12,29 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui::assets::IconName;
 use gpui::base::input::InputEvent;
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::checkbox::Checkbox;
+use gpui::component::dock::PanelState;
 use gpui::component::input::{Input, InputState};
-use gpui::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui::component::status_bar::StatusBar;
 use gpui::component::tooltip::Tooltip;
-use gpui::component::{Disableable as _, Sizable as _};
+use gpui::component::{Disableable as _, Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Hsla,
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Pixels, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
     UniformListScrollHandle, Window, canvas, div, point, px,
 };
 use nu_protocol::Value;
 
+use super::cards::{self, Face};
 use super::designer::{self, Preview};
+use super::docking::{self, Docked, Docking, column, pane, row, tabs};
 use super::script_graph::{
-    self, Card, DETAIL_SCALE, DOT_RADIUS, Dot, FRAME_TITLE, FrameBox, Graph, NAME_SCALE, Note,
-    Pill, Rect, Wire,
+    self, Card, DETAIL_SCALE, DOT_RADIUS, Dot, FRAME_TITLE, FrameBox, Graph, Note, Pill, Rect, Wire,
 };
 use super::table::TableView;
 use super::{Look, MonoText as _, Palette};
@@ -52,22 +57,59 @@ const VIEW_MARGIN: f32 = 16.;
 /// The id the Data pane's table goes by.
 const DATA_TABLE: BlockId = BlockId(u64::MAX - 1);
 
-/// What the debugger asks of the designer it is in.
+/// The debugger's panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DebuggerEvent {
-    /// Show the pipeline on the canvas again.
-    Back,
-    /// Ask for another script to debug.
-    Open,
+pub enum Pane {
+    /// The script as cards and wires.
+    Graph,
+    /// The script's text.
+    Code,
+    /// The card picked.
+    Properties,
+    /// The script's variables where it waits.
+    Variables,
+    /// What passed the junction picked, or a variable's value.
+    Data,
+    /// What the script printed, its errors and its result.
+    Output,
 }
 
-/// How tall the panes below the graph start; the graph takes the rest of
-/// the window, however big it grows.
-const PANES_HEIGHT: f32 = 240.;
-/// How much of the window's width the Code pane starts with.
-const CODE_SHARE: f32 = 0.42;
-/// How wide the Variables pane starts.
-const VARIABLES_WIDTH: f32 = 300.;
+impl docking::Pane for Pane {
+    const ALL: &'static [Self] = &[
+        Self::Graph,
+        Self::Code,
+        Self::Properties,
+        Self::Variables,
+        Self::Data,
+        Self::Output,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Graph => "debugger.graph",
+            Self::Code => "debugger.code",
+            Self::Properties => "debugger.properties",
+            Self::Variables => "debugger.variables",
+            Self::Data => "debugger.data",
+            Self::Output => "debugger.output",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Graph => "Graph",
+            Self::Code => "Code",
+            Self::Properties => "Properties",
+            Self::Variables => "Variables",
+            Self::Data => "Data",
+            Self::Output => "Output",
+        }
+    }
+
+    fn hides(self) -> bool {
+        self != Self::Graph
+    }
+}
 
 /// What the Data pane shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,11 +118,9 @@ enum Picked {
     Junction(Point),
     /// A variable's value, or a value nested in it, where the script waits.
     Variable(Node),
-    /// What the script printed, its errors and its result.
-    Output,
 }
 
-/// Something the script showed, which the Data pane shows as its output.
+/// Something the script showed, which the Output pane lists.
 enum Shown {
     Text {
         id: BlockId,
@@ -99,7 +139,7 @@ impl Shown {
     }
 }
 
-/// One of the inspector's fields, which changes the script's text at
+/// One of the Properties pane's fields, which changes the script's text at
 /// `range` when its edit is taken in.
 struct Field {
     /// Which of the element's properties it is; `None` for its whole text.
@@ -145,16 +185,15 @@ pub struct ScriptDebugger {
     shown: Vec<Shown>,
     /// The graph, and the font size it was laid out for.
     graph: Option<(f32, Rc<Graph>)>,
-    /// The card in the inspector: its pipeline and element.
+    /// The card in the Properties pane: its pipeline and element.
     selected: Option<(usize, usize)>,
     fields: Vec<Field>,
     scroll: ScrollHandle,
+    docking: Entity<Docking<Self>>,
     focus: FocusHandle,
     _poll: Task<()>,
     _enter: Subscription,
 }
-
-impl EventEmitter<DebuggerEvent> for ScriptDebugger {}
 
 impl Drop for ScriptDebugger {
     fn drop(&mut self) {
@@ -190,9 +229,9 @@ impl ScriptDebugger {
             state.set_value(arguments.to_string(), window, cx);
             state
         });
-        let enter = cx.subscribe(&arguments, |this: &mut Self, _, event, cx| {
+        let enter = cx.subscribe_in(&arguments, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.debug(cx);
+                this.debug(window, cx);
             }
         });
         let focus = cx.focus_handle();
@@ -222,16 +261,35 @@ impl ScriptDebugger {
             selected: None,
             fields: Vec::new(),
             scroll: ScrollHandle::new(),
+            docking: Docking::open(window, cx),
             focus,
             _poll: Task::ready(()),
             _enter: enter,
         }
     }
 
+    /// The script's file name.
+    pub(super) fn name(&self) -> SharedString {
+        self.path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned().into())
+            .unwrap_or_default()
+    }
+
+    /// Whether the script holds edits not saved to its file.
+    pub(super) fn is_edited(&self) -> bool {
+        self.edited
+    }
+
+    /// Its panes, for the button that shows and hides them.
+    pub(super) fn docking(&self) -> &Entity<Docking<Self>> {
+        &self.docking
+    }
+
     /// Runs the script from the start, ending a run still going: as edited,
     /// or else as it is on disk now. Breakpoints clear when the file
     /// changed.
-    fn debug(&mut self, cx: &mut Context<Self>) {
+    fn debug(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(controller) = self.controller.take() {
             controller.act(Action::Stop);
         }
@@ -264,7 +322,9 @@ impl ScriptDebugger {
         self.status = Some(Status::Running);
         self.shown.clear();
         self.controller = Some(run.controller.clone());
-        self._poll = Self::poll(run.controller, run.events, cx);
+        self._poll = Self::poll(run.controller, run.events, window, cx);
+        self.docking
+            .update(cx, |docking, cx| docking.raise(Pane::Data, window, cx));
         cx.notify();
     }
 
@@ -296,9 +356,10 @@ impl ScriptDebugger {
     fn poll(
         controller: Arc<Controller>,
         events: async_channel::Receiver<EngineEvent>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
                 let received: Vec<EngineEvent> =
@@ -306,12 +367,12 @@ impl ScriptDebugger {
                 let ended = events.is_closed() && events.is_empty();
                 let changed = controller.take_changed();
                 if !received.is_empty() || changed {
-                    let updated = this.update(cx, |this, cx| {
+                    let updated = this.update_in(cx, |this, window, cx| {
                         for event in received {
                             this.on_event(event, cx);
                         }
                         if changed {
-                            this.refresh(&controller, cx);
+                            this.refresh(&controller, window, cx);
                         }
                         cx.notify();
                     });
@@ -327,7 +388,7 @@ impl ScriptDebugger {
     }
 
     /// Takes up where the run is and what it recorded.
-    fn refresh(&mut self, controller: &Controller, cx: &mut Context<Self>) {
+    fn refresh(&mut self, controller: &Controller, window: &mut Window, cx: &mut Context<Self>) {
         let status = controller.status();
         let moved = self.status != Some(status);
         self.status = Some(status);
@@ -341,15 +402,17 @@ impl ScriptDebugger {
             }
             // The run is over, so what it showed is all there is to see.
             Status::Finished(_) if moved => {
-                self.picked = Some(Picked::Output);
                 if let Some(point) = self.script.final_point() {
+                    self.picked = Some(Picked::Junction(point));
                     self.reveal(point);
                 }
+                self.docking
+                    .update(cx, |docking, cx| docking.raise(Pane::Output, window, cx));
             }
             Status::Paused(_) | Status::Finished(_) | Status::Running => {}
         }
         if moved || self.paused() {
-            self.show(cx);
+            self.load_picked(cx);
         }
     }
 
@@ -408,18 +471,38 @@ impl ScriptDebugger {
         cx.notify();
     }
 
-    /// What picking junction `point` shows: what passed it, or, at the
-    /// last junction of the run, the script's Output.
-    fn junction_pick(&self, point: Point) -> Picked {
-        match self.script.final_point() == Some(point) {
-            true => Picked::Output,
-            false => Picked::Junction(point),
-        }
+    /// Shows what passed a junction, or a variable's value, in the Data
+    /// pane. The last junction is where the script's Output is.
+    fn pick(&mut self, picked: Picked, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = match &picked {
+            Picked::Junction(point) if self.is_final(*point) => Pane::Output,
+            Picked::Junction(_) | Picked::Variable(_) => Pane::Data,
+        };
+        self.picked = Some(picked);
+        self.load_picked(cx);
+        self.docking
+            .update(cx, |docking, cx| docking.show(pane, window, cx));
+        cx.notify();
     }
 
-    fn pick(&mut self, picked: Picked, cx: &mut Context<Self>) {
-        self.picked = Some(picked);
-        self.show(cx);
+    /// Whether `point` is the last junction of the run.
+    fn is_final(&self, point: Point) -> bool {
+        self.script.final_point() == Some(point)
+    }
+
+    /// Shows a card's properties, and what it passed on, over the tabs
+    /// beside them.
+    fn inspect(&mut self, card: (usize, usize), window: &mut Window, cx: &mut Context<Self>) {
+        self.select(card, window, cx);
+        self.picked = Some(Picked::Junction(Point {
+            pipeline: card.0,
+            position: card.1 + 1,
+        }));
+        self.load_picked(cx);
+        self.docking.update(cx, |docking, cx| {
+            docking.raise(Pane::Properties, window, cx);
+            docking.raise(Pane::Data, window, cx);
+        });
         cx.notify();
     }
 
@@ -427,7 +510,7 @@ impl ScriptDebugger {
         self.script.pipelines.get(pipeline)?.elements.get(element)
     }
 
-    /// Puts a card in the inspector, with a field for each property that
+    /// Puts a card in the Properties pane, with a field for each property that
     /// can be changed and one for its whole text, when each is on one line.
     fn select(&mut self, selected: (usize, usize), window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some(selected);
@@ -515,7 +598,7 @@ impl ScriptDebugger {
     }
 
     /// Draws what was picked in the Data pane, off the UI thread.
-    fn show(&mut self, cx: &mut Context<Self>) {
+    fn load_picked(&mut self, cx: &mut Context<Self>) {
         let output = match &self.picked {
             Some(Picked::Junction(point)) => self
                 .controller
@@ -525,7 +608,7 @@ impl ScriptDebugger {
             Some(Picked::Variable(node)) => node
                 .value(&self.variables)
                 .map(|value| Output::new(value.clone(), false, None)),
-            Some(Picked::Output) | None => None,
+            None => None,
         };
         let Some(output) = output else {
             self.preview = None;
@@ -639,14 +722,11 @@ impl ScriptDebugger {
 
     /// F5 debugs or continues, F10 steps over, F11 steps, shift-F11 steps
     /// out, shift-F5 stops and F9 sets a breakpoint, as in most debuggers.
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let shift = event.keystroke.modifiers.shift;
         let action = match (event.keystroke.key.as_str(), shift) {
-            ("f5", false) if self.paused() => Action::Continue,
             ("f5", false) => {
-                if !self.running() {
-                    self.debug(cx);
-                }
+                self.go(window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -667,6 +747,15 @@ impl ScriptDebugger {
         cx.stop_propagation();
     }
 
+    /// Starts a run, or goes on with one that waits.
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paused() {
+            self.act(Action::Continue, cx);
+        } else if !self.running() {
+            self.debug(window, cx);
+        }
+    }
+
     fn status_text(&self) -> String {
         match self.status {
             None if self.edited => "Edited: Debug runs it as edited, Save writes it".into(),
@@ -681,147 +770,140 @@ impl ScriptDebugger {
                 None => "Paused".into(),
             },
             Some(Status::Finished(Ending::Done)) => "Finished".into(),
-            Some(Status::Finished(Ending::Failed)) => "Failed: the Data pane shows why".into(),
+            Some(Status::Finished(Ending::Failed)) => "Failed: the Output pane shows why".into(),
             Some(Status::Finished(Ending::Stopped)) => "Stopped".into(),
         }
     }
 
+    /// What runs the script, in the order of its keys, then what it runs
+    /// with.
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>();
         let palette = &look.palette;
         let (paused, running) = (self.paused(), self.running());
-        let step = |id: &'static str, label: &'static str, tip: &'static str, action: Action| {
+        let button = |id: &'static str, icon: IconName, tip: &'static str| {
             Button::new(id)
+                .ghost()
                 .small()
-                .label(label)
+                .icon(Icon::new(icon))
                 .tooltip(tip)
+        };
+        let step = |id: &'static str, icon: IconName, tip: &'static str, action: Action| {
+            button(id, icon, tip)
                 .disabled(!paused)
                 .on_click(cx.listener(move |this, _, _, cx| this.act(action, cx)))
         };
-        let name = self
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let status = self.problem.clone().map_or_else(
-            || SharedString::from(self.status_text()),
-            |problem| SharedString::from(problem.lines().next().unwrap_or_default().to_string()),
-        );
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(palette.border)
-            .child(
-                Button::new("script-back")
-                    .ghost()
-                    .small()
-                    .label("Pipeline")
-                    .tooltip("Back to the pipeline on the canvas")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DebuggerEvent::Back))),
-            )
-            .child(
-                Button::new("script-open")
-                    .ghost()
-                    .small()
-                    .label("Open Script...")
-                    .tooltip("Debug another script")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DebuggerEvent::Open))),
-            )
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(SharedString::from(name)),
-            )
-            .when(self.edited, |this| {
-                this.child(div().text_color(palette.changed).child("edited"))
-            })
-            .when(self.script.has_main, |this| {
-                this.child(
-                    div()
-                        .mono_text(look)
-                        .text_color(palette.muted)
-                        .child("main"),
-                )
-                .child(
-                    div()
-                        .w(px(180.))
-                        .mono_text(look)
-                        .child(Input::new(&self.arguments).small()),
-                )
-            })
+        let (go, tip) = match running {
+            true => ("Continue", "Run to the next breakpoint, or to the end (F5)"),
+            false => (
+                "Debug",
+                "Run the script for real, waiting at its first junction (F5)",
+            ),
+        };
+        designer::toolbar(look)
             .child(
                 Button::new("script-debug")
                     .primary()
                     .small()
-                    .label(if running { "Restart" } else { "Debug" })
-                    .tooltip("Run the script for real, waiting at its first junction (F5)")
-                    .on_click(cx.listener(|this, _, _, cx| this.debug(cx))),
+                    .icon(Icon::new(IconName::Play))
+                    .label(go)
+                    .tooltip(tip)
+                    .disabled(running && !paused)
+                    .on_click(cx.listener(|this, _, window, cx| this.go(window, cx))),
             )
-            .child(step(
-                "script-step",
-                "Step",
-                "Wait at the next junction, inside a closure or command too (F11)",
-                Action::Step,
-            ))
+            .child(designer::divider(look))
             .child(step(
                 "script-over",
-                "Step Over",
-                "Run the next box whole, closures and commands it calls included (F10)",
+                IconName::RedoDot,
+                "Step Over: run the next box whole, with the closures and commands it calls (F10)",
                 Action::StepOver,
             ))
             .child(step(
-                "script-out",
-                "Step Out",
-                "Run to the end of the closure or command this is in (shift-F11)",
-                Action::StepOut,
+                "script-step",
+                IconName::ArrowDownToDot,
+                "Step: wait at the next junction, inside a closure or command too (F11)",
+                Action::Step,
             ))
             .child(step(
-                "script-continue",
-                "Continue",
-                "Run to the next breakpoint (F5)",
-                Action::Continue,
+                "script-out",
+                IconName::ArrowUpFromDot,
+                "Step Out: run to the end of the closure or command this is in (shift-F11)",
+                Action::StepOut,
             ))
+            .child(designer::divider(look))
             .child(
-                Button::new("script-stop")
-                    .small()
-                    .label("Stop")
-                    .tooltip("End the run (shift-F5)")
+                button(
+                    "script-restart",
+                    IconName::RotateCcw,
+                    "Restart from the top",
+                )
+                .disabled(self.status.is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.debug(window, cx))),
+            )
+            .child(
+                button("script-stop", IconName::Square, "Stop the run (shift-F5)")
                     .disabled(!running)
                     .on_click(cx.listener(|this, _, _, cx| this.act(Action::Stop, cx))),
             )
+            .child(div().flex_1().min_w_0().flex().items_center().gap_2().when(
+                self.script.has_main,
+                |this| {
+                    this.child(designer::divider(look))
+                        .child(
+                            div()
+                                .mono_text(look)
+                                .text_size(look.font_size * 0.86)
+                                .text_color(palette.muted)
+                                .child("main"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .max_w(look.font_size * 26.)
+                                .mono_text(look)
+                                .child(Input::new(&self.arguments).small()),
+                        )
+                },
+            ))
             .child(
                 Button::new("script-save")
+                    .ghost()
                     .small()
+                    .icon(Icon::new(IconName::Save))
                     .label("Save")
                     .tooltip("Write the edited script to its file")
                     .disabled(!self.edited)
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
-            .child(
-                div()
-                    .id("script-status")
-                    .flex_1()
-                    .min_w(px(120.))
-                    .truncate()
-                    .text_color(if self.problem.is_some() {
-                        palette.danger
-                    } else {
-                        palette.muted
-                    })
-                    .child(status)
-                    .when(!self.shown.is_empty(), |this| {
-                        this.cursor_pointer()
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Show what the script printed").build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.pick(Picked::Output, cx)))
-                    }),
-            )
+    }
+
+    fn render_status(&self, look: &Look) -> StatusBar {
+        let palette = &look.palette;
+        let color = match self.status {
+            _ if self.problem.is_some() => palette.danger,
+            None | Some(Status::Finished(Ending::Stopped)) => palette.faint,
+            Some(Status::Running | Status::Paused(_)) => palette.accent,
+            Some(Status::Finished(Ending::Done)) => palette.success,
+            Some(Status::Finished(Ending::Failed)) => palette.danger,
+        };
+        let text: SharedString = match &self.problem {
+            Some(problem) => problem
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string()
+                .into(),
+            None => self.status_text().into(),
+        };
+        let breakpoints = match self.breakpoints.len() {
+            0 => None,
+            1 => Some("1 breakpoint".to_string()),
+            count => Some(format!("{count} breakpoints")),
+        };
+        StatusBar::new()
+            .child(designer::status(color, text))
+            .children(breakpoints.map(SharedString::from))
     }
 
     /// The graph's canvas, which scrolls both ways.
@@ -869,13 +951,18 @@ impl ScriptDebugger {
         div()
             .id("script-canvas")
             .size_full()
+            .flex()
             .overflow_scroll()
             .track_scroll(&self.scroll)
             .child(
                 div()
                     .relative()
+                    .flex_none()
+                    .min_w_full()
+                    .min_h_full()
                     .w(px(graph.width))
                     .h(px(graph.height))
+                    .child(cards::grid(palette.border))
                     .children(
                         graph
                             .frames
@@ -938,18 +1025,13 @@ impl ScriptDebugger {
             position: card.element + 1,
             ..before
         };
-        let next = self.status == Some(Status::Paused(before));
-        let selected = self.selected == Some(selection);
-        let border = if next {
-            palette.accent
-        } else if selected {
-            palette.ink
-        } else if element.changes {
-            palette.changed
+        let ring = if self.status == Some(Status::Paused(before)) {
+            Some(palette.accent)
+        } else if self.selected == Some(selection) {
+            Some(palette.ink)
         } else {
-            palette.border
+            element.changes.then_some(palette.waiting)
         };
-        let summary = self.summaries.get(&after).cloned().unwrap_or_default();
         let tip = SharedString::from(match element.changes {
             true => format!(
                 "{} (line {}). It changes things outside jake",
@@ -957,63 +1039,25 @@ impl ScriptDebugger {
             ),
             false => format!("{} (line {})", element.label, element.line),
         });
+        let face = Face {
+            name: element.name.clone().into(),
+            detail: element.detail.clone().into(),
+            note: self
+                .summaries
+                .get(&after)
+                .cloned()
+                .unwrap_or_default()
+                .into(),
+            note_color: palette.accent,
+            bar: cards::kind_color(element.kind, look),
+            ring,
+        };
         placed(card.rect)
             .id(point_id("card", after))
-            .flex()
-            .rounded(px(8.))
-            .border_1()
-            .when(selected || next, |this| this.border_2())
-            .border_color(border)
-            .bg(palette.surface)
-            .shadow_sm()
             .cursor_pointer()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.select(selection, window, cx);
-                this.pick(this.junction_pick(after), cx);
-            }))
-            .child(
-                div()
-                    .w(px(4.))
-                    .h_full()
-                    .flex_none()
-                    .rounded_l(px(7.))
-                    .bg(kind_color(element.kind, look)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .child(
-                        div()
-                            .truncate()
-                            .mono_text(look)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_size(look.font_size * NAME_SCALE)
-                            .text_color(if next { palette.accent } else { palette.ink })
-                            .child(SharedString::from(element.name.clone())),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .mono_text(look)
-                            .text_size(look.font_size * DETAIL_SCALE)
-                            .text_color(palette.muted)
-                            .child(SharedString::from(element.detail.clone())),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(look.font_size * DETAIL_SCALE)
-                            .text_color(palette.accent)
-                            .child(SharedString::from(summary)),
-                    ),
-            )
+            .on_click(cx.listener(move |this, _, window, cx| this.inspect(selection, window, cx)))
+            .child(cards::card(face, look))
             .into_any_element()
     }
 
@@ -1050,7 +1094,9 @@ impl ScriptDebugger {
             .text_color(palette.ink)
             .cursor_pointer()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.pick(picked.clone(), window, cx);
+            }))
             .child(SharedString::from(format!("${}", pill.binding.name)))
             .into_any_element()
     }
@@ -1065,9 +1111,8 @@ impl ScriptDebugger {
         let paused = self.status == Some(Status::Paused(point));
         // The last dot shows what the script printed and its result, which
         // it can do whether or not a tap watches it.
-        let picks = self.junction_pick(point);
-        let last = picks == Picked::Output;
-        let picked = self.picked.as_ref() == Some(&picks);
+        let last = self.is_final(point);
+        let picked = self.picked == Some(Picked::Junction(point));
         let breakpoint = self.breakpoints.contains(&point.pipeline)
             && pipeline.tapped.iter().position(|tapped| *tapped) == Some(point.position);
         let summary = self.summaries.get(&point).cloned();
@@ -1080,7 +1125,10 @@ impl ScriptDebugger {
             (false, true, Some(summary)) => summary.into(),
             (false, true, None) => "Nothing has passed here yet".into(),
         };
-        let radius = if paused { DOT_RADIUS + 3. } else { DOT_RADIUS };
+        let radius = match paused {
+            true => DOT_RADIUS + 3.,
+            false => DOT_RADIUS,
+        } * cards::scale(look);
         let fill = if paused {
             palette.accent
         } else if breakpoint {
@@ -1110,32 +1158,37 @@ impl ScriptDebugger {
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .when(tapped || last, |this| {
                 this.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick(picks.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick(Picked::Junction(point), window, cx);
+                    }))
             })
             .into_any_element()
     }
 
     /// The card picked: what it is, what passed in and out of it, and its
     /// properties, which can be changed while no run is going.
-    fn render_inspector(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn render_properties(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let palette = &look.palette;
         let Some(((pipeline, position), element)) = self
             .selected
             .and_then(|selected| Some((selected, self.element(selected)?)))
         else {
-            return div()
-                .p_3()
-                .text_color(palette.faint)
-                .child("Pick a box to see its properties, or a dot to see the data that passed it")
-                .into_any_element();
+            return cards::empty(
+                IconName::SquareMousePointer,
+                "Click a box in the graph to see and change its properties",
+                look,
+            );
         };
         let running = self.running();
         let heading = |text: &'static str| {
             div()
+                .mt_1()
                 .pt_2()
+                .border_t_1()
+                .border_color(palette.border)
                 .text_size(look.font_size * 0.8)
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(palette.muted)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(palette.ink)
                 .child(text)
         };
         let data = |label: &'static str, point: Point| {
@@ -1153,12 +1206,19 @@ impl ScriptDebugger {
                 .rounded(px(4.))
                 .when(tapped, |this| {
                     this.cursor_pointer()
-                        .hover(|style| style.bg(palette.accent_soft))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick(Picked::Junction(point), cx);
+                        .hover(|style| style.bg(palette.band))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick(Picked::Junction(point), window, cx);
                         }))
                 })
-                .child(div().w(px(36.)).text_color(palette.muted).child(label))
+                .text_size(look.font_size * 0.86)
+                .child(
+                    div()
+                        .w(look.font_size * 2.6)
+                        .flex_none()
+                        .text_color(palette.muted)
+                        .child(label),
+                )
                 .child(div().text_color(palette.ink).child(summary))
         };
         let before = Point { pipeline, position };
@@ -1223,7 +1283,7 @@ impl ScriptDebugger {
             Kind::Expression => "expression",
         };
         div()
-            .id("script-inspector")
+            .id("script-properties")
             .size_full()
             .overflow_y_scroll()
             .p_3()
@@ -1237,11 +1297,13 @@ impl ScriptDebugger {
                     .gap_2()
                     .child(
                         div()
+                            .flex_none()
                             .px_1p5()
                             .rounded(px(4.))
+                            .border_1()
+                            .border_color(cards::kind_color(element.kind, look))
                             .text_size(look.font_size * DETAIL_SCALE)
-                            .text_color(palette.canvas)
-                            .bg(kind_color(element.kind, look))
+                            .text_color(cards::kind_color(element.kind, look))
                             .child(kind),
                     )
                     .child(
@@ -1256,6 +1318,7 @@ impl ScriptDebugger {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .text_size(look.font_size * DETAIL_SCALE)
                             .text_color(palette.faint)
                             .child(SharedString::from(format!("line {}", element.line))),
@@ -1264,7 +1327,7 @@ impl ScriptDebugger {
             .when(element.changes, |this| {
                 this.child(
                     div()
-                        .text_color(palette.changed)
+                        .text_color(palette.waiting)
                         .child("Changes things outside jake: it runs for real"),
                 )
             })
@@ -1277,28 +1340,28 @@ impl ScriptDebugger {
             .when_some(source, |this, source| {
                 this.child(heading("Source")).child(field_view(source))
             })
-            .child(div().pt_2().text_color(palette.faint).child(if running {
-                "Stop the run to change the script"
-            } else {
-                "Enter takes an edit in; Save writes the file"
-            }))
             .child(
-                Button::new("script-breakpoint")
-                    .small()
-                    .label(if breakpoint {
-                        "Clear the breakpoint (F9)"
-                    } else {
-                        "Pause each time this pipeline starts (F9)"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                div()
+                    .text_size(look.font_size * 0.8)
+                    .text_color(palette.faint)
+                    .child(match running {
+                        true => "Stop the run to change the script",
+                        false => "Enter takes an edit in, and Save writes the file",
+                    }),
+            )
+            .child(heading("Breakpoint"))
+            .child(
+                Checkbox::new("script-breakpoint")
+                    .label("Pause when this pipeline starts (F9)")
+                    .checked(breakpoint)
+                    .on_change(cx.listener(move |this, _, _, cx| {
                         this.toggle_breakpoint(pipeline, cx);
                     })),
             )
             .into_any_element()
     }
 
-    /// What the script showed, as the Data pane shows it once the last dot
-    /// is picked or the run ends.
+    /// What the script showed, as it ran and once it ended.
     fn render_output(&self, look: &Look) -> AnyElement {
         let palette = &look.palette;
         if self.shown.is_empty() {
@@ -1308,12 +1371,13 @@ impl ScriptDebugger {
                     "What the script prints, its errors and its result show here"
                 }
             };
-            return div()
-                .text_color(palette.faint)
-                .child(note)
-                .into_any_element();
+            return cards::empty(IconName::SquareTerminal, note, look);
         }
         div()
+            .id("script-output")
+            .size_full()
+            .overflow_y_scroll()
+            .p_3()
             .flex()
             .flex_col()
             .gap_2()
@@ -1328,6 +1392,41 @@ impl ScriptDebugger {
                 }
             }))
             .into_any_element()
+    }
+
+    /// The graph, or why the script can't be drawn as one.
+    fn render_graph(&mut self, look: &Look, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(problem) = &self.problem
+            && self.script.items.is_empty()
+        {
+            return div()
+                .id("script-problem")
+                .size_full()
+                .overflow_y_scroll()
+                .p_3()
+                .mono_text(look)
+                .text_color(look.palette.danger)
+                .child(problem.clone())
+                .into_any_element();
+        }
+        let graph = self.graph(f32::from(look.font_size));
+        self.render_canvas(&graph, look, window, cx)
+    }
+
+    /// What the Data pane says over its table.
+    fn data_caption(&self) -> Option<SharedString> {
+        let caption = match self.picked.as_ref()? {
+            Picked::Variable(node) => node.to_string(),
+            Picked::Junction(point) => {
+                let element = self.script.element_at(*point)?;
+                let side = match self.element((point.pipeline, point.position)) {
+                    Some(_) => "What reached",
+                    None => "What came out of",
+                };
+                format!("{side} {} (line {})", element.name, element.line)
+            }
+        };
+        Some(caption.into())
     }
 
     /// The graph, laid out again only when the script or the font size
@@ -1417,13 +1516,13 @@ fn render_frame(frame: &FrameBox, look: &Look) -> AnyElement {
 /// ground of its own, so a wire crossing the frame passes under it.
 fn render_title(frame: &FrameBox, look: &Look) -> AnyElement {
     let palette = &look.palette;
-    let rect = frame.rect;
+    let (rect, scale) = (frame.rect, cards::scale(look));
     div()
         .absolute()
-        .left(px(rect.x + 10.))
-        .top(px(rect.y + 4.))
-        .max_w(px(rect.w - 20.))
-        .h(px(FRAME_TITLE - 8.))
+        .left(px(rect.x + 10. * scale))
+        .top(px(rect.y + 4. * scale))
+        .max_w(px(rect.w - 20. * scale))
+        .h(px((FRAME_TITLE - 8.) * scale))
         .px_1p5()
         .flex()
         .items_center()
@@ -1453,17 +1552,6 @@ fn render_note(note: &Note, look: &Look) -> AnyElement {
         .into_any_element()
 }
 
-/// The color of a card's stripe, by what it runs.
-fn kind_color(kind: Kind, look: &Look) -> Hsla {
-    let palette = &look.palette;
-    match kind {
-        Kind::Command => palette.accent,
-        Kind::Custom => palette.success,
-        Kind::External => palette.changed,
-        Kind::Expression => palette.faint,
-    }
-}
-
 /// The id of a junction's dot, or of the card before it.
 fn point_id(kind: &str, point: Point) -> ElementId {
     ElementId::from(SharedString::from(format!(
@@ -1475,25 +1563,6 @@ fn point_id(kind: &str, point: Point) -> ElementId {
 /// `nu`'s report, colors and all, as plain text.
 fn plain(report: &str) -> SharedString {
     plain_text(&crate::ansi::parse(report.trim_end())).into()
-}
-
-/// A pane below the graph: a title over what it shows.
-fn pane(title: SharedString, body: AnyElement, look: &Look) -> AnyElement {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .px_3()
-                .py_1()
-                .text_size(look.font_size * 0.8)
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(look.palette.muted)
-                .child(title),
-        )
-        .child(div().flex_1().min_h_0().child(body))
-        .into_any_element()
 }
 
 /// The script a Prompt holds, as `run script.nu args`, `nu script.nu args`
@@ -1524,79 +1593,63 @@ pub fn script_in(text: &str, cwd: &Path) -> Option<(PathBuf, String)> {
     path.is_file().then(|| (path, rest.trim().to_string()))
 }
 
-impl Render for ScriptDebugger {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = cx.global::<Look>().clone();
-        let palette = &look.palette;
-        let graph = self.graph(f32::from(look.font_size));
-        let diagram = match &self.problem {
-            Some(problem) if self.script.items.is_empty() => div()
-                .id("script-problem")
-                .size_full()
-                .overflow_y_scroll()
-                .p_3()
-                .mono_text(&look)
-                .text_color(palette.danger)
-                .child(problem.clone())
-                .into_any_element(),
-            _ => self.render_canvas(&graph, &look, window, cx),
-        };
-        let inspector = self.render_inspector(&look, cx);
-        let (data_title, data) = match self.picked {
-            Some(Picked::Output) => ("Output", self.render_output(&look)),
-            Some(Picked::Junction(_) | Picked::Variable(_)) | None => (
-                "Data",
-                designer::render_preview(
-                    self.preview.as_ref(),
-                    "Pick a dot, a box or a variable to see the data that passed it",
-                    &look,
-                ),
-            ),
-        };
-        let data = div()
-            .id("script-data")
-            .size_full()
-            .overflow_y_scroll()
-            .px_3()
-            .pb_2()
-            .child(data)
-            .into_any_element();
-        let code = self.render_code(&look);
-        let variables = self.render_variables(&look, cx);
-        let width = window.viewport_size().width;
-        let top = h_resizable("script-debugger-top")
-            .child(resizable_panel().child(diagram))
-            .child(
-                resizable_panel()
-                    .size(px(340.))
-                    .size_range(px(220.)..px(720.))
-                    .fixed()
-                    .child(
-                        div()
-                            .size_full()
-                            .border_l_1()
-                            .border_color(palette.border)
-                            .child(inspector),
+impl Docked for ScriptDebugger {
+    type Pane = Pane;
+
+    const WINDOW: &'static str = "debugger";
+
+    fn arrangement() -> PanelState {
+        let key = docking::Pane::key;
+        row([
+            (
+                column([
+                    (pane(key(Pane::Graph)), 0.),
+                    (
+                        row([
+                            (pane(key(Pane::Code)), 0.),
+                            (tabs([key(Pane::Data), key(Pane::Output)]), 0.),
+                        ]),
+                        270.,
                     ),
-            );
-        let code_title: SharedString = match self.path.file_name() {
-            Some(name) => format!("Code: {}", name.to_string_lossy()).into(),
-            None => "Code".into(),
-        };
-        let panes = h_resizable("script-debugger-panes")
-            .child(
-                resizable_panel()
-                    .size(width * CODE_SHARE)
-                    .size_range(px(160.)..px(4000.))
-                    .child(pane(code_title, code, &look)),
-            )
-            .child(resizable_panel().child(pane(data_title.into(), data, &look)))
-            .child(
-                resizable_panel()
-                    .size(px(VARIABLES_WIDTH))
-                    .size_range(px(160.)..px(4000.))
-                    .child(pane("Variables".into(), variables, &look)),
-            );
+                ]),
+                0.,
+            ),
+            (
+                column([
+                    (pane(key(Pane::Properties)), 0.),
+                    (pane(key(Pane::Variables)), 270.),
+                ]),
+                320.,
+            ),
+        ])
+    }
+
+    fn render_pane(
+        &mut self,
+        pane: Pane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = cx.global::<Look>().clone();
+        match pane {
+            Pane::Graph => self.render_graph(&look, window, cx),
+            Pane::Code => self.render_code(&look),
+            Pane::Properties => self.render_properties(&look, cx),
+            Pane::Variables => self.render_variables(&look, cx),
+            Pane::Data => designer::render_data(
+                self.preview.as_ref(),
+                self.data_caption(),
+                "Click a dot, a box or a variable to see its data",
+                &look,
+            ),
+            Pane::Output => self.render_output(&look),
+        }
+    }
+}
+
+impl Render for ScriptDebugger {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = self.render_status(cx.global::<Look>());
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -1604,27 +1657,8 @@ impl Render for ScriptDebugger {
             .flex()
             .flex_col()
             .child(self.render_toolbar(cx))
-            .child(
-                div().flex_1().min_h_0().child(
-                    // The graph takes what the window gains; the panes keep
-                    // their height until their splitter is dragged.
-                    v_resizable("script-debugger-split")
-                        .child(resizable_panel().child(top))
-                        .child(
-                            resizable_panel()
-                                .size(px(PANES_HEIGHT))
-                                .size_range(px(80.)..px(2000.))
-                                .fixed()
-                                .child(
-                                    div()
-                                        .size_full()
-                                        .border_t_1()
-                                        .border_color(palette.border)
-                                        .child(panes),
-                                ),
-                        ),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(self.docking.clone()))
+            .child(status)
     }
 }
 
