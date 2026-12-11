@@ -2,7 +2,7 @@
 //! modules, Entries and standard library it has parsed, as `view files`
 //! lists them.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -79,8 +79,18 @@ pub struct LoadedFile {
     pub content: Arc<[u8]>,
 }
 
+/// Which of a file's versions one is, for a file nushell has loaded with
+/// more than one text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Version {
+    /// Its place in the order nushell first read each text, from 1.
+    number: usize,
+    /// How many there are.
+    of: usize,
+}
+
 impl LoadedFile {
-    fn new(file: &CachedFile, replaced: bool, size: String) -> Self {
+    fn new(file: &CachedFile, version: Option<Version>, size: String) -> Self {
         let section = Section::of(&file.name);
         let path = Path::new(&*file.name);
         let (label, mut detail) = match (section, path.file_name()) {
@@ -93,8 +103,10 @@ impl LoadedFile {
                 (file.name.to_string(), String::new())
             }
         };
-        if replaced && section == Section::Files {
-            detail = format!("older version, {detail}");
+        if let Some(Version { number, of }) = version
+            && section == Section::Files
+        {
+            detail = format!("version {number} of {of}, {detail}");
         }
         Self {
             section,
@@ -130,25 +142,36 @@ impl LoadedFile {
 /// # Returns
 ///
 /// The same files `view files` lists. One that changed on disk and was
-/// loaded again is there once for each version.
+/// loaded again is there once for each version, numbered. Which is in use
+/// isn't known: loading a file back as it was before uses the first
+/// version again.
 pub fn files(engine_state: &EngineState) -> Vec<LoadedFile> {
     let config = engine_state.get_config();
-    let mut seen = HashSet::new();
-    // From the last, so that the first of a name met is its newest version.
-    let mut files: Vec<_> = engine_state
+    // For each name, how many versions there are, then how many are listed.
+    let mut versions: HashMap<&str, (usize, usize)> = HashMap::new();
+    for file in engine_state.files() {
+        versions.entry(&file.name).or_default().0 += 1;
+    }
+    engine_state
         .files()
-        .rev()
         .map(|file| {
             let size = size_text(file.content.len() as u64, config);
-            LoadedFile::new(file, !seen.insert(&file.name), size)
+            let version = versions.get_mut(&*file.name).and_then(|(of, listed)| {
+                *listed += 1;
+                (*of > 1).then_some(Version {
+                    number: *listed,
+                    of: *of,
+                })
+            });
+            LoadedFile::new(file, version, size)
         })
-        .collect();
-    files.reverse();
-    files
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use nu_protocol::engine::StateWorkingSet;
+
     use super::*;
     use crate::engine::test_snapshots_after;
 
@@ -177,20 +200,33 @@ mod tests {
     }
 
     #[test]
-    fn a_file_loaded_again_after_it_changed_marks_the_older_version() {
+    fn a_file_loaded_again_after_it_changed_numbers_its_versions() {
         let folder = std::env::temp_dir();
         let path = folder.join("greet.nu");
         let mut engine_state = EngineState::new();
-        for content in ["'hi'", "'hello'"] {
-            engine_state.add_file(path.to_string_lossy().into(), content.as_bytes().into());
+        // As the parser adds them, which reuses a file with the same text:
+        // changed, then changed back, which is the first again.
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        for content in ["'hi'", "'hello'", "'hi'"] {
+            let _ = working_set.add_file(&path.to_string_lossy(), content.as_bytes());
         }
+        let _ = working_set.add_file(&folder.join("other.nu").to_string_lossy(), b"1");
+        let delta = working_set.render();
+        engine_state.merge_delta(delta).expect("the files merge");
 
         let listed = files(&engine_state);
 
         let folder = path.parent().expect("a folder").display().to_string();
+        let details: Vec<&str> = listed.iter().map(|file| file.detail.as_str()).collect();
+        assert_eq!(
+            details,
+            [
+                format!("version 1 of 2, {folder}"),
+                format!("version 2 of 2, {folder}"),
+                folder.clone(),
+            ]
+        );
         assert_eq!(listed[0].label, "greet.nu");
-        assert_eq!(listed[0].detail, format!("older version, {folder}"));
-        assert_eq!(listed[1].detail, folder);
         assert!(!listed[0].is_same(&listed[1]));
     }
 

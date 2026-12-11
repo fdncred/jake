@@ -16,13 +16,8 @@ pub(super) struct Side {
     panels: Entity<SidePanels>,
     /// Lists the Session for the Scope Panel off the UI thread.
     listing: Option<Task<()>>,
-    /// What scans for the Sources Panel read, which the next scan reuses. A
-    /// scan under way holds it, and gives it back when it is done.
-    cache: Option<Cache>,
+    reads: Reads<Cache>,
     scanning: Option<Task<()>>,
-    /// Whether something changed while a scan was under way, which another
-    /// scan should see.
-    stale: bool,
     /// Whether the person allowed asking polars for dataframes' columns.
     read_frames: bool,
     _subscriptions: [Subscription; 4],
@@ -60,9 +55,8 @@ impl Side {
         Self {
             panels,
             listing: None,
-            cache: Some(Cache::default()),
+            reads: Reads::default(),
             scanning: None,
-            stale: false,
             read_frames: false,
             _subscriptions: subscriptions,
         }
@@ -71,6 +65,59 @@ impl Side {
     /// The panels' view.
     pub(super) fn panels(&self) -> &Entity<SidePanels> {
         &self.panels
+    }
+}
+
+/// What scans for the Sources Panel read, which the next scan reuses so it
+/// reads only what changed. One scan at a time holds it, so two never read
+/// the same file. Generic so tests can lend something simpler than a
+/// [`Cache`].
+struct Reads<C> {
+    /// `None` while a scan holds it.
+    cache: Option<C>,
+    /// Whether a scan was asked for while one held it, which another scan
+    /// should see.
+    stale: bool,
+    /// Whether what the scan under way read is to be forgotten when it
+    /// gives it back.
+    forgotten: bool,
+}
+
+impl<C: Default> Default for Reads<C> {
+    fn default() -> Self {
+        Self {
+            cache: Some(C::default()),
+            stale: false,
+            forgotten: false,
+        }
+    }
+}
+
+impl<C: Default> Reads<C> {
+    /// Lends the cache to a scan about to start, or `None` while another
+    /// has it, which then scans again when it is done.
+    fn lend(&mut self) -> Option<C> {
+        let cache = self.cache.take();
+        self.stale = cache.is_none();
+        cache
+    }
+
+    /// Takes the cache back from a scan that has ended, and returns whether
+    /// to scan again.
+    fn give_back(&mut self, cache: C) -> bool {
+        self.cache = Some(match std::mem::take(&mut self.forgotten) {
+            true => C::default(),
+            false => cache,
+        });
+        std::mem::take(&mut self.stale)
+    }
+
+    /// Forgets what scans have read, so the next reads it all again.
+    fn forget(&mut self) {
+        match self.cache {
+            Some(_) => self.cache = Some(C::default()),
+            None => self.forgotten = true,
+        }
     }
 }
 
@@ -90,8 +137,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let panels = self.side.panels.clone();
+        let sources_shown = panels.read(cx).is_shown(SidePane::Sources, cx);
         // Closing the Sources Panel takes back the leave to ask polars.
-        self.side.read_frames &= panels.read(cx).is_shown(SidePane::Sources, cx);
+        self.side.read_frames &= sources_shown;
+        if pane == SidePane::Sources && !sources_shown {
+            // Opening it reads everything again, so a file that couldn't be
+            // read before gets another try.
+            self.side.reads.forget();
+        }
         panels.update(cx, |panels, cx| panels.toggle(pane, window, cx));
         self.refresh_panels(cx);
     }
@@ -151,13 +204,9 @@ impl Workspace {
             return;
         }
         let panel = panels.sources().clone();
-        // One scan at a time, so two never read the same file; the one
-        // under way scans again when it is done.
-        let Some(mut cache) = self.side.cache.take() else {
-            self.side.stale = true;
+        let Some(mut cache) = self.side.reads.lend() else {
             return;
         };
-        self.side.stale = false;
         let scan = Scan {
             cwd: PathBuf::from(self.cwd.as_ref()),
             snapshot,
@@ -171,8 +220,7 @@ impl Workspace {
             let (listing, cache) = scanning.await;
             panel.update(cx, |panel, cx| panel.set_listing(listing, cx));
             let _ = this.update(cx, |this, cx| {
-                this.side.cache = Some(cache);
-                if this.side.stale {
+                if this.side.reads.give_back(cache) {
                     this.refresh_sources(cx);
                 }
             });
@@ -192,6 +240,40 @@ impl Workspace {
         };
         let panel = panels.loaded().clone();
         panel.update(cx, |panel, cx| panel.refresh(snapshot, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_asked_for_during_another_runs_after_it() {
+        let mut reads = Reads::<Vec<u8>>::default();
+        let mut first = reads.lend().expect("the cache is there");
+        first.push(1);
+
+        assert_eq!(reads.lend(), None);
+        assert!(reads.give_back(first));
+
+        let second = reads.lend().expect("the cache is back");
+        assert_eq!(second, [1]);
+        assert!(!reads.give_back(second));
+    }
+
+    #[test]
+    fn forgetting_empties_the_cache_even_while_it_is_lent() {
+        let mut reads = Reads::<Vec<u8>>::default();
+        let mut lent = reads.lend().expect("the cache is there");
+        lent.push(1);
+
+        reads.forget();
+        reads.give_back(lent);
+        assert_eq!(reads.lend(), Some(Vec::new()));
+
+        reads.give_back(vec![2]);
+        reads.forget();
+        assert_eq!(reads.lend(), Some(Vec::new()));
     }
 }
 

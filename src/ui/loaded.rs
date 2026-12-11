@@ -264,6 +264,12 @@ impl Render for LoadedPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
         let palette = &look.palette;
+        // A Session always has files, so none means it hasn't started.
+        let empty = match (self.files.is_empty(), self.rows.is_empty()) {
+            (true, _) => Some("Waiting for Nushell"),
+            (false, true) => Some("Nothing matches"),
+            (false, false) => None,
+        };
         div()
             .size_full()
             .flex()
@@ -277,16 +283,16 @@ impl Render for LoadedPanel {
                     .pb_1()
                     .text_size(look.font_size * 0.75)
                     .text_color(palette.faint)
-                    .child("Everything Nushell has loaded, as `view files` lists it. Click one to read it."),
+                    // A backslash at the end of a line carries the string on,
+                    // without the next line's indent.
+                    .child(
+                        "Everything Nushell has loaded, as `view files` lists it. \
+                         Click one to read it.",
+                    ),
             )
             .child(div().px_3().pb_2().child(Input::new(&self.filter).small()))
-            .when(self.rows.is_empty(), |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .text_color(palette.faint)
-                        .child("Nothing matches"),
-                )
+            .when_some(empty, |this, empty| {
+                this.child(div().px_3().text_color(palette.faint).child(empty))
             })
             .child(
                 uniform_list(

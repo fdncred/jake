@@ -27,7 +27,9 @@ Session loads it too.
 
 The source is what Nushell parsed, which may not be what is on disk now. When
 a module changes and you `use` it again, Nushell keeps both versions, and the
-panel marks the first one **older version**.
+panel numbers them in the order Nushell read them: **version 1 of 2** and
+**version 2 of 2**. Nushell doesn't say which one is in use. Change the file
+back and `use` it again, and it uses version 1 again.
 
 The panel follows the Session, so an Entry's source and whatever it loaded
 are there once it finishes.
