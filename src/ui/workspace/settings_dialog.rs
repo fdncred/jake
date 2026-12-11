@@ -143,9 +143,9 @@ impl Rows {
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| {
-                    let mut changed = workspace.settings.clone();
-                    change(&mut changed);
-                    if changed != workspace.settings {
+                    // Another window may have saved since this one read them.
+                    let saved = Settings::load().unwrap_or_else(|_| workspace.settings.clone());
+                    if changes_anything(&saved, &workspace.settings, &change) {
                         workspace.change_settings(window, cx, change);
                     }
                 })
@@ -453,6 +453,14 @@ impl Workspace {
     }
 }
 
+/// Whether `change` changes the `saved` settings, or this window's `copy`
+/// of them, which is out of date once another window saves.
+fn changes_anything(saved: &Settings, copy: &Settings, change: impl Fn(&mut Settings)) -> bool {
+    let mut changed = saved.clone();
+    change(&mut changed);
+    changed != *saved || changed != *copy
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -462,6 +470,32 @@ mod tests {
     /// How many of `labels` differ.
     fn distinct(labels: impl IntoIterator<Item = String>) -> usize {
         labels.into_iter().collect::<HashSet<_>>().len()
+    }
+
+    #[test]
+    fn a_setting_another_window_changed_can_be_set_back() {
+        let copy = Settings::default();
+        let saved = Settings {
+            table_width: 120,
+            ..Settings::default()
+        };
+        let set_back = |settings: &mut Settings| settings.table_width = copy.table_width;
+
+        assert!(changes_anything(&saved, &copy, set_back));
+        assert!(!changes_anything(&copy, &copy, set_back));
+    }
+
+    #[test]
+    fn a_window_behind_the_file_catches_up_with_it() {
+        let copy = Settings::default();
+        let saved = Settings {
+            table_width: 120,
+            ..Settings::default()
+        };
+
+        assert!(changes_anything(&saved, &copy, |settings| settings
+            .table_width =
+            120));
     }
 
     #[test]
