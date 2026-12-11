@@ -2,7 +2,8 @@
 
 The Scope Panel lists what the Session holds, beside the Transcript. Open it
 with the panel button in the toolbar, **View > Show or Hide Scope Panel**,
-or cmd-shift-e.
+or cmd-shift-e. You can
+[move it and make it wider](loaded-files-panel.md#arranging-the-panels).
 
 ![The Scope Panel beside the Transcript, with GREETING marked as new](images/scope-panel.png)
 

@@ -170,7 +170,7 @@ fn is_sqlite(path: &Path) -> bool {
 }
 
 /// A size as the Session's config writes file sizes.
-fn size_text(bytes: u64, config: &Config) -> String {
+pub(crate) fn size_text(bytes: u64, config: &Config) -> String {
     Value::filesize(i64::try_from(bytes).unwrap_or(i64::MAX), Span::unknown())
         .to_expanded_string("", config)
 }

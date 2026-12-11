@@ -64,7 +64,9 @@ The settings file is `settings.json` in jake's configuration directory:
 | Linux | `~/.config/jake/settings.json` |
 
 `layouts.json` beside it holds where the Pipeline Designer's
-[panes](designer.md#arranging-the-panes) are.
+[panes](designer.md#arranging-the-panes) and the
+[panels beside the Transcript](loaded-files-panel.md#arranging-the-panels)
+are.
 
 ```json
 {
@@ -131,6 +133,7 @@ Editor.
 | cmd-shift-t | Show the last table Drawn or as Text |
 | cmd-shift-e | Show or hide the Scope Panel |
 | cmd-shift-b | Show or hide the Sources Panel |
+| cmd-shift-f | Show or hide the Loaded Files Panel |
 | cmd-shift-g | Open the Pipeline Designer |
 | cmd-shift-p | Search commands |
 | cmd-, | Open the Settings dialog |

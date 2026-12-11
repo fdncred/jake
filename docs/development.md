@@ -7,6 +7,10 @@ cargo run --release
 cargo test --workspace
 ```
 
+A few tests draw a window off screen, to see where its panes and its keyboard
+focus end up. They need gpui's test support, which
+`cargo test --features snapshot` turns on.
+
 Linux builds need the development packages GPUI links against. On Debian and
 Ubuntu:
 

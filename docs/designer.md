@@ -71,7 +71,8 @@ debugger alike, and each of the two keeps a layout of its own.
 - **Hide** a pane from the same menu. The button at the right of the title
   bar lists every pane, checks the ones showing, and shows or hides each.
   The canvas and the graph always show.
-- **Reset Layout**, in that list, puts everything back where it started.
+- **Reset Layout**, in that list and in a pane's menu, puts everything back
+  where it started.
 
 jake keeps the layouts in `layouts.json`, beside the
 [settings file](settings-and-keys.md#settings), and the window opens as you

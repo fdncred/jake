@@ -2,10 +2,11 @@
 
 The Sources Panel lists where data lives, beside the Transcript, and a click
 writes the code that opens it. Open it with the database button in the
-toolbar, **View > Show or Hide Sources Panel**, or cmd-shift-b. It opens in
-place of the [Scope Panel](scope-panel.md).
+toolbar, **View > Show or Hide Sources Panel**, or cmd-shift-b. It shares the
+side with the [Scope Panel](scope-panel.md), in tabs until you
+[arrange them](loaded-files-panel.md#arranging-the-panels).
 
-<img src="images/sources-panel.png" width="380" alt="The Sources Panel listing data files, a SQLite file's tables and columns, a stor table and a dataframe">
+<img src="images/sources-panel.png" width="400" alt="The Sources Panel listing data files, a SQLite file's tables and columns, a stor table and a dataframe">
 
 It has four sections, each shown when it has something in it:
 

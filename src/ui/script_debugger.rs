@@ -31,6 +31,7 @@ use gpui::{
 use nu_protocol::Value;
 
 use super::cards::{self, Face};
+use super::code_view::Code;
 use super::designer::{self, Preview};
 use super::docking::{self, Docked, Docking, column, pane, row, tabs};
 use super::script_graph::{
@@ -46,7 +47,6 @@ use crate::stages::Output;
 mod code;
 mod variables;
 
-use code::Code;
 use variables::Node;
 
 /// How often the view looks at a running script.
@@ -261,7 +261,7 @@ impl ScriptDebugger {
             selected: None,
             fields: Vec::new(),
             scroll: ScrollHandle::new(),
-            docking: Docking::open(window, cx),
+            docking: Docking::open(docking::below_bars(window), window, cx),
             focus,
             _poll: Task::ready(()),
             _enter: enter,

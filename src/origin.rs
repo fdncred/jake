@@ -11,7 +11,7 @@ use crate::model::{Line, Paint, Span as Run};
 /// The name nushell gives the files jake parses an Entry from.
 pub const ENTRY_FILE: &str = "entry";
 
-/// The longest code an origin elsewhere quotes.
+/// The longest code [`first_line`] quotes.
 const QUOTE_CHARS: usize = 80;
 
 /// Where a value was made.
@@ -71,20 +71,26 @@ pub fn origin(engine_state: &EngineState, source: Range<usize>, span: Span) -> O
     }
     let start = span.start - file.covered_span.start;
     let bytes = file.content.get(start..start + (span.end - span.start))?;
-    let text = String::from_utf8_lossy(bytes);
-    let first = text.lines().next().unwrap_or_default().trim();
-    let mut code: String = first.chars().take(QUOTE_CHARS).collect();
-    if code.len() < first.len() || text.trim_end().contains('\n') {
-        code.push_str("...");
-    }
     Some(Origin::Elsewhere {
         file: if entry {
             "an earlier Entry".to_string()
         } else {
             file.name.to_string()
         },
-        code,
+        code: first_line(bytes),
     })
+}
+
+/// The first line of some code, shortened, with `...` when there is more.
+pub(crate) fn first_line(code: &[u8]) -> String {
+    let text = String::from_utf8_lossy(code);
+    let text = text.trim();
+    let first = text.lines().next().unwrap_or_default().trim_end();
+    let mut line: String = first.chars().take(QUOTE_CHARS).collect();
+    if line.len() < text.len() {
+        line.push_str("...");
+    }
+    line
 }
 
 /// `lines` with the bytes in `range` underlined over a soft accent, counting

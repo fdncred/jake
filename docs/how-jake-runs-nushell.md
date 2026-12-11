@@ -23,7 +23,8 @@ After each Entry the Session thread sends the UI a read-only copy of the
 Session, cheap to clone because Nushell's tables are shared. The UI works from
 that copy for everything it needs without waiting on the Session thread:
 completions, highlighting, Signature Help, Command Search, the Scope Panel,
-opening nested values, and turning values into text for copying.
+the Loaded Files Panel, opening nested values, and turning values into text
+for copying.
 
 ## Starting up
 
@@ -178,7 +179,7 @@ data bars, charts and theme included.
 | `src/refine.rs`, `src/checklist.rs`, `src/pivot.rs`, `src/join.rs` | Refinements, and the Value Checklist, Pivot Builder and Join Builder that write them |
 | `src/profile.rs`, `src/chart.rs` | Column profiles, and which columns a chart plots |
 | `src/completion.rs`, `src/help.rs` | Column Completion and Signature Help |
-| `src/scope.rs`, `src/sources.rs` | What the Scope Panel and the Sources Panel list |
+| `src/scope.rs`, `src/sources.rs`, `src/loaded.rs` | What the Scope Panel, the Sources Panel and the Loaded Files Panel list |
 | `src/diff.rs`, `src/structure.rs` | Comparisons, the cells a Live rerun changed, and Structural Comparisons |
 | `src/script.rs` | Script debugging: a script's pipelines as a graph, run with Junctions between their elements |
 | `src/agent.rs` | The MCP server behind `jake mcp` |

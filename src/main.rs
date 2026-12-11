@@ -35,6 +35,7 @@ gpui::assets::icon_assets!(
         Copy,
         Download,
         Eraser,
+        FileCode,
         FolderOpen,
         Funnel,
         GitBranch,

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use gpui::component::dock::{DockAreaState, PanelInfo, PanelState};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::settings::Settings;
@@ -14,8 +15,24 @@ use crate::settings::Settings;
 /// ignored, so raise this when a window's panes change what they are for.
 pub(super) const VERSION: usize = 1;
 
-/// The file, or `None` when the system has no configuration directory.
+/// What the file holds for one window.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Saved {
+    /// Where its panes are.
+    #[serde(flatten)]
+    pub(super) layout: DockAreaState,
+    /// How wide the person made the part of the window they are in, where
+    /// they don't fill it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) width: Option<f32>,
+}
+
+/// The file, or `None` when the system has no configuration directory. Tests
+/// have none either, so that they leave the person's own layouts alone.
 pub(super) fn path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     Some(Settings::path().ok()?.with_file_name("layouts.json"))
 }
 
@@ -31,13 +48,14 @@ pub(super) fn path() -> Option<PathBuf> {
 ///
 /// `None` when there is none, or when it can't be used: each pane has to be
 /// in it once, since one left out could not be brought back.
-pub(super) fn read(path: &Path, window: &str, panes: &[&str]) -> Option<PanelState> {
+pub(super) fn read(path: &Path, window: &str, panes: &[&str]) -> Option<Saved> {
     let saved = all(path).remove(window)?;
-    let state: DockAreaState = serde_json::from_value(saved)
+    let saved: Saved = serde_json::from_value(saved)
         .inspect_err(|err| log::warn!("ignoring the saved layout of {window}: {err}"))
         .ok()?;
-    let usable = state.version == Some(VERSION) && holds_each_once(&state.center, panes);
-    usable.then_some(state.center)
+    let layout = &saved.layout;
+    let usable = layout.version == Some(VERSION) && holds_each_once(&layout.center, panes);
+    usable.then_some(saved)
 }
 
 /// Saves `window`'s arrangement, keeping those of the other windows.
@@ -46,14 +64,14 @@ pub(super) fn read(path: &Path, window: &str, panes: &[&str]) -> Option<PanelSta
 ///
 /// * `path` - The file.
 /// * `window` - The name to save it under.
-/// * `state` - The arrangement.
+/// * `layout` - The arrangement.
 ///
 /// # Errors
 ///
 /// Returns an error when the file can't be written.
-pub(super) fn write(path: &Path, window: &str, state: &DockAreaState) -> anyhow::Result<()> {
+pub(super) fn write(path: &Path, window: &str, layout: &Saved) -> anyhow::Result<()> {
     let mut saved = all(path);
-    saved.insert(window.to_string(), serde_json::to_value(state)?);
+    saved.insert(window.to_string(), serde_json::to_value(layout)?);
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)
             .with_context(|| format!("could not create {}", folder.display()))?;
@@ -117,12 +135,21 @@ mod tests {
         ])
     }
 
-    fn state(center: PanelState, version: usize) -> DockAreaState {
-        DockAreaState {
+    fn layout(center: PanelState, version: usize) -> Saved {
+        let layout = DockAreaState {
             version: Some(version),
             center,
             ..DockAreaState::default()
+        };
+        Saved {
+            layout,
+            width: None,
         }
+    }
+
+    /// Where the panes of `window` are, as the file has it.
+    fn center(file: &Scratch, window: &str, panes: &[&str]) -> Option<PanelState> {
+        read(&file.0, window, panes).map(|saved| saved.layout.center)
     }
 
     /// A file of its own for one test, gone when dropped.
@@ -148,25 +175,40 @@ mod tests {
         let file = Scratch::new("layouts-kept");
         let other = row([(pane("list"), 0.)]);
 
-        write(&file.0, "debugger", &state(arrangement(), VERSION)).expect("writes");
-        write(&file.0, "designer", &state(other.clone(), VERSION)).expect("writes");
+        write(&file.0, "debugger", &layout(arrangement(), VERSION)).expect("writes");
+        write(&file.0, "designer", &layout(other.clone(), VERSION)).expect("writes");
 
-        assert_eq!(read(&file.0, "debugger", PANES), Some(arrangement()));
-        assert_eq!(read(&file.0, "designer", &["list"]), Some(other));
-        assert_eq!(read(&file.0, "main", PANES), None);
+        assert_eq!(center(&file, "debugger", PANES), Some(arrangement()));
+        assert_eq!(center(&file, "designer", &["list"]), Some(other));
+        assert_eq!(center(&file, "main", PANES), None);
+    }
+
+    #[test]
+    fn a_width_is_kept_with_the_arrangement() {
+        let file = Scratch::new("layouts-width");
+        let mut saved = layout(arrangement(), VERSION);
+        saved.width = Some(512.);
+
+        write(&file.0, "main", &saved).expect("writes");
+        write(&file.0, "debugger", &layout(arrangement(), VERSION)).expect("writes");
+
+        let width = |window| read(&file.0, window, PANES).expect("usable").width;
+        assert_eq!(width("main"), Some(512.));
+        assert_eq!(width("debugger"), None);
+        assert_eq!(center(&file, "main", PANES), Some(arrangement()));
     }
 
     #[test]
     fn an_arrangement_of_another_version_or_other_panes_is_ignored() {
         let file = Scratch::new("layouts-old");
 
-        write(&file.0, "old", &state(arrangement(), VERSION + 1)).expect("writes");
-        write(&file.0, "now", &state(arrangement(), VERSION)).expect("writes");
+        write(&file.0, "old", &layout(arrangement(), VERSION + 1)).expect("writes");
+        write(&file.0, "now", &layout(arrangement(), VERSION)).expect("writes");
 
-        assert_eq!(read(&file.0, "old", PANES), None);
-        assert_eq!(read(&file.0, "now", &["graph", "code"]), None, "one extra");
+        assert_eq!(center(&file, "old", PANES), None);
+        assert_eq!(center(&file, "now", &["graph", "code"]), None, "one extra");
         assert_eq!(
-            read(&file.0, "now", &["graph", "code", "data", "output"]),
+            center(&file, "now", &["graph", "code", "data", "output"]),
             None,
             "one missing"
         );
@@ -175,13 +217,13 @@ mod tests {
     #[test]
     fn a_damaged_file_is_ignored_and_then_replaced() {
         let file = Scratch::new("layouts-damaged");
-        write(&file.0, "debugger", &state(arrangement(), VERSION)).expect("writes");
+        write(&file.0, "debugger", &layout(arrangement(), VERSION)).expect("writes");
         std::fs::write(&file.0, "{ not json").expect("writes");
 
-        assert_eq!(read(&file.0, "debugger", PANES), None);
+        assert_eq!(center(&file, "debugger", PANES), None);
 
-        write(&file.0, "debugger", &state(arrangement(), VERSION)).expect("writes");
-        assert_eq!(read(&file.0, "debugger", PANES), Some(arrangement()));
+        write(&file.0, "debugger", &layout(arrangement(), VERSION)).expect("writes");
+        assert_eq!(center(&file, "debugger", PANES), Some(arrangement()));
     }
 
     #[test]

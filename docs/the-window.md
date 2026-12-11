@@ -3,17 +3,19 @@
 ![jake's window with a table and a chart in the Transcript](images/window.png)
 
 From top to bottom, the window holds the toolbar, the Transcript, the Prompt
-Editor and the status bar. The Scope Panel or the Sources Panel can open on
-the right.
+Editor and the status bar. The Scope Panel, the Sources Panel and the Loaded
+Files Panel open on the right, where you can
+[arrange them](loaded-files-panel.md#arranging-the-panels).
 
 ## Toolbar
 
 The toolbar sits at the right end of the title bar. Its buttons, left to
 right, open a data file, export the Result, copy the Result as a format you
 pick, stop the running pipeline, clear the Transcript, show or hide the
-[Scope Panel](scope-panel.md) or the [Sources Panel](sources-panel.md),
-open the [Pipeline Designer](designer.md), open the [tutorial](#the-tutorial),
-switch between light and dark, and open the
+[Scope Panel](scope-panel.md), the [Sources Panel](sources-panel.md) or the
+[Loaded Files Panel](loaded-files-panel.md), open the
+[Pipeline Designer](designer.md), open the [tutorial](#the-tutorial), switch
+between light and dark, and open the
 [Settings dialog](settings-and-keys.md#settings).
 
 On Windows and Linux the title bar also holds the menus. jake's name opens

@@ -426,7 +426,7 @@ impl DesignerView {
             focus: cx.focus_handle(),
             script: None,
             palette,
-            docking: Docking::open(window, cx),
+            docking: Docking::open(docking::below_bars(window), window, cx),
             _subscriptions: vec![subscription],
         };
         window.focus(&designer.focus, cx);

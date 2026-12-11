@@ -13,13 +13,15 @@ use std::time::Duration;
 
 use gpui::assets::IconName;
 use gpui::component::dock::{
-    BasePanel, BasePanelView, DockArea, DockAreaState, DockEvent, DockLayout, DockSkin, Panel,
-    PanelControl, PanelEvent, PanelId, PanelInfo, PanelState, PanelStyle, panel_handle,
+    BasePanel, BasePanelView, DockArea, DockAreaState, DockEvent, DockLayout, DockPlacement,
+    DockSkin, PaneNode, PaneRef, Panel, PanelControl, PanelEvent, PanelId, PanelInfo, PanelState,
+    PanelStyle, panel_handle,
 };
 use gpui::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Axis, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, Size, Styled,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels, Render, Size, Styled,
     Subscription, Task, WeakEntity, Window, canvas, div, px,
 };
 
@@ -79,6 +81,24 @@ pub trait Docked: Render {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement;
+}
+
+/// What the panes tell the view they belong to.
+#[derive(Clone, Copy, Debug)]
+pub enum DockingEvent {
+    /// Nothing in the panes needs the keyboard: a pane took it, as when its
+    /// tab is clicked, or one that may have had it was hidden. A field in a
+    /// pane that takes it doesn't count. Comes again each time the panes are
+    /// drawn until something takes the keyboard from them.
+    KeyboardFree,
+}
+
+/// The room in `window` for panes that fill it, less a title bar, and a
+/// toolbar and status bar that are together about as tall.
+pub fn below_bars(window: &Window) -> Size<Pixels> {
+    let mut room = window.viewport_size();
+    room.height -= px(super::TITLE_BAR_HEIGHT * 2.);
+    room
 }
 
 /// A pane by itself in an arrangement.
@@ -277,7 +297,25 @@ struct PaneView<V: Docked> {
     pane: V::Pane,
     hidden: bool,
     focus: FocusHandle,
-    _view_changed: Subscription,
+    _view: Subscription,
+}
+
+impl<V: Docked> PaneView<V> {
+    fn new(
+        pane: V::Pane,
+        view: &Entity<V>,
+        docking: WeakEntity<Docking<V>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            view: view.downgrade(),
+            docking,
+            pane,
+            hidden: false,
+            focus: cx.focus_handle(),
+            _view: cx.observe(view, |_, _, cx| cx.notify()),
+        }
+    }
 }
 
 impl<V: Docked> EventEmitter<PanelEvent> for PaneView<V> {}
@@ -325,7 +363,15 @@ impl<V: Docked> BasePanel for PaneView<V> {
 
 impl<V: Docked> Panel for PaneView<V> {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The library's tab takes the keyboard when it is pressed, to move
+        // between tabs with the arrow keys, unless something in it has dealt
+        // with the press. So the name does, over all of the tab: the negative
+        // margin lets its padding cover the tab's own.
+        let reach = px(12.);
         div()
+            .m(-reach)
+            .p(reach)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .text_size(cx.global::<Look>().font_size * 0.86)
             .child(self.pane.name())
     }
@@ -344,13 +390,14 @@ impl<V: Docked> Panel for PaneView<V> {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> PopupMenu {
-        if !self.pane.hides() {
-            return menu;
-        }
         let (docking, pane) = (self.docking.clone(), self.pane);
-        menu.item(PopupMenuItem::new("Hide").on_click(move |_, window, cx| {
-            let _ = docking.update(cx, |docking, cx| docking.set_hidden(pane, true, window, cx));
-        }))
+        let menu = menu.when(pane.hides(), |menu| {
+            let docking = docking.clone();
+            menu.item(PopupMenuItem::new("Hide").on_click(move |_, window, cx| {
+                let _ = docking.update(cx, |docking, cx| docking.hide(pane, window, cx));
+            }))
+        });
+        menu.item(reset_item(docking))
     }
 }
 
@@ -365,46 +412,54 @@ pub struct Docking<V: Docked> {
     /// A `Cell` since it is measured while drawing, when nothing can borrow
     /// this mutably.
     room: Rc<Cell<Option<Size<Pixels>>>>,
+    /// The room they should have, for before they are drawn.
+    expected_room: Size<Pixels>,
+    /// How wide the person made the part of the window the panes are in,
+    /// where they don't fill it.
+    width: Option<Pixels>,
     /// Whether the arrangement changed since it was last saved.
     changed: bool,
     saving: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
+impl<V: Docked> EventEmitter<DockingEvent> for Docking<V> {}
+
 impl<V: Docked> Docking<V> {
     /// The panes of the view being made, arranged as they were last left.
     ///
     /// # Arguments
     ///
+    /// * `room` - About how much room they will have, such as
+    ///   [`below_bars`], to size them for before they are drawn.
     /// * `window` - The window they are in.
     /// * `cx` - The context of the view they belong to.
-    pub fn open(window: &mut Window, cx: &mut Context<V>) -> Entity<Self> {
+    pub fn open(room: Size<Pixels>, window: &mut Window, cx: &mut Context<V>) -> Entity<Self> {
         let view = cx.entity();
-        cx.new(|cx| Self::new(view, window, cx))
+        cx.new(|cx| Self::new(view, room, window, cx))
     }
 
-    fn new(view: Entity<V>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        view: Entity<V>,
+        room: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let docking = cx.weak_entity();
         let panes = V::Pane::ALL
             .iter()
-            .map(|pane| {
-                cx.new(|cx| PaneView {
-                    view: view.downgrade(),
-                    docking: docking.clone(),
-                    pane: *pane,
-                    hidden: false,
-                    focus: cx.focus_handle(),
-                    _view_changed: cx.observe(&view, |_, _, cx| cx.notify()),
-                })
-            })
+            .map(|pane| cx.new(|cx| PaneView::new(*pane, &view, docking.clone(), cx)))
             .collect();
         let (area, skin) = DockSkin::dock_area(V::WINDOW, Some(saved::VERSION), window, cx);
         // A pane on its own looks like one among tabs, and drags the same.
         skin.set_panel_style(PanelStyle::TabBar, cx);
         let subscriptions = vec![
             cx.subscribe(&area, |this: &mut Self, _, event, cx| {
-                if this.room.get().is_some() && matches!(event, DockEvent::LayoutChanged) {
-                    this.save_soon(cx);
+                if matches!(event, DockEvent::LayoutChanged) {
+                    if this.room.get().is_some() {
+                        this.save_soon(cx);
+                    }
+                    cx.notify();
                 }
             }),
             // A change made just before the window closes or jake quits is
@@ -419,46 +474,47 @@ impl<V: Docked> Docking<V> {
             area,
             panes,
             room: Rc::default(),
+            expected_room: room,
+            width: None,
             changed: false,
             saving: Task::ready(()),
             _subscriptions: subscriptions,
         };
         let keys: Vec<&str> = V::Pane::ALL.iter().map(|pane| pane.key()).collect();
         let saved = saved::path().and_then(|path| saved::read(&path, V::WINDOW, &keys));
-        let state = saved.unwrap_or_else(|| docking.starting_arrangement(window));
+        let state = match saved {
+            Some(saved) => {
+                docking.width = saved.width.map(px);
+                saved.layout.center
+            }
+            None => docking.starting_arrangement(),
+        };
         docking.arrange(state, window, cx);
         docking
     }
 
-    /// The room the panes have, or a guess before they are drawn.
-    fn room(&self, window: &Window) -> Size<Pixels> {
-        self.room.get().unwrap_or_else(|| {
-            let mut room = window.viewport_size();
-            // Less the title bar, and a toolbar and status bar that are
-            // together about as tall.
-            room.height -= px(super::TITLE_BAR_HEIGHT * 2.);
-            room
-        })
+    /// The room the panes have, or should have before they are drawn.
+    fn room(&self) -> Size<Pixels> {
+        self.room.get().unwrap_or(self.expected_room)
     }
 
     /// How the panes start, sized for the window.
-    fn starting_arrangement(&self, window: &Window) -> PanelState {
+    fn starting_arrangement(&self) -> PanelState {
         let mut state = V::arrangement();
-        fill(&mut state, self.room(window));
+        fill(&mut state, self.room());
         state
     }
 
-    /// Where the panes are now, or `None` before they have been on screen.
-    fn arrangement(&self, cx: &App) -> Option<DockAreaState> {
-        let room = self.room.get()?;
+    /// Where the panes are now.
+    fn arrangement(&self, cx: &App) -> DockAreaState {
         let mut state = self.area.read(cx).dump(cx);
-        fit(&mut state.center, room, Sharing::All);
-        Some(state)
+        fit(&mut state.center, self.room(), Sharing::All);
+        state
     }
 
     /// Puts the panes where `state` says.
     fn arrange(&mut self, mut state: PanelState, window: &mut Window, cx: &mut Context<Self>) {
-        fit(&mut state, self.room(window), Sharing::Shown);
+        fit(&mut state, self.room(), Sharing::Shown);
         let hidden = hidden_in(&state);
         for pane in &self.panes {
             pane.update(cx, |pane, cx| {
@@ -481,8 +537,46 @@ impl<V: Docked> Docking<V> {
     }
 
     /// Whether a pane is in the window, though another tab may cover it.
-    fn is_shown(&self, pane: V::Pane, cx: &App) -> bool {
+    pub fn is_shown(&self, pane: V::Pane, cx: &App) -> bool {
         self.pane(pane).is_some_and(|pane| !pane.read(cx).hidden)
+    }
+
+    /// Whether a pane is in the window with no tab over it.
+    pub fn is_in_front(&self, pane: V::Pane, cx: &App) -> bool {
+        let Some(id) = self.pane(pane).map(|view| PanelId::from(view.entity_id())) else {
+            return false;
+        };
+        let area = self.area.read(cx);
+        let tabs = area
+            .layout(DockPlacement::Center)
+            .and_then(|tree| tree.find_node(tree.find_panel_node(id)?))
+            .map(PaneNode::kind);
+        let Some(PaneRef::Tabs { panels, active_ix }) = tabs else {
+            return false;
+        };
+        let shown = |id: &&PanelId| area.panel(**id).is_some_and(|panel| panel.visible(cx));
+        // In place of a hidden one the dock shows the first that isn't.
+        let front = panels.get(active_ix).filter(shown);
+        front.or_else(|| panels.iter().find(shown)) == Some(&id)
+    }
+
+    /// Whether every pane is hidden.
+    pub fn is_empty(&self, cx: &App) -> bool {
+        self.panes.iter().all(|pane| pane.read(cx).hidden)
+    }
+
+    /// How wide the person made the part of the window the panes are in, or
+    /// `None` when they haven't.
+    pub fn width(&self) -> Option<Pixels> {
+        self.width
+    }
+
+    /// Takes the width the person gives the part of the window the panes
+    /// are in, and keeps it with the layout.
+    pub fn set_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        self.width = Some(width);
+        self.save_soon(cx);
+        cx.notify();
     }
 
     /// Shows a pane where it was last, over the tabs beside it.
@@ -501,7 +595,11 @@ impl<V: Docked> Docking<V> {
             .update(cx, |area, cx| area.select_panel(id, window, cx));
     }
 
-    /// Hides or shows a pane. A hidden one keeps its place for later.
+    /// Hides a pane, which keeps its place for later.
+    pub fn hide(&mut self, pane: V::Pane, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_hidden(pane, true, window, cx);
+    }
+
     fn set_hidden(
         &mut self,
         pane: V::Pane,
@@ -512,24 +610,31 @@ impl<V: Docked> Docking<V> {
         if self.is_shown(pane, cx) != hidden || (hidden && !pane.hides()) {
             return;
         }
-        let Some(mut state) = self.arrangement(cx) else {
-            return;
-        };
+        let mut state = self.arrangement(cx);
         set_hidden(&mut state.center, pane.key(), hidden);
         // A pane that fills the window would cover the one shown, or leave
         // the window empty when it is the one hidden.
         self.area
             .update(cx, |area, cx| area.set_zoomed_out(window, cx));
         self.arrange(state.center, window, cx);
+        if hidden {
+            cx.emit(DockingEvent::KeyboardFree);
+        }
         self.save_soon(cx);
         cx.notify();
     }
 
-    /// Puts every pane back where it starts.
+    /// Puts every pane back where it starts. One that starts hidden stays
+    /// if it is showing.
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.area
             .update(cx, |area, cx| area.set_zoomed_out(window, cx));
-        self.arrange(self.starting_arrangement(window), window, cx);
+        self.width = None;
+        let mut state = self.starting_arrangement();
+        for &pane in V::Pane::ALL.iter().filter(|pane| self.is_shown(**pane, cx)) {
+            set_hidden(&mut state, pane.key(), false);
+        }
+        self.arrange(state, window, cx);
         self.save_soon(cx);
         cx.notify();
     }
@@ -543,13 +648,14 @@ impl<V: Docked> Docking<V> {
     }
 
     fn save(&mut self, cx: &App) {
-        if !std::mem::take(&mut self.changed) {
+        if self.room.get().is_none() || !std::mem::take(&mut self.changed) {
             return;
         }
-        let Some(state) = self.arrangement(cx) else {
-            return;
+        let layout = saved::Saved {
+            layout: self.arrangement(cx),
+            width: self.width.map(f32::from),
         };
-        let saved = saved::path().map(|path| saved::write(&path, V::WINDOW, &state));
+        let saved = saved::path().map(|path| saved::write(&path, V::WINDOW, &layout));
         if let Some(Err(err)) = saved {
             log::error!("could not save where the panes are: {err:#}");
         }
@@ -557,7 +663,17 @@ impl<V: Docked> Docking<V> {
 }
 
 impl<V: Docked> Render for Docking<V> {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Checked on every draw, as `on_focus` compares one frame with the
+        // next. A view that takes the keyboard back from a pane loses it again
+        // if the pane takes it twice before the next frame, and that is no
+        // change from one to the other.
+        let mut panes = self.panes.iter().map(|pane| &pane.read(cx).focus);
+        if self.area.focus_handle(cx).is_focused(window)
+            || panes.any(|focus| focus.is_focused(window))
+        {
+            cx.emit(DockingEvent::KeyboardFree);
+        }
         let room = self.room.clone();
         let measure = canvas(
             move |bounds, _, _| room.set(Some(bounds.size)),
@@ -592,20 +708,21 @@ pub fn panes_button<V: Docked>(docking: &Entity<Docking<V>>) -> impl IntoElement
                 menu.item(PopupMenuItem::new(pane.name()).checked(shown).on_click(
                     move |_, window, cx| {
                         let _ = docking.update(cx, |docking, cx| match shown {
-                            true => docking.set_hidden(pane, true, window, cx),
+                            true => docking.hide(pane, window, cx),
                             false => docking.show(pane, window, cx),
                         });
                     },
                 ))
             });
-            let docking = docking.clone();
-            menu.separator()
-                .item(
-                    PopupMenuItem::new("Reset Layout").on_click(move |_, window, cx| {
-                        let _ = docking.update(cx, |docking, cx| docking.reset(window, cx));
-                    }),
-                )
+            menu.separator().item(reset_item(docking.clone()))
         })
+}
+
+/// The menu item that puts a window's panes back where they start.
+fn reset_item<V: Docked>(docking: WeakEntity<Docking<V>>) -> PopupMenuItem {
+    PopupMenuItem::new("Reset Layout").on_click(move |_, window, cx| {
+        let _ = docking.update(cx, |docking, cx| docking.reset(window, cx));
+    })
 }
 
 #[cfg(test)]
@@ -709,5 +826,120 @@ mod tests {
         fill(&mut state, gpui::size(px(1000.), px(700.)));
 
         assert_eq!(sizes(&state), [px(400.), px(900.)]);
+    }
+}
+
+/// Tests that draw a window, which need gpui's test platform.
+#[cfg(all(test, feature = "snapshot"))]
+mod window_tests {
+    use gpui::{Modifiers, TestAppContext, point};
+
+    use super::*;
+    use crate::settings::Settings;
+    use crate::ui::MonoFonts;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Part {
+        List,
+        Text,
+    }
+
+    impl Pane for Part {
+        const ALL: &'static [Self] = &[Self::List, Self::Text];
+
+        fn key(self) -> &'static str {
+            match self {
+                Self::List => "list",
+                Self::Text => "text",
+            }
+        }
+
+        fn name(self) -> &'static str {
+            self.key()
+        }
+    }
+
+    /// A view whose panes all start hidden, and which takes the keyboard
+    /// when they leave it free.
+    struct Parts {
+        docking: Entity<Docking<Self>>,
+        focus: FocusHandle,
+        _freed: Subscription,
+    }
+
+    impl Parts {
+        fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+            let docking = Docking::open(below_bars(window), window, cx);
+            let freed =
+                cx.subscribe_in(&docking, window, |this, _, event, window, cx| match event {
+                    DockingEvent::KeyboardFree => this.focus.focus(window, cx),
+                });
+            Self {
+                docking,
+                focus: cx.focus_handle(),
+                _freed: freed,
+            }
+        }
+    }
+
+    impl Docked for Parts {
+        type Pane = Part;
+
+        const WINDOW: &'static str = "test";
+
+        fn arrangement() -> PanelState {
+            hidden(column([(pane("list"), 0.), (pane("text"), 0.)]))
+        }
+
+        fn render_pane(&mut self, _: Part, _: &mut Window, _: &mut Context<Self>) -> AnyElement {
+            div().size_full().into_any_element()
+        }
+    }
+
+    impl Render for Parts {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.docking.clone()
+        }
+    }
+
+    #[gpui::test]
+    fn panes_show_before_they_were_drawn_and_hand_back_the_keyboard(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui::init(cx);
+            let look = Look::new(&Settings::default(), true, &MonoFonts::new("", &[]));
+            cx.set_global(look);
+        });
+        let (parts, cx) = cx.add_window_view(Parts::new);
+        let docking = cx.read(|cx| parts.read(cx).docking.clone());
+        // A window without the keyboard never says where in it the focus is.
+        cx.update(|window, _| window.activate_window());
+        assert!(cx.read(|cx| docking.read(cx).is_empty(cx)));
+
+        cx.update(|window, cx| {
+            docking.update(cx, |docking, cx| docking.show(Part::Text, window, cx));
+        });
+        cx.run_until_parked();
+
+        let in_front = |part| cx.read(|cx| docking.read(cx).is_in_front(part, cx));
+        assert!(in_front(Part::Text) && !in_front(Part::List));
+        let has_keyboard = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| parts.read(cx).focus.is_focused(window))
+        };
+        assert!(!has_keyboard(cx));
+
+        cx.simulate_click(point(px(200.), px(200.)), Modifiers::none());
+        cx.run_until_parked();
+
+        assert!(has_keyboard(cx));
+
+        cx.update(|window, cx| {
+            // As a field in the pane would have it.
+            cx.focus_handle().focus(window, cx);
+            docking.update(cx, |docking, cx| docking.hide(Part::Text, window, cx));
+        });
+        cx.run_until_parked();
+
+        assert!(cx.read(|cx| docking.read(cx).is_empty(cx)));
+        assert!(has_keyboard(cx));
     }
 }

@@ -22,6 +22,7 @@ pub mod icon;
 pub mod join;
 pub mod launch;
 pub mod live;
+pub mod loaded;
 pub mod model;
 pub mod notebook;
 pub mod origin;

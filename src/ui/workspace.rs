@@ -32,6 +32,7 @@ use super::editor::{PromptEditor, PromptEvent, highlight_lines};
 use super::effects::EffectsView;
 use super::inspector::{StageStrip, StripEvent, StripMode};
 use super::join::JoinView;
+use super::side::SidePane;
 use super::table::{TableEvent, TableView};
 use super::terminal::{TerminalEvent, TerminalView};
 use super::text::{TextEvent, TextKind, TextView};
@@ -64,9 +65,8 @@ mod live;
 mod notebook;
 mod rewind;
 mod save_png;
-mod scope_panel;
 mod settings_dialog;
-mod sources_panel;
+mod side_panels;
 mod tutorial;
 
 /// Height of the status bar.
@@ -75,6 +75,24 @@ const STATUS_BAR_HEIGHT: f32 = 28.;
 const GUTTER: f32 = 24.;
 /// Vertical space a terminal block and its Entry take beyond the grid.
 const TERMINAL_CHROME: f32 = 32.;
+/// The toolbar's buttons for the panels beside the Transcript.
+const PANEL_BUTTONS: [(SidePane, IconName, &str); 3] = [
+    (
+        SidePane::Scope,
+        IconName::PanelRight,
+        "Show the Session's variables and environment",
+    ),
+    (
+        SidePane::Sources,
+        IconName::Database,
+        "Show the data files, databases and dataframes at hand",
+    ),
+    (
+        SidePane::Loaded,
+        IconName::FileCode,
+        "Show the files Nushell has loaded, and their source",
+    ),
+];
 /// How long typing pauses before the pipeline being typed is previewed.
 const ANALYSIS_DELAY: Duration = Duration::from_millis(250);
 
@@ -388,10 +406,8 @@ pub struct Workspace {
     /// The Entry the Session was rewound to before, until an Entry runs or
     /// the rewind is undone.
     rewound_to: Option<EntryId>,
-    /// The open Scope Panel.
-    scope: Option<scope_panel::OpenScope>,
-    /// The Sources Panel, while it is open.
-    sources: Option<sources_panel::OpenSources>,
+    /// The panels beside the Transcript.
+    side: side_panels::Side,
     /// The tutorial and its window, which may have closed since.
     tutorial: Option<(gpui::AnyWindowHandle, gpui::WeakEntity<TutorialView>)>,
     /// The open Command Search.
@@ -503,8 +519,7 @@ impl Workspace {
             editing: None,
             notebook: notebook::NotebookFile::default(),
             rewound_to: None,
-            scope: None,
-            sources: None,
+            side: side_panels::Side::new(window, cx),
             tutorial: None,
             command_search: None,
             #[cfg(not(target_os = "macos"))]
@@ -616,8 +631,7 @@ impl Workspace {
                 let (entry, status) = (finished.entry, finished.status);
                 self.close_asks(entry, window, cx);
                 self.on_finished(*finished, cx);
-                self.refresh_scope(cx);
-                self.refresh_sources(cx);
+                self.refresh_panels(cx);
                 // Sent from here, where the Session it finished on is known
                 // and nothing is idle in between.
                 self.after_rerun(entry, status, cx);
@@ -647,8 +661,7 @@ impl Workspace {
         self.nu_version = ready.nu_version.into();
         self.phase = Phase::Idle;
         self.set_snapshot(ready.snapshot, cx);
-        self.refresh_scope(cx);
-        self.refresh_sources(cx);
+        self.refresh_panels(cx);
         let history = ready.history;
         self.editor
             .update(cx, |editor, _| editor.set_history(history));
@@ -2074,14 +2087,10 @@ impl Workspace {
         let cap = (viewport * self.settings.block_max_height).max(look.line_height() * 4.);
         // The grid is what fits inside a terminal block: the gutters, the
         // block's padding and rail, and room for the scrollbar.
-        let panel = if self.scope.is_some() {
-            px(super::scope::WIDTH)
-        } else if self.sources.is_some() {
-            px(super::sources::WIDTH)
-        } else {
-            px(0.)
-        };
-        let cols = ((size.width - panel - px(GUTTER * 2. + 36.)) / look.cell_width).floor();
+        let side = self.side.panels().read(cx).width(window, cx);
+        let cols = ((size.width - side.unwrap_or_default() - px(GUTTER * 2. + 36.))
+            / look.cell_width)
+            .floor();
         // A full-screen program's block, with its padding and the Entry's,
         // fits the transcript whole.
         let rows = ((viewport - px(TERMINAL_CHROME)) / look.line_height()).floor();
@@ -2582,6 +2591,16 @@ impl Workspace {
         let palette = &look.palette;
         let running = self.running();
         let dark = palette.dark;
+        let panels = self.side.panels().read(cx);
+        let panel_buttons = PANEL_BUTTONS.map(|(pane, icon, tooltip)| {
+            icon_button(tooltip, icon)
+                .small()
+                .selected(panels.is_in_front(pane, cx))
+                .tooltip(tooltip)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.toggle_panel(pane, window, cx)),
+                )
+        });
         TitleBar::new()
             .h(px(super::TITLE_BAR_HEIGHT))
             .child(
@@ -2670,24 +2689,7 @@ impl Workspace {
                             ),
                     )
                     .child(div().w(px(1.)).h(px(18.)).mx_1().bg(palette.border))
-                    .child(
-                        icon_button("scope", IconName::PanelRight)
-                            .small()
-                            .selected(self.scope.is_some())
-                            .tooltip("Show the Session's variables and environment")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_scope(window, cx)),
-                            ),
-                    )
-                    .child(
-                        icon_button("sources", IconName::Database)
-                            .small()
-                            .selected(self.sources.is_some())
-                            .tooltip("Show the data files, databases and dataframes at hand")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_sources(window, cx)),
-                            ),
-                    )
+                    .children(panel_buttons)
                     .child(
                         icon_button("designer", IconName::Waypoints)
                             .small()
@@ -2932,6 +2934,8 @@ fn format_duration(duration: Duration) -> String {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.track_viewport(window, cx);
+        let side = self.side.panels();
+        let side = side.read(cx).width(window, cx).map(|_| side.clone());
         let look = cx.global::<Look>().clone();
         let palette = &look.palette;
         div()
@@ -3007,7 +3011,7 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &actions::RerunAll, _, cx| this.rerun_all(cx)))
             .on_action(cx.listener(|this, _: &actions::ToggleScope, window, cx| {
-                this.toggle_scope(window, cx)
+                this.toggle_panel(SidePane::Scope, window, cx)
             }))
             .on_action(cx.listener(|this, _: &actions::OpenDesigner, window, cx| {
                 this.open_designer(window, cx)
@@ -3016,7 +3020,10 @@ impl Render for Workspace {
                 this.open_tutorial(window, cx)
             }))
             .on_action(cx.listener(|this, _: &actions::ToggleSources, window, cx| {
-                this.toggle_sources(window, cx)
+                this.toggle_panel(SidePane::Sources, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::ToggleLoaded, window, cx| {
+                this.toggle_panel(SidePane::Loaded, window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &actions::SearchCommands, window, cx| {
@@ -3192,8 +3199,7 @@ impl Render for Workspace {
                             )
                             .child(self.render_prompt(window, cx)),
                     )
-                    .children(self.scope.as_ref().map(scope_panel::OpenScope::panel))
-                    .children(self.sources.as_ref().map(sources_panel::OpenSources::panel)),
+                    .children(side),
             )
             .child(self.render_status(cx))
             .children(self.render_command_search(cx))

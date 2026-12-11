@@ -41,6 +41,8 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
   environment.
 - [The Sources Panel](sources-panel.md): data files, SQLite tables, `stor`
   and dataframes, and the code that opens them.
+- [The Loaded Files Panel](loaded-files-panel.md): the config files, modules
+  and Entries Nushell has loaded, their source, and how to arrange the panels.
 - [Help while typing](help-while-typing.md): Signature Help, Column Completion,
   parse errors and Command Search.
 - [Copying and saving](copying-and-saving.md): the clipboard, Copy As,

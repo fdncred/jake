@@ -104,6 +104,17 @@ database and dataframes held in variables. A click inserts the code that opens
 one.
 _Avoid_: Data explorer, schema tree, database browser
 
+**Loaded File**:
+Source nushell has parsed and keeps in the Session: a config file, script or
+module, an Entry, or a module of the standard library. One that changed on
+disk and was loaded again is two Loaded Files.
+_Avoid_: cached file, source file
+
+**Loaded Files Panel**:
+A panel beside the Transcript listing the Session's Loaded Files, as `view
+files` does. A click shows one's source in the Code Pane, to read.
+_Avoid_: inspector, file browser, editor
+
 **Tutorial**:
 The lessons that teach jake and Nushell together, in a window beside jake's.
 A click on a lesson's code puts it in the Prompt Editor.
@@ -317,7 +328,8 @@ _Avoid_: flow editor, node graph
 
 **Pane**:
 A part of a window the user can move, resize, hide or zoom, such as the
-designer's Stage or the debugger's Variables. Each has a tab with its name.
+designer's Stage, the debugger's Variables or the Scope Panel. Each has a tab
+with its name. The Transcript and the Prompt Editor are not Panes.
 _Avoid_: dock, widget, view
 
 **Layout**:
