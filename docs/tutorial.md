@@ -576,7 +576,7 @@ until the table's pipeline comes back, and press Enter. Now one window has
 the tax at 20% and the other at 10%, and a variable you change in one stays
 the same in the other. Close the second window when you're done.
 
-To keep your work, press cmd-shift-s to save the Transcript as a notebook.
+To keep your work, press cmd-s to save the Transcript as a notebook.
 Then press cmd-shift-o and pick the file to see it come back. Opening it runs
 nothing until you ask.
 

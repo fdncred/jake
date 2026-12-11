@@ -120,8 +120,8 @@ Editor.
 | cmd-k, ctrl-l | Clear the Transcript |
 | cmd-o | Open data file |
 | cmd-e | Export result |
-| cmd-s | Save transcript |
-| cmd-shift-s | Save notebook |
+| cmd-s | Save the Transcript to its notebook |
+| cmd-shift-s | Save it as another notebook |
 | cmd-shift-o | Open notebook |
 | cmd-shift-c | Copy result as text |
 | cmd-shift-x | Expand or collapse the last Block |
@@ -135,7 +135,7 @@ Editor.
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
 | cmd-l (ctrl-shift-l off macOS) | Focus the Prompt Editor |
-| cmd-shift-r | Restart Nushell |
+| cmd-shift-r | Restart Nushell, loading everything |
 
 While a Terminal Block has focus, keys go to its program instead. See
 [Programs in a terminal](terminals.md#while-it-runs).

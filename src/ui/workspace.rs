@@ -383,6 +383,8 @@ pub struct Workspace {
     reruns: notebook::Reruns,
     /// The Entry being edited where it stands.
     editing: Option<notebook::Editing>,
+    /// The notebook file the Transcript is kept in.
+    notebook: notebook::NotebookFile,
     /// The Entry the Session was rewound to before, until an Entry runs or
     /// the rewind is undone.
     rewound_to: Option<EntryId>,
@@ -499,6 +501,7 @@ impl Workspace {
             pending_join: None,
             reruns: notebook::Reruns::default(),
             editing: None,
+            notebook: notebook::NotebookFile::default(),
             rewound_to: None,
             scope: None,
             sources: None,
@@ -1849,13 +1852,15 @@ impl Workspace {
     }
 
     /// Empties the Transcript, forgetting a result picked to compare or
-    /// join.
+    /// join, and the notebook it was kept in, so that saving what comes next
+    /// doesn't replace what was cleared.
     fn clear_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_reruns(window, cx);
         self.entries.clear();
         self.selected_table = None;
         self.comparing = None;
         self.joining = None;
+        self.notebook.forget();
         self.list.reset(0);
         cx.notify();
     }
@@ -2249,8 +2254,14 @@ impl Workspace {
         .detach();
     }
 
-    /// Saves the Transcript as plain text at `path`.
-    fn save_transcript_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Writes the Transcript as plain text at `path`.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Where to write it.
+    /// * `window` - The window, for the notification.
+    /// * `cx` - The view's context.
+    pub fn export_text_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.transcript_text(cx);
         self.write_in_background(path, move || Ok(text), window, cx);
     }
@@ -2577,14 +2588,30 @@ impl Workspace {
                     .child(app_title(&look))
                     .children(self.menu_bar_element())
                     .child(
+                        // No width of its own, only what is left over: the
+                        // title bar is as wide as what it holds, so a long
+                        // path would push the buttons off the window.
                         div()
-                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .flex_1()
+                            .w_0()
                             .text_size(look.font_size * 0.85)
-                            .text_color(palette.muted)
-                            .mono_text(&look)
                             .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(self.cwd.clone()),
+                            .children(
+                                self.notebook
+                                    .name()
+                                    .map(|name| div().min_w_0().text_ellipsis().child(name)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_color(palette.muted)
+                                    .mono_text(&look)
+                                    .text_ellipsis()
+                                    .child(self.cwd.clone()),
+                            ),
                     ),
             )
             .child(
@@ -2950,17 +2977,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::SavePng, window, cx| {
                 this.ask_for_new_path("result.png", window, cx, Self::save_png_to)
             }))
-            .on_action(
-                cx.listener(|this, _: &actions::SaveTranscript, window, cx| {
-                    this.ask_for_new_path("transcript.txt", window, cx, Self::save_transcript_to)
-                }),
-            )
             .on_action(cx.listener(|this, _: &actions::OpenNotebook, window, cx| {
                 this.open_notebook(window, cx)
             }))
             .on_action(cx.listener(|this, _: &actions::SaveNotebook, window, cx| {
-                let name = format!("transcript.{}", crate::notebook::EXTENSION);
-                this.ask_for_new_path(&name, window, cx, Self::save_notebook_to)
+                this.save_notebook(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::SaveNotebookAs, window, cx| {
+                    this.save_notebook_as(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::ExportText, window, cx| {
+                this.ask_for_new_path("transcript.txt", window, cx, Self::export_text_to)
             }))
             .on_action(cx.listener(|this, _: &actions::ExportScript, window, cx| {
                 this.ask_for_new_path("transcript.nu", window, cx, Self::export_script_to)

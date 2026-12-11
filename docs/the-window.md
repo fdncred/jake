@@ -133,20 +133,22 @@ restart as `nu -n` or `nu -n --no-std-lib`, those flags follow the version.
 
 ## Restarting
 
-**Session > Restart Nushell** (cmd-shift-r) replaces the Session with a fresh
-one, loading your config again. Two more items start the new Session as `nu`
-would with flags:
+**Session > Restart...** replaces the Session with a fresh one, started as
+`nu` would be with the flags you pick:
 
-- **Restart Nushell as nu -n** skips registered plugins, the default prompts,
+- **Restart Default** (cmd-shift-r) loads everything, your config included,
+  whatever the Session before it skipped.
+- **Restart -n** skips registered plugins, the default prompts,
   `default_env.nu`, `env.nu`, `default_config.nu`, `config.nu` and autoload
   files. The standard library still loads.
-- **Restart Nushell as nu -n --no-std-lib** skips the standard library too, so
+- **Restart -n --no-std-lib** skips the standard library too, so
   `use std/...` fails.
 
-Either way the prompt is the plain one `nu -n` shows, the directory on the left
-and the date and time on the right, until you set your own.
+With either of the last two, the prompt is the plain one `nu -n` shows, the
+directory on the left and the date and time on the right, until you set your
+own.
 
-Restart Nushell always loads everything again. The Transcript stays, and an
-Entry that was still running is marked interrupted. A command that never
-checks for interrupts can't be stopped. Restart leaves it running in the
-background, since jake can't end the thread it runs on.
+The Transcript stays, and an Entry that was still running is marked
+interrupted. A command that never checks for interrupts can't be stopped.
+Restart leaves it running in the background, since jake can't end the thread
+it runs on.

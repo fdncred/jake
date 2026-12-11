@@ -39,10 +39,11 @@ cmd-shift-c copies it as table text.
   way. `jake --help` lists what the command line takes.
 - **File > Export Result As** (cmd-e) writes the Result with `save`, in the
   format the file's extension names. A `.png` name saves a Picture instead.
-- **File > Save Transcript As** (cmd-s) writes the whole Transcript as text.
-- **File > Save Notebook As**, **Open Notebook** and the two **Export as**
-  items save the Transcript as a notebook, a script or Markdown. See
-  [Notebooks](notebooks.md).
+- **File > Save Notebook** (cmd-s) saves the whole Transcript as a notebook,
+  which **Open Notebook** brings back. See
+  [Saving and opening](notebooks.md#saving-and-opening).
+- **File > Export Transcript As** writes it as plain text, Markdown or a
+  Nushell script. See [Exporting](notebooks.md#exporting).
 
 ## Pictures
 

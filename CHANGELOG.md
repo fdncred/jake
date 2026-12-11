@@ -7,10 +7,14 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 ### Changed
 
 - A new Settings dialog. Settings are on six pages in a sidebar, each with a line on what it does, and a search finds one by name or description. The theme, text size and font are in it too, and each page can be set back to its defaults. **Settings > Open Settings** (cmd-,) opens it, as does the toolbar button. In the dark theme, dropdown and right-click menus now have the same background as the rest of jake. See [Settings](https://github.com/fdncred/jake/blob/main/docs/settings-and-keys.md#settings).
+- cmd-s now saves the Transcript as a notebook, which jake can open again. It used to write plain text. The first save asks for a name, and later ones write to the same file, as they do for a notebook you opened. The title bar shows the file's name, and clearing the Transcript lets go of it. cmd-shift-s saves to another file. See [Saving and opening](https://github.com/fdncred/jake/blob/main/docs/notebooks.md#saving-and-opening).
+- **File > Export Transcript As** holds the formats jake can't open again: plain text, which was **Save Transcript As**, Markdown and a Nushell script.
+- The three ways to restart Nushell are together under **Session > Restart...**.
 
 ### Fixed
 
-- After **Restart Nushell as nu -n**, with or without `--no-std-lib`, the prompt showed the full path of the directory, uncolored, and nothing on the right. It now matches `nu -n`: the directory with your home directory as `~`, and the date and time on the right, in the same colors. A prompt your config leaves unset or that fails to render falls back to the same.
+- A long directory path pushed the toolbar's buttons off a small window. The path is now cut short instead.
+- After restarting Nushell as `nu -n`, with or without `--no-std-lib`, the prompt showed the full path of the directory, uncolored, and nothing on the right. It now matches `nu -n`: the directory with your home directory as `~`, and the date and time on the right, in the same colors. A prompt your config leaves unset or that fails to render falls back to the same.
 
 ## [0.3.0] - 2026-12-10
 

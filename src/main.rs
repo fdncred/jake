@@ -529,9 +529,9 @@ mod snapshot {
             std::env::var_os("JAKE_SNAPSHOT_CLIPBOARD").map(|_| cx.read_from_clipboard());
         // With `JAKE_SNAPSHOT_OPEN=file.jakenb`, that notebook is opened
         // before the first line runs; with `JAKE_SNAPSHOT_SAVE`, the
-        // Transcript is saved as a notebook, script or Markdown, or its last
-        // Block as PNG, as the path's extension says, before the picture is
-        // taken.
+        // Transcript is saved as a notebook, script, Markdown or text, or
+        // its last Block as PNG, as the path's extension says, before the
+        // picture is taken.
         let mut open = std::env::var_os("JAKE_SNAPSHOT_OPEN").map(PathBuf::from);
         let save = std::env::var_os("JAKE_SNAPSHOT_SAVE").map(PathBuf::from);
         cx.spawn(async move |cx| {
@@ -601,6 +601,7 @@ mod snapshot {
                         match path.extension().and_then(|extension| extension.to_str()) {
                             Some("nu") => workspace.export_script_to(path, window, cx),
                             Some("md") => workspace.export_markdown_to(path, window, cx),
+                            Some("txt") => workspace.export_text_to(path, window, cx),
                             Some("png") => workspace.save_png_to(path, window, cx),
                             Some(_) | None => workspace.save_notebook_to(path, window, cx),
                         }

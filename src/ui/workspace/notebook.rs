@@ -3,7 +3,7 @@
 //! and exported.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use gpui::component::notification::Notification;
 use gpui::component::{Sizable as _, WindowExt as _};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement,
-    PathPromptOptions, Styled, Subscription, Window, div,
+    PathPromptOptions, SharedString, Styled, Subscription, Window, div,
 };
 use nu_protocol::Value;
 use nu_protocol::engine::StateWorkingSet;
@@ -95,6 +95,55 @@ pub(super) struct Reruns {
     queue: VecDeque<EntryId>,
     /// The Entry whose edit they run again for.
     edited: Option<EntryId>,
+}
+
+/// The notebook file the Transcript is kept in.
+#[derive(Debug, Default)]
+pub(super) struct NotebookFile {
+    /// Where **Save Notebook** writes: the file last saved to or opened.
+    path: Option<PathBuf>,
+    /// Closes when the last save ends. The next one waits for that, so a
+    /// slow save can't land on top of a newer one.
+    saving: Option<async_channel::Receiver<()>>,
+}
+
+impl NotebookFile {
+    /// The file's name, to show in the title bar.
+    pub(super) fn name(&self) -> Option<SharedString> {
+        let name = self.path.as_ref()?.file_name()?;
+        Some(name.to_string_lossy().into_owned().into())
+    }
+
+    /// Goes back to having no file, for a Transcript that starts over.
+    pub(super) fn forget(&mut self) {
+        self.path = None;
+    }
+
+    /// Makes `path` the file as a save to it starts, and returns the one
+    /// before. Waiting for the save to end instead would bring the file back
+    /// when the Transcript is cleared in between.
+    fn save_started(&mut self, path: &Path) -> Option<PathBuf> {
+        self.path.replace(path.to_path_buf())
+    }
+
+    /// Goes back to the file `before` a save to `path` that failed, unless
+    /// the Transcript has been cleared or kept elsewhere since.
+    fn save_failed(&mut self, path: &Path, before: Option<PathBuf>) {
+        if self.path.as_deref() == Some(path) {
+            self.path = before;
+        }
+    }
+}
+
+/// Builds text with `make` and writes it to `path`, which it returns. A
+/// file already there is untouched when `make` fails.
+fn write_text(
+    path: PathBuf,
+    make: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<PathBuf> {
+    let text = make()?;
+    std::fs::write(&path, text).with_context(|| format!("could not write {}", path.display()))?;
+    Ok(path)
 }
 
 /// A Block as a notebook, Markdown or an agent keeps it, read on the UI
@@ -569,10 +618,12 @@ impl Workspace {
     /// Shows a notification for how a file task ended.
     pub(super) fn report_saved(result: anyhow::Result<PathBuf>, window: &mut Window, cx: &mut App) {
         match result {
-            Ok(path) => window.push_notification(
-                Notification::success(format!("Saved {}", path.display())),
-                cx,
-            ),
+            Ok(path) => {
+                let saved = SharedString::from(format!("Saved {}", path.display()));
+                // Its own id, so saving one file again replaces the notice.
+                window
+                    .push_notification(Notification::success(saved.clone()).id1::<Self>(saved), cx);
+            }
             Err(err) => window.push_notification(Notification::error(format!("{err:#}")), cx),
         }
     }
@@ -586,12 +637,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let task = cx.background_spawn(async move {
-            let text = make()?;
-            std::fs::write(&path, text)
-                .with_context(|| format!("could not write {}", path.display()))?;
-            Ok(path)
-        });
+        let task = cx.background_spawn(async move { write_text(path, make) });
         cx.spawn_in(window, async move |_, cx| {
             let result = task.await;
             let _ = cx.update(|window, cx| Self::report_saved(result, window, cx));
@@ -599,7 +645,28 @@ impl Workspace {
         .detach();
     }
 
-    /// Saves the Transcript as a notebook at `path`.
+    /// Saves the Transcript to its notebook file, asking for one first when
+    /// it has none.
+    pub(super) fn save_notebook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.notebook.path.clone() {
+            Some(path) => self.save_notebook_to(path, window, cx),
+            None => self.save_notebook_as(window, cx),
+        }
+    }
+
+    /// Asks for a notebook file, suggesting the one it has, then saves the
+    /// Transcript there.
+    pub(super) fn save_notebook_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let suggested = self
+            .notebook
+            .path
+            .clone()
+            .unwrap_or_else(|| format!("transcript.{}", notebook::EXTENSION).into());
+        self.ask_for_new_path(suggested, window, cx, Self::save_notebook_to);
+    }
+
+    /// Saves the Transcript as a notebook at `path`, which becomes the file
+    /// **Save Notebook** writes to.
     ///
     /// # Arguments
     ///
@@ -611,24 +678,44 @@ impl Workspace {
             return;
         };
         let kept = self.kept(cx);
-        self.write_in_background(
-            path,
-            move || {
-                let entries = kept
-                    .into_iter()
-                    .map(|(source, blocks)| SavedEntry {
-                        source,
-                        outputs: blocks
-                            .into_iter()
-                            .map(|kept| kept.into_output(&snapshot))
-                            .collect(),
-                    })
-                    .collect();
-                Ok(Notebook::new(entries).to_json()?)
-            },
-            window,
-            cx,
-        );
+        let make = move || {
+            let entries = kept
+                .into_iter()
+                .map(|(source, blocks)| SavedEntry {
+                    source,
+                    outputs: blocks
+                        .into_iter()
+                        .map(|kept| kept.into_output(&snapshot))
+                        .collect(),
+                })
+                .collect();
+            Ok(Notebook::new(entries).to_json()?)
+        };
+        let before = self.notebook.save_started(&path);
+        let (done, saving) = async_channel::bounded::<()>(1);
+        let earlier = self.notebook.saving.replace(saving);
+        let to = path.clone();
+        let task = cx.background_spawn(async move {
+            if let Some(earlier) = earlier {
+                // Nothing is sent: the wait ends when the save drops `done`.
+                let _ = earlier.recv().await;
+            }
+            let result = write_text(to, make);
+            drop(done);
+            result
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if result.is_err() {
+                    this.notebook.save_failed(&path, before);
+                }
+                Self::report_saved(result, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Writes the Entries' sources as a Nushell script at `path`.
@@ -682,7 +769,7 @@ impl Workspace {
     }
 
     /// Replaces the Transcript with the notebook at `path`, showing what it
-    /// saved without running anything.
+    /// saved without running anything. **Save Notebook** then writes there.
     ///
     /// # Arguments
     ///
@@ -698,11 +785,17 @@ impl Workspace {
         let Some(snapshot) = self.started(window, cx) else {
             return;
         };
-        let task = cx.background_spawn(async move { read_notebook(&path, &snapshot) });
+        let from = path.clone();
+        let task = cx.background_spawn(async move { read_notebook(&from, &snapshot) });
         cx.spawn_in(window, async move |this, cx| {
             let opened = task.await;
             let _ = this.update_in(cx, |this, window, cx| match opened {
-                Ok(entries) => this.show_notebook(entries, window, cx),
+                Ok(entries) => {
+                    this.show_notebook(entries, window, cx);
+                    // After the Transcript it replaced was cleared, which
+                    // forgets the file.
+                    this.notebook.path = Some(path);
+                }
                 Err(err) => {
                     window.push_notification(Notification::error(format!("{err:#}")), cx);
                 }
@@ -746,15 +839,28 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Asks for a file to write, suggesting `name`, then hands it to `then`.
+    /// Asks for a file to write, then hands it to `then`.
+    ///
+    /// # Arguments
+    ///
+    /// * `suggested` - A name, offered in the Session's directory, or a
+    ///   whole path.
+    /// * `window` - The window.
+    /// * `cx` - The view's context.
+    /// * `then` - What writes the file picked.
     pub(super) fn ask_for_new_path(
         &mut self,
-        name: &str,
+        suggested: impl AsRef<Path>,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: fn(&mut Self, PathBuf, &mut Window, &mut Context<Self>),
     ) {
-        let path = cx.prompt_for_new_path(&PathBuf::from(self.cwd.as_ref()), Some(name));
+        // Joining a whole path replaces the directory.
+        let suggested = Path::new(self.cwd.as_ref()).join(suggested);
+        let path = cx.prompt_for_new_path(
+            suggested.parent().unwrap_or(&suggested),
+            suggested.file_name().and_then(|name| name.to_str()),
+        );
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = path.await else {
                 return;
@@ -802,6 +908,55 @@ mod tests {
 
         assert_eq!(output, Output::Markdown("# Title".into()));
         assert_eq!(shown, Shown::Markdown("# Title".into()));
+    }
+
+    #[test]
+    fn a_failed_save_goes_back_to_the_file_before() {
+        let (good, bad) = (
+            Path::new("/notes/good.jakenb"),
+            Path::new("/gone/bad.jakenb"),
+        );
+        let mut file = NotebookFile::default();
+
+        let before = file.save_started(good);
+        assert_eq!(before, None);
+        assert_eq!(file.name().as_deref(), Some("good.jakenb"));
+
+        let before = file.save_started(bad);
+        file.save_failed(bad, before);
+        assert_eq!(file.path.as_deref(), Some(good));
+
+        // Saving there again and failing keeps it, to try again.
+        let before = file.save_started(good);
+        file.save_failed(good, before);
+        assert_eq!(file.path.as_deref(), Some(good));
+    }
+
+    #[test]
+    fn a_transcript_cleared_during_a_save_has_no_file() {
+        let path = Path::new("/notes/old.jakenb");
+        let mut file = NotebookFile::default();
+        file.save_started(path);
+        let before = file.save_started(path);
+
+        file.forget();
+        file.save_failed(path, before);
+
+        assert_eq!(file.path, None);
+        assert_eq!(file.name(), None);
+    }
+
+    #[test]
+    fn a_notebook_that_cannot_be_built_leaves_the_file_alone() {
+        let path = std::env::temp_dir().join(format!("jake-write-{}.jakenb", std::process::id()));
+        write_text(path.clone(), || Ok("kept".into())).expect("writes");
+
+        let failed = write_text(path.clone(), || anyhow::bail!("no text"));
+        let text = std::fs::read_to_string(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(failed.is_err());
+        assert_eq!(text.ok().as_deref(), Some("kept"));
     }
 
     #[test]

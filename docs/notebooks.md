@@ -97,17 +97,26 @@ branch closes its window and leaves the others open.
 
 ## Saving and opening
 
-**File > Save Notebook As** (cmd-shift-s) writes the Transcript to a
-`.jakenb` file. It holds each Entry's source and its output: values as NUON
-where NUON can write them, Markdown as Markdown, and the shown text for
-everything else, errors and Notes included. The file itself is JSON with a
-format version, so a newer jake's notebook is refused with a message rather
-than misread.
+**File > Save Notebook** (cmd-s) saves the Transcript to a `.jakenb` file,
+called a notebook. The first save asks for a name, which the title bar then
+shows beside the directory. After that, cmd-s writes to the same file without
+asking. **Save Notebook As** (cmd-shift-s) asks for another file and carries
+on in that one.
+
+Clearing the Transcript lets go of the file, so the next cmd-s asks for a
+name and the notebook keeps what you saved.
+
+The file holds each Entry's source and its output: values as NUON where NUON
+can write them, Markdown as Markdown, and the shown text for everything else,
+errors and Notes included. Comparisons are left out. The file itself is JSON
+with a format version, so a newer jake's notebook is refused with a message
+rather than misread.
 
 **File > Open Notebook** (cmd-shift-o) replaces the Transcript with a saved
 one. Nothing runs. Each Entry shows its saved output, marked
 `from notebook`, until you rerun it. That makes it safe to open a notebook
-someone sent you, since none of its code runs until you ask.
+someone sent you, since none of its code runs until you ask. cmd-s saves back
+to the file you opened.
 
 An opened Entry has no **Stages** or **Live** button until it is rerun.
 Colors from `ls`, charts and the Explorer come back as plain tables, since
@@ -115,8 +124,11 @@ the file keeps values, not how they were drawn.
 
 ## Exporting
 
-- **File > Export as Nushell Script** writes the sources alone, as a `.nu`
-  file.
-- **File > Export as Markdown** writes each source as a code block with its
-  output under it. Tables become Markdown tables, and Markdown Blocks are
-  written as they are.
+**File > Export Transcript As** writes a copy for use outside jake, which
+can't open it again as a notebook:
+
+- **Plain Text** writes the whole Transcript as it reads, Comparisons and what
+  a rewind changed included.
+- **Markdown** writes each source as a code block with its output under it.
+  Tables become Markdown tables, and Markdown Blocks are written as they are.
+- **Nushell Script** writes the sources alone, as a `.nu` file.
