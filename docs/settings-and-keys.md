@@ -63,6 +63,11 @@ The settings file is `settings.json` in jake's configuration directory:
 | Windows | `%APPDATA%\jake\settings.json` |
 | Linux | `~/.config/jake/settings.json` |
 
+`layouts.json` beside it holds where the Pipeline Designer's
+[panes](designer.md#arranging-the-panes) and the
+[panels beside the Transcript](loaded-files-panel.md#arranging-the-panels)
+are.
+
 ```json
 {
   "theme": "system",
@@ -120,14 +125,15 @@ Editor.
 | cmd-k, ctrl-l | Clear the Transcript |
 | cmd-o | Open data file |
 | cmd-e | Export result |
-| cmd-s | Save transcript |
-| cmd-shift-s | Save notebook |
+| cmd-s | Save the Transcript to its notebook |
+| cmd-shift-s | Save it as another notebook |
 | cmd-shift-o | Open notebook |
 | cmd-shift-c | Copy result as text |
 | cmd-shift-x | Expand or collapse the last Block |
 | cmd-shift-t | Show the last table Drawn or as Text |
 | cmd-shift-e | Show or hide the Scope Panel |
 | cmd-shift-b | Show or hide the Sources Panel |
+| cmd-shift-f | Show or hide the Loaded Files Panel |
 | cmd-shift-g | Open the Pipeline Designer |
 | cmd-shift-p | Search commands |
 | cmd-, | Open the Settings dialog |
@@ -135,7 +141,7 @@ Editor.
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
 | cmd-l (ctrl-shift-l off macOS) | Focus the Prompt Editor |
-| cmd-shift-r | Restart Nushell |
+| cmd-shift-r | Restart Nushell, loading everything |
 
 While a Terminal Block has focus, keys go to its program instead. See
 [Programs in a terminal](terminals.md#while-it-runs).

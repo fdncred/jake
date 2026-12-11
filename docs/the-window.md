@@ -3,17 +3,19 @@
 ![jake's window with a table and a chart in the Transcript](images/window.png)
 
 From top to bottom, the window holds the toolbar, the Transcript, the Prompt
-Editor and the status bar. The Scope Panel or the Sources Panel can open on
-the right.
+Editor and the status bar. The Scope Panel, the Sources Panel and the Loaded
+Files Panel open on the right, where you can
+[arrange them](loaded-files-panel.md#arranging-the-panels).
 
 ## Toolbar
 
 The toolbar sits at the right end of the title bar. Its buttons, left to
 right, open a data file, export the Result, copy the Result as a format you
 pick, stop the running pipeline, clear the Transcript, show or hide the
-[Scope Panel](scope-panel.md) or the [Sources Panel](sources-panel.md),
-open the [Pipeline Designer](designer.md), open the [tutorial](#the-tutorial),
-switch between light and dark, and open the
+[Scope Panel](scope-panel.md), the [Sources Panel](sources-panel.md) or the
+[Loaded Files Panel](loaded-files-panel.md), open the
+[Pipeline Designer](designer.md), open the [tutorial](#the-tutorial), switch
+between light and dark, and open the
 [Settings dialog](settings-and-keys.md#settings).
 
 On Windows and Linux the title bar also holds the menus. jake's name opens
@@ -133,20 +135,22 @@ restart as `nu -n` or `nu -n --no-std-lib`, those flags follow the version.
 
 ## Restarting
 
-**Session > Restart Nushell** (cmd-shift-r) replaces the Session with a fresh
-one, loading your config again. Two more items start the new Session as `nu`
-would with flags:
+**Session > Restart...** replaces the Session with a fresh one, started as
+`nu` would be with the flags you pick:
 
-- **Restart Nushell as nu -n** skips registered plugins, the default prompts,
+- **Restart Default** (cmd-shift-r) loads everything, your config included,
+  whatever the Session before it skipped.
+- **Restart -n** skips registered plugins, the default prompts,
   `default_env.nu`, `env.nu`, `default_config.nu`, `config.nu` and autoload
   files. The standard library still loads.
-- **Restart Nushell as nu -n --no-std-lib** skips the standard library too, so
+- **Restart -n --no-std-lib** skips the standard library too, so
   `use std/...` fails.
 
-Either way the prompt is the plain one `nu -n` shows, the directory on the left
-and the date and time on the right, until you set your own.
+With either of the last two, the prompt is the plain one `nu -n` shows, the
+directory on the left and the date and time on the right, until you set your
+own.
 
-Restart Nushell always loads everything again. The Transcript stays, and an
-Entry that was still running is marked interrupted. A command that never
-checks for interrupts can't be stopped. Restart leaves it running in the
-background, since jake can't end the thread it runs on.
+The Transcript stays, and an Entry that was still running is marked
+interrupted. A command that never checks for interrupts can't be stopped.
+Restart leaves it running in the background, since jake can't end the thread
+it runs on.

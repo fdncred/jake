@@ -4,13 +4,25 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 ## [Unreleased]
 
+### Added
+
+- The Loaded Files Panel. The file button in the toolbar, or cmd-shift-f, lists every file Nushell has loaded, as `view files` does: config files, scripts and modules with their folders, each Entry by its first line, and the standard library. Click one to read its source, highlighted, in a pane below. See [The Loaded Files Panel](https://github.com/fdncred/jake/blob/main/docs/loaded-files-panel.md).
+
 ### Changed
 
+- The Scope Panel and the Sources Panel can be open together. With the Loaded Files Panel they are panes beside the Transcript: drag their tabs to rearrange them and their border to make them wider. jake opens with the ones you left open, where you left them. See [Arranging the panels](https://github.com/fdncred/jake/blob/main/docs/loaded-files-panel.md#arranging-the-panels).
 - A new Settings dialog. Settings are on six pages in a sidebar, each with a line on what it does, and a search finds one by name or description. The theme, text size and font are in it too, and each page can be set back to its defaults. **Settings > Open Settings** (cmd-,) opens it, as does the toolbar button. In the dark theme, dropdown and right-click menus now have the same background as the rest of jake. See [Settings](https://github.com/fdncred/jake/blob/main/docs/settings-and-keys.md#settings).
+- cmd-s now saves the Transcript as a notebook, which jake can open again. It used to write plain text. The first save asks for a name, and later ones write to the same file, as they do for a notebook you opened. The title bar shows the file's name, and clearing the Transcript lets go of it. cmd-shift-s saves to another file. See [Saving and opening](https://github.com/fdncred/jake/blob/main/docs/notebooks.md#saving-and-opening).
+- **File > Export Transcript As** holds the formats jake can't open again: plain text, which was **Save Transcript As**, Markdown and a Nushell script.
+- The three ways to restart Nushell are together under **Session > Restart...**.
+- The Pipeline Designer and the script debugger are laid out in panes you can arrange. Drag a pane's tab to move it beside another or into its tabs, drag the borders to resize, and hide or zoom a pane from its menu. jake keeps each window's layout for next time, and **Reset Layout** puts it back. The boxes, toolbars and status bar are redrawn to match each other. See [Arranging the panes](https://github.com/fdncred/jake/blob/main/docs/designer.md#arranging-the-panes).
+- In the Pipeline Designer, a Stage has a pane of its own that says what its command does and takes more than one line, with shift-Enter. Row counts are in the boxes rather than on the lines between them.
+- In the script debugger, the script's output has a pane of its own, the inspector is now the Properties pane, and one button starts a run and continues it, as F5 does.
 
 ### Fixed
 
-- After **Restart Nushell as nu -n**, with or without `--no-std-lib`, the prompt showed the full path of the directory, uncolored, and nothing on the right. It now matches `nu -n`: the directory with your home directory as `~`, and the date and time on the right, in the same colors. A prompt your config leaves unset or that fails to render falls back to the same.
+- A long directory path pushed the toolbar's buttons off a small window. The path is now cut short instead.
+- After restarting Nushell as `nu -n`, with or without `--no-std-lib`, the prompt showed the full path of the directory, uncolored, and nothing on the right. It now matches `nu -n`: the directory with your home directory as `~`, and the date and time on the right, in the same colors. A prompt your config leaves unset or that fails to render falls back to the same.
 
 ## [0.3.0] - 2026-12-10
 

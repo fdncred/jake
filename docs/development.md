@@ -7,6 +7,10 @@ cargo run --release
 cargo test --workspace
 ```
 
+A few tests draw a window off screen, to see where its panes and its keyboard
+focus end up. They need gpui's test support, which
+`cargo test --features snapshot` turns on.
+
 Linux builds need the development packages GPUI links against. On Debian and
 Ubuntu:
 
@@ -131,8 +135,9 @@ other variables, in the order the snapshot uses them:
 | `JAKE_SNAPSHOT_SCROLL=x,y,dx,dy` | Scrolls the wheel at a point; `x,y,dx,dy;x,y,dx,dy` scrolls more than once in one gesture |
 | `JAKE_SNAPSHOT_DRAG=x1,y1,x2,y2` | Drags the mouse; add `,alt` to hold alt |
 | `JAKE_SNAPSHOT_CLICKS='x,y;x,y'` | Clicks; `x,y,right` uses the right button, `x,y,double` double-clicks `x,y,hover` only moves there and `x,y,althover` moves there with alt held |
+| `JAKE_SNAPSHOT_SIZE=width,height` | Resizes the window |
 | `JAKE_SNAPSHOT_KEYS='h i enter'` | Types keys |
-| `JAKE_SNAPSHOT_SAVE=path` | Saves a notebook, script, Markdown or Picture, as the extension says |
+| `JAKE_SNAPSHOT_SAVE=path` | Saves a notebook, script, Markdown, plain text or Picture, as the extension says |
 | `JAKE_SNAPSHOT_CLIPBOARD=1` | Saves what was copied next to the PNG, then restores your clipboard |
 
 Points are in the window's logical pixels. The PNG is at the display's

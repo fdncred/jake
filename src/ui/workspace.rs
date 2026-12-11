@@ -32,6 +32,7 @@ use super::editor::{PromptEditor, PromptEvent, highlight_lines};
 use super::effects::EffectsView;
 use super::inspector::{StageStrip, StripEvent, StripMode};
 use super::join::JoinView;
+use super::side::SidePane;
 use super::table::{TableEvent, TableView};
 use super::terminal::{TerminalEvent, TerminalView};
 use super::text::{TextEvent, TextKind, TextView};
@@ -64,9 +65,8 @@ mod live;
 mod notebook;
 mod rewind;
 mod save_png;
-mod scope_panel;
 mod settings_dialog;
-mod sources_panel;
+mod side_panels;
 mod tutorial;
 
 /// Height of the status bar.
@@ -75,6 +75,24 @@ const STATUS_BAR_HEIGHT: f32 = 28.;
 const GUTTER: f32 = 24.;
 /// Vertical space a terminal block and its Entry take beyond the grid.
 const TERMINAL_CHROME: f32 = 32.;
+/// The toolbar's buttons for the panels beside the Transcript.
+const PANEL_BUTTONS: [(SidePane, IconName, &str); 3] = [
+    (
+        SidePane::Scope,
+        IconName::PanelRight,
+        "Show the Session's variables and environment",
+    ),
+    (
+        SidePane::Sources,
+        IconName::Database,
+        "Show the data files, databases and dataframes at hand",
+    ),
+    (
+        SidePane::Loaded,
+        IconName::FileCode,
+        "Show the files Nushell has loaded, and their source",
+    ),
+];
 /// How long typing pauses before the pipeline being typed is previewed.
 const ANALYSIS_DELAY: Duration = Duration::from_millis(250);
 
@@ -383,13 +401,13 @@ pub struct Workspace {
     reruns: notebook::Reruns,
     /// The Entry being edited where it stands.
     editing: Option<notebook::Editing>,
+    /// The notebook file the Transcript is kept in.
+    notebook: notebook::NotebookFile,
     /// The Entry the Session was rewound to before, until an Entry runs or
     /// the rewind is undone.
     rewound_to: Option<EntryId>,
-    /// The open Scope Panel.
-    scope: Option<scope_panel::OpenScope>,
-    /// The Sources Panel, while it is open.
-    sources: Option<sources_panel::OpenSources>,
+    /// The panels beside the Transcript.
+    side: side_panels::Side,
     /// The tutorial and its window, which may have closed since.
     tutorial: Option<(gpui::AnyWindowHandle, gpui::WeakEntity<TutorialView>)>,
     /// The open Command Search.
@@ -499,9 +517,9 @@ impl Workspace {
             pending_join: None,
             reruns: notebook::Reruns::default(),
             editing: None,
+            notebook: notebook::NotebookFile::default(),
             rewound_to: None,
-            scope: None,
-            sources: None,
+            side: side_panels::Side::new(window, cx),
             tutorial: None,
             command_search: None,
             #[cfg(not(target_os = "macos"))]
@@ -613,8 +631,7 @@ impl Workspace {
                 let (entry, status) = (finished.entry, finished.status);
                 self.close_asks(entry, window, cx);
                 self.on_finished(*finished, cx);
-                self.refresh_scope(cx);
-                self.refresh_sources(cx);
+                self.refresh_panels(cx);
                 // Sent from here, where the Session it finished on is known
                 // and nothing is idle in between.
                 self.after_rerun(entry, status, cx);
@@ -644,8 +661,7 @@ impl Workspace {
         self.nu_version = ready.nu_version.into();
         self.phase = Phase::Idle;
         self.set_snapshot(ready.snapshot, cx);
-        self.refresh_scope(cx);
-        self.refresh_sources(cx);
+        self.refresh_panels(cx);
         let history = ready.history;
         self.editor
             .update(cx, |editor, _| editor.set_history(history));
@@ -1849,13 +1865,15 @@ impl Workspace {
     }
 
     /// Empties the Transcript, forgetting a result picked to compare or
-    /// join.
+    /// join, and the notebook it was kept in, so that saving what comes next
+    /// doesn't replace what was cleared.
     fn clear_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_reruns(window, cx);
         self.entries.clear();
         self.selected_table = None;
         self.comparing = None;
         self.joining = None;
+        self.notebook.forget();
         self.list.reset(0);
         cx.notify();
     }
@@ -1978,6 +1996,12 @@ impl Workspace {
             theme.colors.popover_foreground = palette.ink;
             theme.colors.accent = palette.band;
             theme.colors.accent_foreground = palette.ink;
+            theme.colors.tab_bar = palette.band;
+            theme.colors.tab_active = palette.canvas;
+            theme.colors.tab_foreground = palette.muted;
+            theme.colors.tab_active_foreground = palette.ink;
+            theme.colors.drag_border = palette.accent;
+            theme.colors.drop_target = palette.accent_soft;
         });
         cx.set_global(look);
         actions::install_menus(&self.settings, &mono.choices, cx);
@@ -2063,14 +2087,10 @@ impl Workspace {
         let cap = (viewport * self.settings.block_max_height).max(look.line_height() * 4.);
         // The grid is what fits inside a terminal block: the gutters, the
         // block's padding and rail, and room for the scrollbar.
-        let panel = if self.scope.is_some() {
-            px(super::scope::WIDTH)
-        } else if self.sources.is_some() {
-            px(super::sources::WIDTH)
-        } else {
-            px(0.)
-        };
-        let cols = ((size.width - panel - px(GUTTER * 2. + 36.)) / look.cell_width).floor();
+        let side = self.side.panels().read(cx).width(window, cx);
+        let cols = ((size.width - side.unwrap_or_default() - px(GUTTER * 2. + 36.))
+            / look.cell_width)
+            .floor();
         // A full-screen program's block, with its padding and the Entry's,
         // fits the transcript whole.
         let rows = ((viewport - px(TERMINAL_CHROME)) / look.line_height()).floor();
@@ -2249,8 +2269,14 @@ impl Workspace {
         .detach();
     }
 
-    /// Saves the Transcript as plain text at `path`.
-    fn save_transcript_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Writes the Transcript as plain text at `path`.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Where to write it.
+    /// * `window` - The window, for the notification.
+    /// * `cx` - The view's context.
+    pub fn export_text_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.transcript_text(cx);
         self.write_in_background(path, move || Ok(text), window, cx);
     }
@@ -2565,6 +2591,16 @@ impl Workspace {
         let palette = &look.palette;
         let running = self.running();
         let dark = palette.dark;
+        let panels = self.side.panels().read(cx);
+        let panel_buttons = PANEL_BUTTONS.map(|(pane, icon, tooltip)| {
+            icon_button(tooltip, icon)
+                .small()
+                .selected(panels.is_in_front(pane, cx))
+                .tooltip(tooltip)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.toggle_panel(pane, window, cx)),
+                )
+        });
         TitleBar::new()
             .h(px(super::TITLE_BAR_HEIGHT))
             .child(
@@ -2577,14 +2613,30 @@ impl Workspace {
                     .child(app_title(&look))
                     .children(self.menu_bar_element())
                     .child(
+                        // No width of its own, only what is left over: the
+                        // title bar is as wide as what it holds, so a long
+                        // path would push the buttons off the window.
                         div()
-                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .flex_1()
+                            .w_0()
                             .text_size(look.font_size * 0.85)
-                            .text_color(palette.muted)
-                            .mono_text(&look)
                             .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(self.cwd.clone()),
+                            .children(
+                                self.notebook
+                                    .name()
+                                    .map(|name| div().min_w_0().text_ellipsis().child(name)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_color(palette.muted)
+                                    .mono_text(&look)
+                                    .text_ellipsis()
+                                    .child(self.cwd.clone()),
+                            ),
                     ),
             )
             .child(
@@ -2637,24 +2689,7 @@ impl Workspace {
                             ),
                     )
                     .child(div().w(px(1.)).h(px(18.)).mx_1().bg(palette.border))
-                    .child(
-                        icon_button("scope", IconName::PanelRight)
-                            .small()
-                            .selected(self.scope.is_some())
-                            .tooltip("Show the Session's variables and environment")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_scope(window, cx)),
-                            ),
-                    )
-                    .child(
-                        icon_button("sources", IconName::Database)
-                            .small()
-                            .selected(self.sources.is_some())
-                            .tooltip("Show the data files, databases and dataframes at hand")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_sources(window, cx)),
-                            ),
-                    )
+                    .children(panel_buttons)
                     .child(
                         icon_button("designer", IconName::Waypoints)
                             .small()
@@ -2899,6 +2934,8 @@ fn format_duration(duration: Duration) -> String {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.track_viewport(window, cx);
+        let side = self.side.panels();
+        let side = side.read(cx).width(window, cx).map(|_| side.clone());
         let look = cx.global::<Look>().clone();
         let palette = &look.palette;
         div()
@@ -2950,17 +2987,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::SavePng, window, cx| {
                 this.ask_for_new_path("result.png", window, cx, Self::save_png_to)
             }))
-            .on_action(
-                cx.listener(|this, _: &actions::SaveTranscript, window, cx| {
-                    this.ask_for_new_path("transcript.txt", window, cx, Self::save_transcript_to)
-                }),
-            )
             .on_action(cx.listener(|this, _: &actions::OpenNotebook, window, cx| {
                 this.open_notebook(window, cx)
             }))
             .on_action(cx.listener(|this, _: &actions::SaveNotebook, window, cx| {
-                let name = format!("transcript.{}", crate::notebook::EXTENSION);
-                this.ask_for_new_path(&name, window, cx, Self::save_notebook_to)
+                this.save_notebook(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::SaveNotebookAs, window, cx| {
+                    this.save_notebook_as(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::ExportText, window, cx| {
+                this.ask_for_new_path("transcript.txt", window, cx, Self::export_text_to)
             }))
             .on_action(cx.listener(|this, _: &actions::ExportScript, window, cx| {
                 this.ask_for_new_path("transcript.nu", window, cx, Self::export_script_to)
@@ -2972,7 +3011,7 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &actions::RerunAll, _, cx| this.rerun_all(cx)))
             .on_action(cx.listener(|this, _: &actions::ToggleScope, window, cx| {
-                this.toggle_scope(window, cx)
+                this.toggle_panel(SidePane::Scope, window, cx)
             }))
             .on_action(cx.listener(|this, _: &actions::OpenDesigner, window, cx| {
                 this.open_designer(window, cx)
@@ -2981,7 +3020,10 @@ impl Render for Workspace {
                 this.open_tutorial(window, cx)
             }))
             .on_action(cx.listener(|this, _: &actions::ToggleSources, window, cx| {
-                this.toggle_sources(window, cx)
+                this.toggle_panel(SidePane::Sources, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::ToggleLoaded, window, cx| {
+                this.toggle_panel(SidePane::Loaded, window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &actions::SearchCommands, window, cx| {
@@ -3157,8 +3199,7 @@ impl Render for Workspace {
                             )
                             .child(self.render_prompt(window, cx)),
                     )
-                    .children(self.scope.as_ref().map(scope_panel::OpenScope::panel))
-                    .children(self.sources.as_ref().map(sources_panel::OpenSources::panel)),
+                    .children(side),
             )
             .child(self.render_status(cx))
             .children(self.render_command_search(cx))

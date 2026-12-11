@@ -11,23 +11,18 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
+    Subscription, UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
 
 use super::sources::chevron;
 use super::{Look, MonoText as _};
 use crate::scope::{Change, Item, Section};
 
-/// How wide the panel is.
-pub const WIDTH: f32 = 380.;
-
 /// What the panel tells the workspace.
 #[derive(Clone, Debug)]
 pub enum ScopeEvent {
     /// Put this text in the prompt.
     Insert(String),
-    /// Close the panel.
-    Close,
 }
 
 /// One row of the list: a section's heading or an Item.
@@ -201,7 +196,7 @@ impl ScopePanel {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .max_w(px(WIDTH * 0.45))
+                                    .max_w(relative(0.45))
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .mono_text(look)
@@ -212,7 +207,7 @@ impl ScopePanel {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .max_w(px(WIDTH * 0.3))
+                                    .max_w(relative(0.3))
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .text_size(look.font_size * 0.75)
@@ -250,37 +245,15 @@ impl Render for ScopePanel {
         let look = cx.global::<Look>().clone();
         let palette = &look.palette;
         div()
-            .w(px(WIDTH))
-            .h_full()
-            .flex_shrink_0()
+            .size_full()
             .flex()
             .flex_col()
-            .border_l_1()
-            .border_color(palette.border)
-            .bg(palette.surface)
             .font_family(look.ui_font.clone())
             .text_size(look.font_size * 0.86)
             .child(
                 div()
                     .px_3()
                     .pt_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(palette.ink)
-                            .child("Scope"),
-                    )
-                    .child(
-                        super::close_button("scope-close", "Hide the Scope Panel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ScopeEvent::Close))),
-                    ),
-            )
-            .child(
-                div()
-                    .px_3()
                     .pb_1()
                     .text_size(look.font_size * 0.75)
                     .text_color(palette.faint)

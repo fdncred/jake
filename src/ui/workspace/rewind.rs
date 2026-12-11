@@ -303,8 +303,7 @@ impl Workspace {
         self.prompt = restored.prompt;
         self.cwd = restored.cwd.into();
         self.set_snapshot(restored.snapshot, cx);
-        self.refresh_scope(cx);
-        self.refresh_sources(cx);
+        self.refresh_panels(cx);
         self.next_agent_call(cx);
     }
 }

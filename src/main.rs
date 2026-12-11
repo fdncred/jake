@@ -19,8 +19,11 @@ use jake::ui::{Look, MonoFonts, Workspace, actions};
 gpui::assets::icon_assets!(
     ExtraIcons,
     [
+        ArrowDownToDot,
         ArrowDownToLine,
         ArrowDownWideNarrow,
+        ArrowLeft,
+        ArrowUpFromDot,
         ArrowUpNarrowWide,
         BookOpen,
         Bot,
@@ -32,6 +35,7 @@ gpui::assets::icon_assets!(
         Copy,
         Download,
         Eraser,
+        FileCode,
         FolderOpen,
         Funnel,
         GitBranch,
@@ -41,17 +45,21 @@ gpui::assets::icon_assets!(
         Minimize2,
         Moon,
         PanelRight,
+        PanelsTopLeft,
         Pencil,
         Play,
+        RedoDot,
         Rewind,
         RotateCcw,
         Route,
+        Save,
         Settings2,
         Sigma,
         Square,
         SquareMousePointer,
         Sun,
         Table,
+        Trash,
         Undo2,
         Waypoints,
         Workflow,
@@ -334,16 +342,30 @@ mod snapshot {
 
     /// The four comma-separated numbers in `spec`, or `None`, saying so,
     /// when it holds some other count. `name` is the variable it came from.
-    fn four_in(name: &str, spec: &str) -> Option<[f32; 4]> {
+    fn numbers_in<const COUNT: usize>(name: &str, spec: &str) -> Option<[f32; COUNT]> {
         let numbers: Vec<f32> = spec
             .split(',')
             .filter_map(|number| number.trim().parse().ok())
             .collect();
-        let four = numbers.try_into().ok();
-        if four.is_none() {
-            log::error!("{name} wants four comma-separated numbers, not {spec}");
+        let wanted = numbers.try_into().ok();
+        if wanted.is_none() {
+            log::error!("{name} wants {COUNT} comma-separated numbers, not {spec}");
         }
-        four
+        wanted
+    }
+
+    /// Makes the window the size `JAKE_SNAPSHOT_SIZE` gives, as
+    /// `width,height`.
+    async fn resize(handle: WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
+        let size = std::env::var("JAKE_SNAPSHOT_SIZE")
+            .ok()
+            .and_then(|spec| numbers_in("JAKE_SNAPSHOT_SIZE", &spec));
+        if let Some([width, height]) = size {
+            let _ = handle.update(cx, |_, window, _| {
+                window.resize(gpui::size(px(width), px(height)));
+            });
+            pause(300, cx).await;
+        }
     }
 
     /// Scrolls the wheel at a point, as `JAKE_SNAPSHOT_SCROLL` gives it:
@@ -357,7 +379,7 @@ mod snapshot {
             return;
         };
         for one in spec.split(';') {
-            let Some([x, y, dx, dy]) = four_in("JAKE_SNAPSHOT_SCROLL", one) else {
+            let Some([x, y, dx, dy]) = numbers_in("JAKE_SNAPSHOT_SCROLL", one) else {
                 return;
             };
             let steps = (dx.abs().max(dy.abs()) / STEP).ceil().max(1.);
@@ -388,7 +410,7 @@ mod snapshot {
             Some(numbers) => (numbers, true),
             None => (spec.as_str(), false),
         };
-        let Some([x1, y1, x2, y2]) = four_in("JAKE_SNAPSHOT_DRAG", numbers) else {
+        let Some([x1, y1, x2, y2]) = numbers_in("JAKE_SNAPSHOT_DRAG", numbers) else {
             return;
         };
         let (from, to) = (point(px(x1), px(y1)), point(px(x2), px(y2)));
@@ -501,6 +523,7 @@ mod snapshot {
             drag(handle, cx).await;
             clicks(handle, "JAKE_SNAPSHOT_CLICKS", cx).await;
         }
+        resize(newest(handle, cx), cx).await;
         type_keys(handle, cx).await;
         // Clicks after the keys, such as on a box after editing another.
         clicks(handle, "JAKE_SNAPSHOT_LATER_CLICKS", cx).await;
@@ -529,9 +552,9 @@ mod snapshot {
             std::env::var_os("JAKE_SNAPSHOT_CLIPBOARD").map(|_| cx.read_from_clipboard());
         // With `JAKE_SNAPSHOT_OPEN=file.jakenb`, that notebook is opened
         // before the first line runs; with `JAKE_SNAPSHOT_SAVE`, the
-        // Transcript is saved as a notebook, script or Markdown, or its last
-        // Block as PNG, as the path's extension says, before the picture is
-        // taken.
+        // Transcript is saved as a notebook, script, Markdown or text, or
+        // its last Block as PNG, as the path's extension says, before the
+        // picture is taken.
         let mut open = std::env::var_os("JAKE_SNAPSHOT_OPEN").map(PathBuf::from);
         let save = std::env::var_os("JAKE_SNAPSHOT_SAVE").map(PathBuf::from);
         cx.spawn(async move |cx| {
@@ -601,6 +624,7 @@ mod snapshot {
                         match path.extension().and_then(|extension| extension.to_str()) {
                             Some("nu") => workspace.export_script_to(path, window, cx),
                             Some("md") => workspace.export_markdown_to(path, window, cx),
+                            Some("txt") => workspace.export_text_to(path, window, cx),
                             Some("png") => workspace.save_png_to(path, window, cx),
                             Some(_) | None => workspace.save_notebook_to(path, window, cx),
                         }

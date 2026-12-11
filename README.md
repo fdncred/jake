@@ -62,6 +62,8 @@ a window beside jake, or [read them here](docs/tutorial.md).
 - The [Sources Panel](docs/sources-panel.md) lists the data files, SQLite
   tables, `stor` tables and dataframes at hand, and writes the code that opens
   one.
+- The [Loaded Files Panel](docs/loaded-files-panel.md) lists the config files,
+  modules and Entries Nushell has loaded, and shows the source of any of them.
 - [Signature Help](docs/help-while-typing.md) shows the signature and
   examples of the command you are typing, and Command Search finds any
   command by name.

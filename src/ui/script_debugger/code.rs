@@ -5,38 +5,13 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    AnyElement, InteractiveElement as _, IntoElement, ListHorizontalSizingBehavior, ParentElement,
-    ScrollStrategy, SharedString, Styled, div, uniform_list,
-};
+use gpui::{AnyElement, ScrollStrategy};
 
 use super::ScriptDebugger;
-use crate::model::Line;
 use crate::script::{Point, Status};
+use crate::ui::Look;
+use crate::ui::code_view::{self, Code, Marks};
 use crate::ui::editor::highlight_lines;
-use crate::ui::text::styled_line;
-use crate::ui::{Look, MonoText as _};
-
-/// The script's lines as drawn, and which is the longest, which sets how
-/// wide the pane scrolls.
-pub(super) struct Code {
-    lines: Vec<Line>,
-    widest: usize,
-}
-
-impl Code {
-    fn new(lines: Vec<Line>) -> Self {
-        let width =
-            |line: &Line| -> usize { line.iter().map(|span| span.text.chars().count()).sum() };
-        let widest = lines
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, line)| width(line))
-            .map_or(0, |(index, _)| index);
-        Self { lines, widest }
-    }
-}
 
 impl ScriptDebugger {
     /// Takes a changed script's text, so the Code pane draws it again.
@@ -68,7 +43,7 @@ impl ScriptDebugger {
         self.point_lines(point)
     }
 
-    /// The lines of the box in the inspector, counted from 0.
+    /// The lines of the box in the Properties pane, counted from 0.
     pub(super) fn selected_lines(&self) -> Option<Range<usize>> {
         let element = self.element(self.selected?)?;
         Some(element.lines(&self.source))
@@ -93,29 +68,11 @@ impl ScriptDebugger {
     }
 
     pub(super) fn render_code(&mut self, look: &Look) -> AnyElement {
-        let code = self.code();
-        let widest = code.widest;
         let marks = Marks {
             waiting: self.waiting_lines().unwrap_or_default(),
             selected: self.selected_lines().unwrap_or_default(),
-            digits: code.lines.len().max(1).ilog10() as usize + 1,
         };
-        let look = look.clone();
-        uniform_list(
-            "script-code",
-            code.lines.len(),
-            move |range: Range<usize>, _window, _cx| {
-                range
-                    .map(|index| render_line(index, &code.lines[index], &marks, &look))
-                    .collect()
-            },
-        )
-        .with_width_from_item(Some(widest))
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .track_scroll(&self.code_scroll)
-        .size_full()
-        .pb_2()
-        .into_any_element()
+        code_view::render("script-code", self.code(), marks, &self.code_scroll, look)
     }
 }
 
@@ -129,77 +86,9 @@ fn comfortably_shown(lines: &Range<usize>, view: &Range<f32>) -> bool {
     lines.start as f32 >= view.start + CONTEXT_LINES && lines.end as f32 + CONTEXT_LINES <= view.end
 }
 
-/// Which lines a frame of the Code pane marks, none when a range is empty,
-/// and how wide its numbers are.
-struct Marks {
-    waiting: Range<usize>,
-    selected: Range<usize>,
-    digits: usize,
-}
-
-fn render_line(index: usize, line: &Line, marks: &Marks, look: &Look) -> AnyElement {
-    let palette = &look.palette;
-    let waiting = marks.waiting.contains(&index);
-    let selected = marks.selected.contains(&index);
-    let (text, highlights) = styled_line(line, look);
-    let number: SharedString = format!("{:>width$}", index + 1, width = marks.digits).into();
-    div()
-        .id(("script-code-line", index))
-        .h(look.line_height())
-        // As wide as the widest line, so a mark runs the pane's width.
-        .w_full()
-        .flex()
-        .whitespace_nowrap()
-        .mono_text(look)
-        .when(selected, |this| this.bg(palette.band))
-        .when(waiting, |this| this.bg(palette.accent_soft))
-        .child(
-            div()
-                .flex_none()
-                .pl_2()
-                .pr_3()
-                .border_l_2()
-                .border_color(match waiting {
-                    true => palette.accent,
-                    false => gpui::transparent_black(),
-                })
-                .text_color(match waiting {
-                    true => palette.accent,
-                    false => palette.faint,
-                })
-                .child(number),
-        )
-        .child(
-            div().pr_3().child(
-                gpui::base::SelectableText::new(("script-code-text", index), text)
-                    .highlights(highlights),
-            ),
-        )
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Span, TextStyle};
-
-    fn line(text: &str) -> Line {
-        vec![Span {
-            text: text.to_string().into(),
-            style: TextStyle::default(),
-        }]
-    }
-
-    #[test]
-    fn the_widest_line_sets_the_panes_width() {
-        let code = Code::new(vec![
-            line("def main [] {"),
-            line("    $orders | where x"),
-            line("}"),
-        ]);
-
-        assert_eq!(code.widest, 1);
-    }
 
     #[test]
     fn marked_lines_need_room_around_them_to_stay_put() {

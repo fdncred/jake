@@ -4,10 +4,11 @@
 
 use std::ops::Range;
 
+use gpui::assets::IconName;
 use gpui::base::input::InputEvent;
-use gpui::component::Sizable as _;
 use gpui::component::input::{Input, InputState};
 use gpui::component::tooltip::Tooltip;
+use gpui::component::{Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -182,17 +183,13 @@ impl DesignerView {
             .size_full()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_2()
             .p_2()
-            .border_r_1()
-            .border_color(look.palette.border)
             .child(
-                div()
-                    .text_size(look.font_size * 0.8)
-                    .text_color(look.palette.faint)
-                    .child("Click or drag in"),
+                Input::new(&self.palette.field)
+                    .small()
+                    .prefix(Icon::new(IconName::Search).text_color(look.palette.faint)),
             )
-            .child(Input::new(&self.palette.field).small())
             .child(
                 uniform_list(
                     "designer-palette",
@@ -226,7 +223,7 @@ impl DesignerView {
                     div()
                         .id(("palette", row))
                         .px_2()
-                        .py_1()
+                        .py_0p5()
                         .rounded(px(6.))
                         .mono_text(&look)
                         .text_size(look.font_size * 0.86)

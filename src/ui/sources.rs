@@ -11,14 +11,11 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement as _, Styled, UniformListScrollHandle, Window, div,
-    px, uniform_list,
+    px, relative, uniform_list,
 };
 
 use super::{Look, MonoText as _};
 use crate::sources::{Listing, Section, Source};
-
-/// How wide the panel is.
-pub const WIDTH: f32 = 380.;
 
 /// How far each level of the tree is indented.
 const INDENT: f32 = 14.;
@@ -30,8 +27,6 @@ pub enum SourcesEvent {
     Insert(String),
     /// The person allowed asking polars for dataframes' columns.
     ReadFrames,
-    /// Close the panel.
-    Close,
 }
 
 /// One row of the list.
@@ -243,7 +238,7 @@ impl SourcesPanel {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .max_w(px(WIDTH * 0.55))
+                                    .max_w(relative(0.55))
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .mono_text(look)
@@ -297,38 +292,15 @@ impl Render for SourcesPanel {
             Some(_) => None,
         };
         div()
-            .w(px(WIDTH))
-            .h_full()
-            .flex_shrink_0()
+            .size_full()
             .flex()
             .flex_col()
-            .border_l_1()
-            .border_color(palette.border)
-            .bg(palette.surface)
             .font_family(look.ui_font.clone())
             .text_size(look.font_size * 0.86)
             .child(
                 div()
                     .px_3()
-                    .pt_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(palette.ink)
-                            .child("Sources"),
-                    )
-                    .child(
-                        super::close_button("sources-close", "Hide the Sources Panel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SourcesEvent::Close))),
-                    ),
-            )
-            .child(
-                div()
-                    .px_3()
-                    .pb_2()
+                    .py_2()
                     .text_size(look.font_size * 0.75)
                     .text_color(palette.faint)
                     .child("Data in this directory and the Session. Click to insert the code that opens it."),

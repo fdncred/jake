@@ -2,18 +2,23 @@
 
 pub mod actions;
 mod ask;
+mod cards;
 mod chart;
 mod chips;
+mod code_view;
 mod command_search;
+pub mod docking;
 mod editor;
 mod effects;
 mod inspector;
 mod join;
+mod loaded;
 pub mod palette;
 mod picture;
 mod scope;
 mod script_debugger;
 mod script_graph;
+mod side;
 mod sources;
 mod table;
 mod terminal;

@@ -36,6 +36,8 @@ pub struct Palette {
     pub danger_soft: Hsla,
     /// Finished entries.
     pub success: Hsla,
+    /// What waits for the user: unsaved edits and held Stages.
+    pub waiting: Hsla,
     /// A wash behind what changed when a Live Entry ran again.
     pub changed: Hsla,
     /// A wash behind what a Comparison found new.
@@ -69,6 +71,7 @@ impl Palette {
             danger,
             danger_soft: danger.opacity(0.07),
             success: hex(0x2E8B3E),
+            waiting: hex(0x946200),
             changed: hex(0xB7791F).opacity(0.22),
             added: hex(0x2E8B3E).opacity(0.16),
             removed: hex(0xC8372D).opacity(0.14),
@@ -112,6 +115,7 @@ impl Palette {
             danger,
             danger_soft: danger.opacity(0.08),
             success: hex(0x7BD88F),
+            waiting: hex(0xE3B341),
             changed: hex(0xE3B341).opacity(0.24),
             added: hex(0x7BD88F).opacity(0.18),
             removed: hex(0xFF6B6B).opacity(0.16),

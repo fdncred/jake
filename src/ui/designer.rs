@@ -1,9 +1,9 @@
 //! The Pipeline Designer: a pipeline's Stages as boxes on a canvas, joined
 //! in order from left to right. Boxes can be dragged, added from a palette
 //! by a click or a drag, edited and removed. Run steps a Probe through
-//! them, a dot carrying the data along each line, and the line out of each
-//! box says what it passed on. Open Script switches to a whole script,
-//! drawn and debugged by the script debugger.
+//! them, a dot carrying the data along each line, and each box says what it
+//! passed on. Open Script switches to a whole script, drawn and debugged by
+//! the script debugger.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -15,38 +15,83 @@ use std::time::{Duration, Instant};
 use gpui::assets::IconName;
 use gpui::base::input::InputEvent;
 use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::input::{Input, InputState};
-use gpui::component::resizable::{h_resizable, resizable_panel, v_resizable};
-use gpui::component::{Icon, Sizable as _};
+use gpui::component::dock::PanelState;
+use gpui::component::input::{Textarea, TextareaState};
+use gpui::component::status_bar::StatusBar;
+use gpui::component::{Disableable as _, Icon, Sizable as _, TitleBar};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, PathBuilder, PathPromptOptions, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Task, Window, canvas, div, point, px,
 };
+use nu_protocol::engine::{Command, CommandType, EngineState};
 
 mod palette;
 
 use palette::{Entry, Palette};
 
-use super::script_debugger::{DebuggerEvent, ScriptDebugger, script_in};
+use super::cards::{self, Face};
+use super::docking::{self, Docked, Docking, column, pane, panes_button, row};
+use super::script_debugger::{ScriptDebugger, script_in};
+use super::script_graph::CARD_HEIGHT;
 use super::table::TableView;
-use super::{Look, MonoText as _};
+use super::{Look, MonoText as _, icon_button};
 use crate::engine::Snapshot;
 use crate::model::{BlockId, Body};
+use crate::script::Kind;
 use crate::stages::{self, Output, Pipeline, Probe, StageError};
 
-const NODE_WIDTH: f32 = 200.;
-const NODE_HEIGHT: f32 = 64.;
-/// Room between boxes laid out in a row, where the line's label sits.
-const GAP: f32 = 76.;
-const MARGIN: f32 = 24.;
-const CANVAS_HEIGHT: f32 = 230.;
+const NODE_WIDTH: f32 = 184.;
+/// Room between boxes laid out in a row.
+const GAP: f32 = 44.;
+const MARGIN: f32 = 28.;
+/// The most words a command's name has.
+const NAME_WORDS: usize = 4;
 /// The least time each Stage shows its data moving, so the flow can be
 /// followed even when a Stage takes no time.
 const PACE: Duration = Duration::from_millis(450);
 /// How long the dot takes along a line.
 const TRIP: Duration = Duration::from_millis(700);
+
+/// The panes of the pipeline mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    /// The boxes.
+    Canvas,
+    /// The palette.
+    Commands,
+    /// The box picked, to edit.
+    Stage,
+    /// What the box picked passed on.
+    Data,
+}
+
+impl docking::Pane for Pane {
+    const ALL: &'static [Self] = &[Self::Canvas, Self::Commands, Self::Stage, Self::Data];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Canvas => "designer.canvas",
+            Self::Commands => "designer.commands",
+            Self::Stage => "designer.stage",
+            Self::Data => "designer.data",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Canvas => "Pipeline",
+            Self::Commands => "Commands",
+            Self::Stage => "Stage",
+            Self::Data => "Data",
+        }
+    }
+
+    fn hides(self) -> bool {
+        self != Self::Canvas
+    }
+}
 
 /// What the designer tells whoever opened it.
 #[derive(Clone, Debug)]
@@ -74,9 +119,54 @@ enum NodeState {
 #[derive(Clone, Debug)]
 struct Node {
     text: String,
-    /// Its top left corner on the canvas.
+    /// Its top left corner on the canvas, at the standard text size; see
+    /// [`cards::scale`].
     at: Point<Pixels>,
     state: NodeState,
+}
+
+/// A Stage's text as its box shows it.
+struct Reading<'a> {
+    /// The command it calls, such as `math sum`, or its first word.
+    name: &'a str,
+    /// What follows the name.
+    rest: &'a str,
+    kind: Kind,
+    /// The command, when the Session knows it.
+    command: Option<&'a dyn Command>,
+}
+
+/// Reads a Stage's command off the front of its text. A command's name can
+/// be several words, so the longest one the Session knows is taken.
+fn read_stage<'a>(engine_state: &'a EngineState, text: &'a str) -> Reading<'a> {
+    let text = text.trim();
+    let words = || {
+        text.char_indices()
+            .filter(|(_, letter)| letter.is_whitespace())
+            .map(|(at, _)| at)
+            .chain([text.len()])
+            .take(NAME_WORDS)
+    };
+    let known = words()
+        .filter_map(|end| Some((end, engine_state.find_decl(&text.as_bytes()[..end], &[])?)))
+        .last();
+    let end = known.map_or_else(|| words().next().unwrap_or_default(), |(end, _)| end);
+    let command = known.map(|(_, id)| engine_state.get_decl(id));
+    let kind = match command.map(|command| command.command_type()) {
+        Some(CommandType::Custom) => Kind::Custom,
+        Some(CommandType::External) => Kind::External,
+        Some(_) => Kind::Command,
+        None if text.starts_with(|first: char| first.is_alphabetic() || first == '^') => {
+            Kind::External
+        }
+        None => Kind::Expression,
+    };
+    Reading {
+        name: &text[..end],
+        rest: text[end..].trim_start(),
+        kind,
+        command,
+    }
 }
 
 /// A box being dragged, and where in it the pointer took hold.
@@ -150,9 +240,25 @@ pub(super) fn preview<V: 'static>(
     .detach();
 }
 
-/// Draws `preview`, or `empty` in faint text when there is none.
-pub(super) fn render_preview(preview: Option<&Preview>, empty: &str, look: &Look) -> AnyElement {
-    match preview {
+/// A pane of data: `preview` under `caption`, which says where the data is
+/// from, or why there is none.
+///
+/// # Arguments
+///
+/// * `preview` - What to show, if anything is picked and has passed on data.
+/// * `caption` - What is picked, if anything is.
+/// * `hint` - How to get data here, for when nothing is picked.
+/// * `look` - The look.
+pub(super) fn render_data(
+    preview: Option<&Preview>,
+    caption: Option<SharedString>,
+    hint: &'static str,
+    look: &Look,
+) -> AnyElement {
+    let Some(caption) = caption else {
+        return cards::empty(IconName::Table, hint, look);
+    };
+    let shown = match preview {
         Some(Preview::Table(table)) => table.clone().into_any_element(),
         Some(Preview::Text(text)) => div()
             .mono_text(look)
@@ -161,9 +267,61 @@ pub(super) fn render_preview(preview: Option<&Preview>, empty: &str, look: &Look
             .into_any_element(),
         None => div()
             .text_color(look.palette.faint)
-            .child(SharedString::from(empty.to_string()))
+            .child("Nothing yet")
             .into_any_element(),
-    }
+    };
+    div()
+        .id("data")
+        .size_full()
+        .overflow_y_scroll()
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex_none()
+                .text_size(look.font_size * 0.8)
+                .text_color(look.palette.muted)
+                .child(caption),
+        )
+        .child(shown)
+        .into_any_element()
+}
+
+/// The row under the title bar that holds what can be done.
+pub(super) fn toolbar(look: &Look) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_3()
+        .py_1p5()
+        .border_b_1()
+        .border_color(look.palette.border)
+}
+
+/// A line between groups of buttons.
+pub(super) fn divider(look: &Look) -> Div {
+    div()
+        .flex_none()
+        .w(px(1.))
+        .h(look.font_size * 1.2)
+        .mx_1()
+        .bg(look.palette.border)
+}
+
+/// How things stand, for the status bar: a dot of `color` before `text`.
+pub(super) fn status(color: Hsla, text: SharedString) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().flex_none().size(px(7.)).rounded_full().bg(color))
+        .child(div().min_w_0().truncate().child(text))
 }
 
 /// A pipeline as boxes on a canvas, run on a copy of the Session.
@@ -174,7 +332,7 @@ pub struct DesignerView {
     prelude: String,
     nodes: Vec<Node>,
     selected: Option<usize>,
-    input: Entity<InputState>,
+    input: Entity<TextareaState>,
     grab: Option<Grab>,
     /// Where the canvas's top left corner was last drawn in the window,
     /// scrolling included, to turn the pointer's place into the canvas's.
@@ -194,6 +352,7 @@ pub struct DesignerView {
     /// The script being debugged, shown instead of the canvas.
     script: Option<(Entity<ScriptDebugger>, Subscription)>,
     palette: Palette,
+    docking: Entity<Docking<Self>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -224,9 +383,18 @@ impl DesignerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Pick a Stage to edit it"));
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 12)
+                .submit_on_enter(true)
+        });
         let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+            // Shift-Enter starts a new line, so it doesn't end the edit.
+            let ends = matches!(
+                event,
+                InputEvent::PressEnter { shift: false, .. } | InputEvent::Blur
+            );
+            if ends {
                 this.commit(window, cx);
             }
         });
@@ -258,6 +426,7 @@ impl DesignerView {
             focus: cx.focus_handle(),
             script: None,
             palette,
+            docking: Docking::open(docking::below_bars(window), window, cx),
             _subscriptions: vec![subscription],
         };
         window.focus(&designer.focus, cx);
@@ -321,20 +490,16 @@ impl DesignerView {
         let snapshot = self.snapshot.clone();
         let debugger =
             cx.new(|cx| ScriptDebugger::new(snapshot, (path, source), arguments, window, cx));
-        let subscription =
-            cx.subscribe_in(
-                &debugger,
-                window,
-                |this, _, event, window, cx| match event {
-                    DebuggerEvent::Back => {
-                        this.script = None;
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    }
-                    DebuggerEvent::Open => this.open_script(window, cx),
-                },
-            );
+        // The title bar says whether the script was edited.
+        let subscription = cx.observe(&debugger, |_, _, cx| cx.notify());
         self.script = Some((debugger, subscription));
+        cx.notify();
+    }
+
+    /// Goes back from the script to the pipeline.
+    fn close_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.script = None;
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -427,6 +592,10 @@ impl DesignerView {
         self.input
             .update(cx, |input, cx| input.set_value(text, window, cx));
         self.show(index, cx);
+        self.docking.update(cx, |docking, cx| {
+            docking.raise(Pane::Stage, window, cx);
+            docking.raise(Pane::Data, window, cx);
+        });
         cx.notify();
     }
 
@@ -548,6 +717,9 @@ impl DesignerView {
                         if let Some(node) = this.nodes.get_mut(next) {
                             node.state = NodeState::Held(reason);
                         }
+                        if this.selected == Some(next) {
+                            this.show(next, cx);
+                        }
                         this.probe = Some((pipeline.clone(), probe));
                         this.running = None;
                         cx.notify();
@@ -610,7 +782,7 @@ impl DesignerView {
         more
     }
 
-    /// Draws what box `index` passed on below the canvas, off the UI
+    /// Draws what box `index` passed on in the Data pane, off the UI
     /// thread.
     fn show(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(node) = self.nodes.get(index) else {
@@ -640,16 +812,17 @@ impl DesignerView {
         );
     }
 
-    /// Where the pointer is on the canvas.
-    fn on_canvas(&self, position: Point<Pixels>) -> Point<Pixels> {
-        position - self.origin.get()
+    /// Where a point of the window is on the canvas, at the standard text
+    /// size.
+    fn on_canvas(&self, position: Point<Pixels>, cx: &App) -> Point<Pixels> {
+        (position - self.origin.get()) * (1. / cards::scale(cx.global::<Look>()))
     }
 
     fn take_hold(&mut self, index: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
         if let Some(node) = self.nodes.get(index) {
             self.grab = Some(Grab {
                 node: index,
-                offset: self.on_canvas(event.position) - node.at,
+                offset: self.on_canvas(event.position, cx) - node.at,
             });
         }
         cx.stop_propagation();
@@ -664,7 +837,7 @@ impl DesignerView {
             self.let_go(cx);
             return;
         }
-        let at = self.on_canvas(event.position) - grab.offset;
+        let at = self.on_canvas(event.position, cx) - grab.offset;
         if let Some(node) = self.nodes.get_mut(grab.node) {
             node.at = point(at.x.max(px(0.)), at.y.max(px(0.)));
         }
@@ -685,28 +858,9 @@ impl DesignerView {
         cx.notify();
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = cx.global::<Look>();
-        let palette = &look.palette;
+    fn render_toolbar(&self, look: &Look, cx: &mut Context<Self>) -> impl IntoElement {
         let held = self.probe.is_some();
-        let status: SharedString = match (&self.problem, self.running.is_some()) {
-            (Some(problem), _) => problem.clone(),
-            (None, true) => "Running".into(),
-            (None, false) => format!(
-                "{} Stage{} \u{00b7} drag boxes to reorder them",
-                self.nodes.len(),
-                if self.nodes.len() == 1 { "" } else { "s" }
-            )
-            .into(),
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(palette.border)
+        toolbar(look)
             .child(
                 Button::new("designer-run")
                     .primary()
@@ -719,6 +873,18 @@ impl DesignerView {
                         this.run(cx);
                     })),
             )
+            .child(
+                Button::new("designer-stop")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Square))
+                    .tooltip("Stop the run")
+                    .disabled(self.running.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reset();
+                        cx.notify();
+                    })),
+            )
             .children(held.then(|| {
                 Button::new("designer-run-held")
                     .small()
@@ -729,69 +895,97 @@ impl DesignerView {
                         this.run_held(cx);
                     }))
             }))
-            .child(
-                Button::new("designer-open-script")
-                    .ghost()
-                    .small()
-                    .label("Open Script...")
-                    .tooltip("Draw a Nushell script's pipelines and step through them")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.commit(window, cx);
-                        this.open_script(window, cx);
-                    })),
-            )
+            .child(div().flex_1())
             .child(
                 Button::new("designer-apply")
-                    .ghost()
                     .small()
                     .label("Apply to Prompt")
                     .tooltip("Put this pipeline in the Prompt Editor")
+                    .disabled(self.nodes.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.commit(window, cx);
                         cx.emit(DesignerEvent::Apply(this.source()));
                     })),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .text_color(if self.problem.is_some() {
-                        palette.danger
-                    } else {
-                        palette.muted
-                    })
-                    .child(status),
-            )
     }
 
-    fn render_canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = cx.global::<Look>().clone();
+    /// How the last run went, or what to do next.
+    fn render_status(&self, look: &Look) -> StatusBar {
+        let palette = &look.palette;
+        let stands = self.nodes.iter().enumerate().find_map(|(index, node)| {
+            let stage = index + 1;
+            match &node.state {
+                NodeState::Running(_) => Some((palette.accent, format!("Running Stage {stage}"))),
+                NodeState::Failed(why) => {
+                    Some((palette.danger, format!("Stage {stage} failed: {why}")))
+                }
+                NodeState::Held(why) => {
+                    Some((palette.waiting, format!("Stage {stage} waits: {why}")))
+                }
+                NodeState::Idle | NodeState::Passed(_) => None,
+            }
+        });
+        let (color, text) = match (&self.problem, stands, self.nodes.last()) {
+            (Some(problem), _, _) => (palette.danger, problem.to_string()),
+            (None, Some(stands), _) => stands,
+            (None, None, None) => (palette.faint, "Add a command to start a pipeline".into()),
+            (None, None, Some(last)) => match &last.state {
+                NodeState::Passed(output) => {
+                    (palette.success, format!("Finished: {}", output.summary()))
+                }
+                _ => (
+                    palette.faint,
+                    "Run steps through the Stages on a copy of the Session".into(),
+                ),
+            },
+        };
+        let count = match self.nodes.len() {
+            1 => "1 Stage".to_string(),
+            count => format!("{count} Stages"),
+        };
+        StatusBar::new()
+            .child(status(color, text.into()))
+            .right(SharedString::from(count))
+    }
+
+    fn render_canvas(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let palette = look.palette.clone();
-        let width = self
-            .nodes
-            .iter()
-            .map(|node| node.at.x + px(NODE_WIDTH + MARGIN))
-            .fold(px(0.), Pixels::max);
-        let height = self
-            .nodes
-            .iter()
-            .map(|node| node.at.y + px(NODE_HEIGHT + MARGIN))
-            .fold(px(CANVAS_HEIGHT), Pixels::max);
+        if self.nodes.is_empty() {
+            return self
+                .canvas_surface(cx)
+                .child(cards::grid(palette.border))
+                .child(div().absolute().inset_0().child(cards::empty(
+                    IconName::Workflow,
+                    "Click a command, or drag one here, to start a pipeline",
+                    look,
+                )))
+                .into_any_element();
+        }
+        let scale = cards::scale(look);
+        let furthest = |edge: fn(&Node) -> Pixels, size: f32| {
+            self.nodes
+                .iter()
+                .map(|node| (edge(node) + px(size + MARGIN)) * scale)
+                .fold(px(0.), Pixels::max)
+        };
+        let width = furthest(|node| node.at.x, NODE_WIDTH);
+        let height = furthest(|node| node.at.y, CARD_HEIGHT);
+        let middle = px(CARD_HEIGHT / 2.);
         let lines: Vec<Line> = self
             .nodes
             .windows(2)
             .map(|pair| Line {
-                from: pair[0].at + point(px(NODE_WIDTH), px(NODE_HEIGHT / 2.)),
-                to: pair[1].at + point(px(0.), px(NODE_HEIGHT / 2.)),
+                from: (pair[0].at + point(px(NODE_WIDTH), middle)) * scale,
+                to: (pair[1].at + point(px(0.), middle)) * scale,
                 carrying: match pair[1].state {
                     NodeState::Running(started) => Some(started),
                     _ => None,
                 },
             })
             .collect();
-        let origin = self.origin.clone();
         let (line_color, dot_color) = (palette.faint, palette.accent);
         let edges = canvas(
-            move |bounds, _, _| origin.set(bounds.origin),
+            |_, _, _| (),
             move |bounds, _, window, _| {
                 paint_lines(&lines, bounds.origin, (line_color, dot_color), window)
             },
@@ -800,87 +994,56 @@ impl DesignerView {
         .top_0()
         .left_0()
         .size_full();
-        let labels = self
-            .nodes
-            .windows(2)
-            .enumerate()
-            .filter_map(|(index, pair)| {
-                let NodeState::Passed(output) = &pair[0].state else {
-                    return None;
-                };
-                let from = pair[0].at + point(px(NODE_WIDTH), px(NODE_HEIGHT / 2.));
-                let to = pair[1].at + point(px(0.), px(NODE_HEIGHT / 2.));
-                let middle = point((from.x + to.x) / 2., (from.y + to.y) / 2.);
-                Some(
-                    div()
-                        .id(("count", index))
-                        .absolute()
-                        .left(middle.x - px(GAP / 2.) + px(4.))
-                        .top(middle.y - px(22.))
-                        .w(px(GAP - 8.))
-                        .flex()
-                        .justify_center()
-                        .text_size(look.font_size * 0.72)
-                        .text_color(palette.accent)
-                        .child(output.summary()),
-                )
-            });
-        let last = self.nodes.last().and_then(|node| match &node.state {
-            NodeState::Passed(output) => Some(
-                div()
-                    .absolute()
-                    .left(node.at.x + px(NODE_WIDTH + 8.))
-                    .top(node.at.y + px(NODE_HEIGHT / 2. - 9.))
-                    .text_size(look.font_size * 0.72)
-                    .text_color(palette.success)
-                    .child(format!("\u{2192} {}", output.summary())),
-            ),
-            _ => None,
-        });
         let boxes = self
             .nodes
             .iter()
             .enumerate()
-            .map(|(index, node)| self.render_node(index, node, &look, cx))
+            .map(|(index, node)| self.render_node(index, node, look, cx))
             .collect::<Vec<_>>();
         div()
             .id("designer-canvas")
             .size_full()
+            .flex()
             .overflow_scroll()
             .child(
-                div()
-                    .relative()
-                    .min_w_full()
-                    .w(width + px(160.))
+                self.canvas_surface(cx)
+                    .flex_none()
+                    .w(width)
                     .h(height)
-                    .drag_over::<Entry>(|style, _, _, _| style.bg(gpui::transparent_black()))
-                    .on_drop(cx.listener(|this, drag: &Entry, window, cx| {
-                        let at = this.on_canvas(window.mouse_position())
-                            - point(px(NODE_WIDTH / 2.), px(NODE_HEIGHT / 2.));
-                        let at = point(at.x.max(px(0.)), at.y.max(px(0.)));
-                        this.add(&drag.template, Some(at), window, cx);
-                    }))
-                    .on_mouse_move(cx.listener(|this, event, _, cx| this.drag_to(event, cx)))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.let_go(cx)),
-                    )
+                    .child(cards::grid(palette.border))
                     .child(edges)
-                    .children(labels)
-                    .children(last)
-                    .children(boxes)
-                    .children(self.nodes.is_empty().then(|| {
-                        div()
-                            .absolute()
-                            .left(px(MARGIN))
-                            .top(px(MARGIN + 60.))
-                            .text_color(palette.faint)
-                            .child(
-                                "Click a command in the palette, or drag one here, to start a \
-                                 pipeline",
-                            )
-                    })),
+                    .children(boxes),
             )
+            .into_any_element()
+    }
+
+    /// What the boxes are on: it knows where it is drawn, takes commands
+    /// dropped on it and moves the box being dragged.
+    fn canvas_surface(&self, cx: &mut Context<Self>) -> Div {
+        let origin = self.origin.clone();
+        let measure = canvas(
+            move |bounds, _, _| origin.set(bounds.origin),
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .size_full();
+        div()
+            .relative()
+            .min_w_full()
+            .min_h_full()
+            .drag_over::<Entry>(|style, _, _, _| style.bg(gpui::transparent_black()))
+            .on_drop(cx.listener(|this, drag: &Entry, window, cx| {
+                let at = this.on_canvas(window.mouse_position(), cx)
+                    - point(px(NODE_WIDTH / 2.), px(CARD_HEIGHT / 2.));
+                let at = point(at.x.max(px(0.)), at.y.max(px(0.)));
+                this.add(&drag.template, Some(at), window, cx);
+            }))
+            .on_mouse_move(cx.listener(|this, event, _, cx| this.drag_to(event, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.let_go(cx)),
+            )
+            .child(measure)
     }
 
     fn render_node(
@@ -891,30 +1054,35 @@ impl DesignerView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = &look.palette;
-        let (border, status): (_, SharedString) = match &node.state {
-            NodeState::Idle => (palette.border, "".into()),
-            NodeState::Running(_) => (palette.accent, "running".into()),
-            NodeState::Passed(output) => (palette.success, output.summary().into()),
-            NodeState::Failed(why) => (palette.danger, why.clone()),
-            NodeState::Held(why) => (palette.changed, why.clone()),
+        let scale = cards::scale(look);
+        let (note_color, note, ring): (_, SharedString, _) = match &node.state {
+            NodeState::Idle => (palette.faint, "".into(), None),
+            NodeState::Running(_) => (palette.accent, "running".into(), Some(palette.accent)),
+            NodeState::Passed(output) => (palette.accent, output.summary().into(), None),
+            NodeState::Failed(why) => (palette.danger, why.clone(), Some(palette.danger)),
+            NodeState::Held(why) => (palette.waiting, why.clone(), Some(palette.waiting)),
         };
-        let selected = self.selected == Some(index);
+        let reading = read_stage(&self.snapshot.engine_state, &node.text);
+        let face = Face {
+            name: reading.name.to_string().into(),
+            detail: stages::label(reading.rest).into(),
+            note,
+            note_color,
+            bar: cards::kind_color(reading.kind, look),
+            ring: match self.selected == Some(index) {
+                true => Some(palette.ink),
+                false => ring,
+            },
+        };
+        let group = SharedString::from(format!("node-{index}"));
         div()
             .id(("node", index))
+            .group(group.clone())
             .absolute()
-            .left(node.at.x)
-            .top(node.at.y)
-            .w(px(NODE_WIDTH))
-            .h(px(NODE_HEIGHT))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .rounded(px(8.))
-            .border_2()
-            .border_color(if selected { palette.accent } else { border })
-            .bg(palette.surface)
+            .left(node.at.x * scale)
+            .top(node.at.y * scale)
+            .w(px(NODE_WIDTH * scale))
+            .h(px(CARD_HEIGHT * scale))
             .cursor_grab()
             .on_mouse_down(
                 MouseButton::Left,
@@ -926,41 +1094,162 @@ impl DesignerView {
                     }
                 }),
             )
+            .child(cards::card(face, look))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(look.font_size * 0.72)
-                            .text_color(palette.faint)
-                            .child(format!("{}", index + 1)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .mono_text(look)
-                            .text_size(look.font_size * 0.86)
-                            .text_color(palette.ink)
-                            .child(node.text.clone()),
-                    )
+                    .absolute()
+                    .top(px(4.))
+                    .right(px(4.))
+                    .invisible()
+                    .group_hover(group, |style| style.visible())
                     .child(
                         super::close_button(("remove", index), "Remove this Stage").on_click(
                             cx.listener(|this, _, window, cx| this.remove_picked(window, cx)),
                         ),
                     ),
             )
+            .into_any_element()
+    }
+
+    /// The box picked: its text to edit, what its command does, and why it
+    /// failed or waits.
+    fn render_stage(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let palette = &look.palette;
+        let Some((index, node)) = self
+            .selected
+            .and_then(|index| Some((index, self.nodes.get(index)?)))
+        else {
+            return cards::empty(
+                IconName::SquareMousePointer,
+                "Click a box to edit its Stage",
+                look,
+            );
+        };
+        let reading = read_stage(&self.snapshot.engine_state, &node.text);
+        let about = reading.command.map(|command| command.description());
+        let trouble = match &node.state {
+            NodeState::Failed(why) => Some((palette.danger, why.clone())),
+            NodeState::Held(why) => Some((palette.waiting, why.clone())),
+            NodeState::Idle | NodeState::Running(_) | NodeState::Passed(_) => None,
+        };
+        let small = |text: SharedString, color: Hsla| {
+            div()
+                .flex_none()
+                .text_size(look.font_size * 0.8)
+                .text_color(color)
+                .child(text)
+        };
+        div()
+            .id("designer-stage")
+            .size_full()
+            .overflow_y_scroll()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(
                 div()
-                    .truncate()
-                    .text_size(look.font_size * 0.72)
-                    .text_color(border)
-                    .child(status),
+                    .flex()
+                    .items_center()
+                    .child(
+                        small(
+                            format!("Stage {} of {}", index + 1, self.nodes.len()).into(),
+                            palette.muted,
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        icon_button("designer-remove", IconName::Trash)
+                            .tooltip("Remove this Stage")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.remove_picked(window, cx)),
+                            ),
+                    ),
             )
+            .child(
+                div()
+                    .flex_none()
+                    .mono_text(look)
+                    .child(Textarea::new(&self.input)),
+            )
+            .children(trouble.map(|(color, why)| small(why, color)))
+            .children(about.map(|about| small(about.to_string().into(), palette.ink)))
+            .child(small(
+                "Enter keeps a change, and shift-Enter starts a new line".into(),
+                palette.faint,
+            ))
             .into_any_element()
+    }
+
+    /// The title bar: what the window shows, the way to another script, and
+    /// the panes to show.
+    fn render_title(&self, look: &Look, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = &look.palette;
+        let title = div()
+            .min_w_0()
+            .truncate()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(palette.ink);
+        let (heading, panes) = match &self.script {
+            Some((debugger, _)) => {
+                let script = debugger.read(cx);
+                let edited = script.is_edited().then(|| {
+                    div()
+                        .flex_none()
+                        .text_color(palette.waiting)
+                        .child("edited")
+                });
+                let heading = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                icon_button("script-back", IconName::ArrowLeft)
+                                    .small()
+                                    .tooltip("Back to the pipeline")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_script(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(title.child(script.name()))
+                    .children(edited);
+                (heading, panes_button(script.docking()).into_any_element())
+            }
+            None => (
+                div().child(title.child("Pipeline Designer")),
+                panes_button(&self.docking).into_any_element(),
+            ),
+        };
+        TitleBar::new()
+            .h(px(super::TITLE_BAR_HEIGHT))
+            // No width of its own, as in the main window's title bar, so a
+            // long name can't push the buttons off.
+            .child(heading.flex_1().w_0())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .pr_3()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new("designer-open-script")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::FolderOpen))
+                            .label("Open Script...")
+                            .tooltip("Draw a Nushell script's pipelines and step through them")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.commit(window, cx);
+                                this.open_script(window, cx);
+                            })),
+                    )
+                    .child(panes),
+            )
     }
 }
 
@@ -995,10 +1284,7 @@ fn left_to_right(lefts: impl Iterator<Item = Pixels>) -> Vec<usize> {
 
 /// Where box `index` sits when boxes are laid out in a row.
 fn row_place(index: usize) -> Point<Pixels> {
-    point(
-        px(MARGIN + (NODE_WIDTH + GAP) * index as f32),
-        px(MARGIN + 40.),
-    )
+    point(px(MARGIN + (NODE_WIDTH + GAP) * index as f32), px(MARGIN))
 }
 
 /// The point `t` of the way along a line's curve, which leaves and enters
@@ -1049,100 +1335,57 @@ fn paint_lines(
     }
 }
 
-impl DesignerView {
-    /// The toolbar, palette, canvas and preview of the pipeline mode.
-    fn render_design(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let palette = &look.palette;
-        let editing = self.selected.map(|index| format!("Stage {}", index + 1));
-        let preview = render_preview(
-            self.preview.as_ref(),
-            "Run the pipeline, then pick a box to see what it passed on",
-            look,
-        );
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(self.render_toolbar(cx))
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("designer-columns")
-                        .child(
-                            resizable_panel()
-                                .size(px(150.))
-                                .size_range(px(100.)..px(400.))
-                                .fixed()
-                                .child(self.render_palette(cx)),
-                        )
-                        .child(
-                            resizable_panel().child(
-                                v_resizable("designer-rows")
-                                    .child(
-                                        resizable_panel()
-                                            .size(px(CANVAS_HEIGHT + MARGIN))
-                                            .child(self.render_canvas(cx)),
-                                    )
-                                    .child(
-                                        resizable_panel().size(px(300.)).child(
-                                            div()
-                                                .size_full()
-                                                .flex()
-                                                .flex_col()
-                                                .border_t_1()
-                                                .border_color(palette.border)
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_2()
-                                                        .px_3()
-                                                        .py_2()
-                                                        .border_b_1()
-                                                        .border_color(palette.border)
-                                                        .child(
-                                                            div()
-                                                                .w(px(64.))
-                                                                .text_size(look.font_size * 0.8)
-                                                                .text_color(palette.muted)
-                                                                .child(editing.unwrap_or_default()),
-                                                        )
-                                                        .child(
-                                                            div().flex_1().mono_text(look).child(
-                                                                Input::new(&self.input).small(),
-                                                            ),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("designer-preview")
-                                                        .flex_1()
-                                                        .min_h_0()
-                                                        .overflow_y_scroll()
-                                                        .p_3()
-                                                        .child(preview),
-                                                ),
-                                        ),
-                                    ),
-                            ),
-                        ),
-                ),
-            )
-            .into_any_element()
+impl Docked for DesignerView {
+    type Pane = Pane;
+
+    const WINDOW: &'static str = "designer";
+
+    fn arrangement() -> PanelState {
+        let key = docking::Pane::key;
+        row([
+            (pane(key(Pane::Commands)), 190.),
+            (
+                column([
+                    (pane(key(Pane::Canvas)), 0.),
+                    (
+                        row([(pane(key(Pane::Stage)), 340.), (pane(key(Pane::Data)), 0.)]),
+                        360.,
+                    ),
+                ]),
+                0.,
+            ),
+        ])
+    }
+
+    fn render_pane(&mut self, pane: Pane, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let look = cx.global::<Look>().clone();
+        match pane {
+            Pane::Canvas => self.render_canvas(&look, cx),
+            Pane::Commands => self.render_palette(cx).into_any_element(),
+            Pane::Stage => self.render_stage(&look, cx),
+            Pane::Data => render_data(
+                self.preview.as_ref(),
+                self.selected
+                    .map(|index| format!("What Stage {} passed on", index + 1).into()),
+                "Run the pipeline, then click a box to see what it passed on",
+                &look,
+            ),
+        }
     }
 }
 
 impl Render for DesignerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
-        let palette = &look.palette;
+        let content = div().flex_1().min_h_0();
         let content = match &self.script {
-            Some((debugger, _)) => div()
-                .flex_1()
-                .min_h_0()
-                .child(debugger.clone())
-                .into_any_element(),
-            None => self.render_design(&look, cx),
+            Some((debugger, _)) => content.child(debugger.clone()),
+            None => content
+                .flex()
+                .flex_col()
+                .child(self.render_toolbar(&look, cx))
+                .child(div().flex_1().min_h_0().child(self.docking.clone()))
+                .child(self.render_status(&look)),
         };
         div()
             .track_focus(&self.focus)
@@ -1150,19 +1393,10 @@ impl Render for DesignerView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(palette.canvas)
+            .bg(look.palette.canvas)
             .text_size(look.font_size)
-            .text_color(palette.ink)
-            .child(
-                gpui::component::TitleBar::new()
-                    .h(px(super::TITLE_BAR_HEIGHT))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(palette.ink)
-                            .child("Pipeline Designer"),
-                    ),
-            )
+            .text_color(look.palette.ink)
+            .child(self.render_title(&look, cx))
             .child(content)
     }
 }
@@ -1243,7 +1477,39 @@ mod tests {
     }
 
     #[test]
-    fn boxes_in_a_row_leave_room_for_their_labels() {
+    fn a_stage_is_read_as_its_command_and_the_rest() {
+        let snapshot = crate::engine::test_snapshot();
+        let read = |text: &'static str| {
+            let reading = read_stage(&snapshot.engine_state, text);
+            (
+                reading.name.to_string(),
+                reading.rest.to_string(),
+                reading.kind,
+                reading.command.is_some(),
+            )
+        };
+
+        assert_eq!(
+            read("where size > 1kb"),
+            ("where".into(), "size > 1kb".into(), Kind::Command, true)
+        );
+        assert_eq!(
+            read(" str join , "),
+            ("str join".into(), ",".into(), Kind::Command, true)
+        );
+        assert_eq!(
+            read("^git status"),
+            ("^git".into(), "status".into(), Kind::External, false)
+        );
+        assert_eq!(
+            read("$files.name"),
+            ("$files.name".into(), "".into(), Kind::Expression, false)
+        );
+        assert_eq!(read(""), ("".into(), "".into(), Kind::Expression, false));
+    }
+
+    #[test]
+    fn boxes_in_a_row_leave_room_for_the_lines_between() {
         let first = row_place(0);
         let second = row_place(1);
 
