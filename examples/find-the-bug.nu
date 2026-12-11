@@ -10,8 +10,8 @@
 # Debug it and Step through. The dot after each box says how many rows passed
 # it, so the box where the count drops too far holds the first bug. Click the
 # dots on either side of a box to compare the rows in the Data pane. That
-# finds the second. Fix each in the box's fields in the inspector, press
-# Enter, and Debug again. Save writes the fixes back to this file.
+# finds the second. Fix each in the box's fields in the Properties pane,
+# press Enter, and Debug again. Save writes the fixes back to this file.
 
 const ORDERS = [
     [customer, status, price, quantity];

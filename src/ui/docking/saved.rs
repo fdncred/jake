@@ -28,10 +28,14 @@ pub(super) struct Saved {
 }
 
 /// The file, or `None` when the system has no configuration directory. Tests
-/// have none either, so that they leave the person's own layouts alone.
+/// have none either, and a snapshot only the one `JAKE_SNAPSHOT_LAYOUTS`
+/// names, so that they leave the person's own layouts alone.
 pub(super) fn path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
+    }
+    if cfg!(feature = "snapshot") && std::env::var_os("JAKE_SNAPSHOT").is_some() {
+        return std::env::var_os("JAKE_SNAPSHOT_LAYOUTS").map(PathBuf::from);
     }
     Some(Settings::path().ok()?.with_file_name("layouts.json"))
 }

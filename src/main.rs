@@ -341,7 +341,7 @@ mod snapshot {
         pause(1200, cx).await;
     }
 
-    /// The four comma-separated numbers in `spec`, or `None`, saying so,
+    /// The `COUNT` comma-separated numbers in `spec`, or `None`, saying so,
     /// when it holds some other count. `name` is the variable it came from.
     fn numbers_in<const COUNT: usize>(name: &str, spec: &str) -> Option<[f32; COUNT]> {
         let numbers: Vec<f32> = spec
