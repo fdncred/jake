@@ -76,7 +76,7 @@ pub(super) fn write(path: &Path, window: &str, layout: &Saved) -> anyhow::Result
         std::fs::create_dir_all(folder)
             .with_context(|| format!("could not create {}", folder.display()))?;
     }
-    std::fs::write(path, serde_json::to_string_pretty(&saved)?)
+    crate::files::write(path, serde_json::to_string_pretty(&saved)?)
         .with_context(|| format!("could not write {}", path.display()))
 }
 

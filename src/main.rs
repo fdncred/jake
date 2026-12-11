@@ -14,7 +14,7 @@ use jake::engine::BootOptions;
 use jake::icon;
 use jake::launch::{self, LaunchError};
 use jake::settings::Settings;
-use jake::ui::{Look, MonoFonts, Workspace, actions};
+use jake::ui::{Look, MonoFonts, Workspace, actions, writes};
 
 gpui::assets::icon_assets!(
     ExtraIcons,
@@ -193,10 +193,11 @@ fn main() {
         let mono = MonoFonts::installed(&settings.mono_font, cx);
         cx.set_global(Look::new(&settings, false, &mono));
         actions::install_menus(&settings, &mono.choices, cx);
-        cx.on_action(|_: &actions::Quit, cx| cx.quit());
+        // Not before the files being saved are written.
+        cx.on_action(|_: &actions::Quit, cx| writes::after(cx, |cx| cx.quit()));
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                cx.quit();
+                writes::after(cx, |cx| cx.quit());
             }
         })
         .detach();

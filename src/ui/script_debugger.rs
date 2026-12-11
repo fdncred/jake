@@ -599,7 +599,7 @@ impl ScriptDebugger {
 
     /// Writes the edited script to its file.
     fn save(&mut self, cx: &mut Context<Self>) {
-        match std::fs::write(&self.path, &self.source) {
+        match crate::files::write(&self.path, &self.source) {
             Ok(()) => {
                 self.edited = false;
                 self.problem = None;

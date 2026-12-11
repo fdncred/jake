@@ -16,6 +16,7 @@ pub mod copy;
 pub mod diff;
 pub mod effects;
 pub mod engine;
+pub mod files;
 pub mod format;
 pub mod help;
 pub mod icon;

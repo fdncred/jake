@@ -102,6 +102,14 @@ pub(super) struct Reruns {
 pub(super) struct NotebookFile {
     /// Where **Save Notebook** writes: the file last saved to or opened.
     path: Option<PathBuf>,
+    /// The file last written or opened, to go back to when saving
+    /// elsewhere fails.
+    kept: Option<PathBuf>,
+    /// How many saves have started.
+    saves: u64,
+    /// How many had started when the Transcript last started over. Those
+    /// were saving another Transcript.
+    saves_before: u64,
     /// Closes when the last save ends. The next one waits for that, so a
     /// slow save can't land on top of a newer one.
     saving: Option<async_channel::Receiver<()>>,
@@ -117,32 +125,49 @@ impl NotebookFile {
     /// Goes back to having no file, for a Transcript that starts over.
     pub(super) fn forget(&mut self) {
         self.path = None;
+        self.kept = None;
+        self.saves_before = self.saves;
     }
 
-    /// Makes `path` the file as a save to it starts, and returns the one
-    /// before. Waiting for the save to end instead would bring the file back
+    /// Makes `path` the file of a Transcript just read from it.
+    fn opened(&mut self, path: PathBuf) {
+        self.kept = Some(path.clone());
+        self.path = Some(path);
+    }
+
+    /// Makes `path` the file as a save to it starts, and returns the save's
+    /// number. Waiting for the save to end instead would bring the file back
     /// when the Transcript is cleared in between.
-    fn save_started(&mut self, path: &Path) -> Option<PathBuf> {
-        self.path.replace(path.to_path_buf())
+    fn save_started(&mut self, path: &Path) -> u64 {
+        self.path = Some(path.to_path_buf());
+        self.saves += 1;
+        self.saves
     }
 
-    /// Goes back to the file `before` a save to `path` that failed, unless
-    /// the Transcript has been cleared or kept elsewhere since.
-    fn save_failed(&mut self, path: &Path, before: Option<PathBuf>) {
-        if self.path.as_deref() == Some(path) {
-            self.path = before;
+    /// Takes in how the save numbered `save` to `path` ended. When the last
+    /// one started fails, the file goes back to the last one written, as
+    /// saves end in the order they started.
+    fn save_ended(&mut self, path: &Path, save: u64, written: bool) {
+        if save <= self.saves_before {
+            return;
+        }
+        if written {
+            self.kept = Some(path.to_path_buf());
+        } else if save == self.saves {
+            self.path = self.kept.clone();
         }
     }
 }
 
 /// Builds text with `make` and writes it to `path`, which it returns. A
-/// file already there is untouched when `make` fails.
+/// file already there is untouched when `make` fails, or the write does.
 fn write_text(
     path: PathBuf,
     make: impl FnOnce() -> anyhow::Result<String>,
 ) -> anyhow::Result<PathBuf> {
     let text = make()?;
-    std::fs::write(&path, text).with_context(|| format!("could not write {}", path.display()))?;
+    crate::files::write(&path, text)
+        .with_context(|| format!("could not write {}", path.display()))?;
     Ok(path)
 }
 
@@ -637,7 +662,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let task = cx.background_spawn(async move { write_text(path, make) });
+        // Held until the write ends, so that quitting waits for it.
+        let done = crate::ui::writes::start(cx);
+        let task = cx.background_spawn(async move {
+            let written = write_text(path, make);
+            drop(done);
+            written
+        });
         cx.spawn_in(window, async move |_, cx| {
             let result = task.await;
             let _ = cx.update(|window, cx| Self::report_saved(result, window, cx));
@@ -691,8 +722,10 @@ impl Workspace {
                 .collect();
             Ok(Notebook::new(entries).to_json()?)
         };
-        let before = self.notebook.save_started(&path);
+        let save = self.notebook.save_started(&path);
         let (done, saving) = async_channel::bounded::<()>(1);
+        // Quitting waits for it too.
+        crate::ui::writes::hold(saving.clone(), cx);
         let earlier = self.notebook.saving.replace(saving);
         let to = path.clone();
         let task = cx.background_spawn(async move {
@@ -707,9 +740,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if result.is_err() {
-                    this.notebook.save_failed(&path, before);
-                }
+                this.notebook.save_ended(&path, save, result.is_ok());
                 Self::report_saved(result, window, cx);
                 cx.notify();
             });
@@ -794,7 +825,7 @@ impl Workspace {
                     this.show_notebook(entries, window, cx);
                     // After the Transcript it replaced was cleared, which
                     // forgets the file.
-                    this.notebook.path = Some(path);
+                    this.notebook.opened(path);
                 }
                 Err(err) => {
                     window.push_notification(Notification::error(format!("{err:#}")), cx);
@@ -911,39 +942,77 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_save_goes_back_to_the_file_before() {
+    fn a_failed_save_goes_back_to_the_file_written_before() {
         let (good, bad) = (
             Path::new("/notes/good.jakenb"),
             Path::new("/gone/bad.jakenb"),
         );
         let mut file = NotebookFile::default();
 
-        let before = file.save_started(good);
-        assert_eq!(before, None);
+        let save = file.save_started(good);
         assert_eq!(file.name().as_deref(), Some("good.jakenb"));
+        file.save_ended(good, save, true);
 
-        let before = file.save_started(bad);
-        file.save_failed(bad, before);
+        let save = file.save_started(bad);
+        file.save_ended(bad, save, false);
         assert_eq!(file.path.as_deref(), Some(good));
 
         // Saving there again and failing keeps it, to try again.
-        let before = file.save_started(good);
-        file.save_failed(good, before);
+        let save = file.save_started(good);
+        file.save_ended(good, save, false);
         assert_eq!(file.path.as_deref(), Some(good));
+    }
+
+    #[test]
+    fn a_save_that_fails_under_a_newer_one_leaves_the_file_to_it() {
+        let (opened, other) = (
+            Path::new("/notes/opened.jakenb"),
+            Path::new("/notes/other.jakenb"),
+        );
+        let mut file = NotebookFile::default();
+        file.opened(opened.to_path_buf());
+
+        // Save As, then Save before the first has ended.
+        let first = file.save_started(other);
+        let second = file.save_started(other);
+        file.save_ended(other, first, false);
+        file.save_ended(other, second, true);
+
+        assert_eq!(file.path.as_deref(), Some(other));
+    }
+
+    #[test]
+    fn when_every_save_fails_the_opened_file_is_kept() {
+        let opened = Path::new("/notes/opened.jakenb");
+        let (first_path, second_path) = (Path::new("/gone/a.jakenb"), Path::new("/gone/b.jakenb"));
+        let mut file = NotebookFile::default();
+        file.opened(opened.to_path_buf());
+
+        let first = file.save_started(first_path);
+        let second = file.save_started(second_path);
+        file.save_ended(first_path, first, false);
+        file.save_ended(second_path, second, false);
+
+        assert_eq!(file.path.as_deref(), Some(opened));
     }
 
     #[test]
     fn a_transcript_cleared_during_a_save_has_no_file() {
         let path = Path::new("/notes/old.jakenb");
         let mut file = NotebookFile::default();
-        file.save_started(path);
-        let before = file.save_started(path);
+        let written = file.save_started(path);
+        let failed = file.save_started(path);
 
         file.forget();
-        file.save_failed(path, before);
+        file.save_ended(path, written, true);
+        file.save_ended(path, failed, false);
 
         assert_eq!(file.path, None);
         assert_eq!(file.name(), None);
+        // A save after it that fails has no file to go back to.
+        let save = file.save_started(path);
+        file.save_ended(path, save, false);
+        assert_eq!(file.path, None);
     }
 
     #[test]

@@ -23,6 +23,8 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 - A long directory path pushed the toolbar's buttons off a small window. The path is now cut short instead.
 - After restarting Nushell as `nu -n`, with or without `--no-std-lib`, the prompt showed the full path of the directory, uncolored, and nothing on the right. It now matches `nu -n`: the directory with your home directory as `~`, and the date and time on the right, in the same colors. A prompt your config leaves unset or that fails to render falls back to the same.
+- Quitting right after a save, an export or **Save Image** could lose the file, as jake didn't wait for it to be written. jake now finishes writing before it quits.
+- A save cut short, by a full disk or a crash, could leave the file empty or half written, losing what it held before. jake now writes a new file beside it and puts it in place once it is whole, keeping the old file's permissions. Saves, exports, images, settings, pane layouts and scripts saved from the debugger are all written this way.
 
 ## [0.3.0] - 2026-12-10
 
