@@ -18,9 +18,13 @@ The **Settings** menu sets:
 - whether the Prompt Editor shows Signature Help and parse errors;
 - whether an Entry opens its [Stages](stages.md) when it finishes.
 
-The settings button at the end of the toolbar opens the same settings, all
-but the appearance and the Font, side by side in a dialog. Each change is
-saved as you make it. Escape or the close button closes the dialog.
+**Settings > Open Settings** (cmd-,) or the settings button at the end of the
+toolbar opens the same settings in a dialog, with a line on what each one
+does. They are on six pages: Appearance, Tables, Cells, Prompt Editor,
+Running and Advanced. The search above the pages finds a setting by its name
+or description. Each change is saved as you make it. On a page with changed
+settings, the arrow beside the close button puts the defaults back. Escape
+or the close button closes the dialog.
 
 **Settings > Features** turns off the parts of jake that act without being
 asked:
@@ -126,6 +130,7 @@ Editor.
 | cmd-shift-b | Show or hide the Sources Panel |
 | cmd-shift-g | Open the Pipeline Designer |
 | cmd-shift-p | Search commands |
+| cmd-, | Open the Settings dialog |
 | Esc | Close the completion menu, or else clear the prompt. cmd-z brings the text back. In an Entry you are editing, let the edit go |
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |

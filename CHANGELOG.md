@@ -4,6 +4,10 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 ## [Unreleased]
 
+### Changed
+
+- A new Settings dialog. Settings are on six pages in a sidebar, each with a line on what it does, and a search finds one by name or description. The theme, text size and font are in it too, and each page can be set back to its defaults. **Settings > Open Settings** (cmd-,) opens it, as does the toolbar button. In the dark theme, dropdown and right-click menus now have the same background as the rest of jake. See [Settings](https://github.com/fdncred/jake/blob/main/docs/settings-and-keys.md#settings).
+
 ### Fixed
 
 - After **Restart Nushell as nu -n**, with or without `--no-std-lib`, the prompt showed the full path of the directory, uncolored, and nothing on the right. It now matches `nu -n`: the directory with your home directory as `~`, and the date and time on the right, in the same colors. A prompt your config leaves unset or that fails to render falls back to the same.

@@ -49,6 +49,7 @@ gpui::actions!(
         FocusEditor,
         OpenConfig,
         OpenEnvConfig,
+        OpenSettings,
         OpenSettingsFile,
     ]
 );
@@ -128,6 +129,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("shift-b"), ToggleSources, context),
         KeyBinding::new(secondary!("shift-g"), OpenDesigner, context),
         KeyBinding::new(secondary!("shift-p"), SearchCommands, context),
+        KeyBinding::new(secondary!(","), OpenSettings, context),
     ]);
     // A program in a terminal block reads these keys itself; `NoAction`
     // in its deeper context hides jake's and the root view's bindings.
@@ -164,7 +166,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(
         [
             "ctrl-o", "ctrl-e", "ctrl-s", "ctrl-k", "ctrl-.", "ctrl-=", "ctrl-+", "ctrl--",
-            "ctrl-0",
+            "ctrl-0", "ctrl-,",
         ]
         .map(|key| KeyBinding::new(key, gpui::NoAction, terminal)),
     );
@@ -258,19 +260,12 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
             MenuItem::action("Edit env.nu", OpenEnvConfig),
         ]),
         Menu::new("Settings").items([
-            MenuItem::submenu(
-                Menu::new("Appearance").items(
-                    [
-                        ("Match System", ThemeChoice::System),
-                        ("Light", ThemeChoice::Light),
-                        ("Dark", ThemeChoice::Dark),
-                    ]
-                    .map(|(name, theme)| {
-                        MenuItem::action(name, Choose::Theme(theme))
-                            .checked(settings.theme == theme)
-                    }),
-                ),
-            ),
+            MenuItem::action("Open Settings...", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new("Appearance").items(ThemeChoice::ALL.map(|theme| {
+                MenuItem::action(theme.label(), Choose::Theme(theme))
+                    .checked(settings.theme == theme)
+            }))),
             MenuItem::submenu(
                 Menu::new("Font").items(
                     std::iter::once(("Automatic".into(), SharedString::default()))

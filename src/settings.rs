@@ -43,6 +43,20 @@ pub enum ThemeChoice {
     Dark,
 }
 
+impl ThemeChoice {
+    /// Every choice, in the order the Settings menu lists them.
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    /// The name the Settings menu shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Match System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
 /// How tables are drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -274,6 +288,35 @@ impl Feature {
             Self::ReloadOpenedFiles => "Reload Opened Files",
             Self::CellOrigin => "Cell Origin",
             Self::Agents => "Agents",
+        }
+    }
+
+    /// What it does, as the Settings dialog explains it.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::PreviewEffects => {
+                "Let previews run past save, rm and other changes, recording what they would do \
+                 instead of doing it."
+            }
+            Self::RmToTrash => {
+                "rm moves files to the Trash, and rm --permanent still deletes them."
+            }
+            Self::ColumnFunnels => "Filter a column by its values from a funnel in its header.",
+            Self::ColumnCompletion => {
+                "Press Tab after where, select and similar commands for the columns of the data \
+                 reaching them."
+            }
+            Self::Scrub => {
+                "Hold alt and drag a number, size, duration or date in the prompt to change it."
+            }
+            Self::ReloadOpenedFiles => {
+                "Reload a file opened from a file manager or the command line when it changes."
+            }
+            Self::CellOrigin => "Hold alt over a cell to see the code that made its value.",
+            Self::Agents => {
+                "Let a coding agent on this computer, such as Claude Code, run Nushell in the \
+                 first window through jake mcp."
+            }
         }
     }
 
