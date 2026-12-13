@@ -4,22 +4,25 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::tooltip::Tooltip;
 use gpui::component::{Disableable as _, Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, Focusable as _, IntoElement,
-    ParentElement, Render, Styled, Subscription, Task, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement, Render, StatefulInteractiveElement as _,
+    Styled, Subscription, Task, Window, div, px,
 };
 use nu_protocol::Value;
 
 use crate::engine::Snapshot;
 use crate::refine::Refinement;
 use crate::stages;
-use crate::strings::{self, Args, Group, NotReady, Preview, Step, Target};
+use crate::strings::{self, Args, Group, NotReady, Preview, SAMPLE_ROWS, Step, Target};
 use crate::ui::chips::{chip, chip_row};
 use crate::ui::{Look, MonoText as _, close_button, panel};
 
@@ -32,13 +35,12 @@ pub enum StringsEvent {
     Refine(Refinement),
 }
 
-/// What the preview shows.
-enum Shown {
-    /// The step ran on the first few values and made these.
-    Ran(Preview),
-    /// The step failed on them, for this reason.
-    Failed(String),
-}
+/// How long the preview waits after a keystroke before it runs, so it
+/// changes once a person pauses rather than at every letter, when a half
+/// typed pattern may fail or match nothing.
+const TYPING_PAUSE: Duration = Duration::from_millis(300);
+/// How strongly a preview that no longer matches the boxes is drawn.
+const FADED: f32 = 0.45;
 
 /// The String Builder of one Block.
 pub struct StringsView {
@@ -56,7 +58,14 @@ pub struct StringsView {
     second: Entity<InputState>,
     regex: bool,
     all: bool,
-    shown: Option<Shown>,
+    /// The last preview that ran. It stays on screen while the next one
+    /// waits or runs, and when that one fails, so the panel keeps its size.
+    preview: Option<Preview>,
+    /// Why the latest run failed, when it did.
+    failed: Option<String>,
+    /// Whether `preview` was made before the step or its boxes last
+    /// changed, so it is drawn faded.
+    stale: bool,
     /// Stops the preview running, when another replaces it.
     cancel: Arc<AtomicBool>,
     _read: Task<()>,
@@ -90,7 +99,7 @@ impl StringsView {
             .map(|input| {
                 cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                     if let InputEvent::Change = event {
-                        this.run_preview(cx);
+                        this.run_preview(TYPING_PAUSE, cx);
                     }
                 })
             })
@@ -122,7 +131,9 @@ impl StringsView {
             second: second_box,
             regex: false,
             all: false,
-            shown: None,
+            preview: None,
+            failed: None,
+            stale: false,
             cancel: Arc::new(AtomicBool::new(false)),
             _read: read,
             _preview: None,
@@ -153,14 +164,14 @@ impl StringsView {
             self.step = None;
         }
         self.target = Some(target);
-        self.run_preview(cx);
+        self.run_preview(Duration::ZERO, cx);
     }
 
     /// Picks a step, labelling its boxes for it, or unpicks it.
     fn pick_step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         if self.step == Some(step) {
             self.step = None;
-            self.run_preview(cx);
+            self.run_preview(Duration::ZERO, cx);
             return;
         }
         self.step = Some(step);
@@ -174,54 +185,86 @@ impl StringsView {
         if let Some(first) = fields.first().map(|_| &self.first) {
             first.read(cx).focus_handle(cx).focus(window, cx);
         }
-        self.run_preview(cx);
+        self.run_preview(Duration::ZERO, cx);
     }
 
     fn toggle_regex(&mut self, cx: &mut Context<Self>) {
         self.regex = !self.regex;
-        self.run_preview(cx);
+        self.run_preview(Duration::ZERO, cx);
     }
 
     fn toggle_all(&mut self, cx: &mut Context<Self>) {
         self.all = !self.all;
-        self.run_preview(cx);
+        self.run_preview(Duration::ZERO, cx);
     }
 
     /// Runs the step on the first few values off the UI thread, dropping
-    /// any run it replaces.
-    fn run_preview(&mut self, cx: &mut Context<Self>) {
+    /// any run it replaces. The last preview stays until the new one is
+    /// ready, faded once it no longer matches the boxes.
+    ///
+    /// # Arguments
+    ///
+    /// * `after` - How long to wait first: [`TYPING_PAUSE`] after a
+    ///   keystroke, nothing after a click.
+    /// * `cx` - The builder's context.
+    fn run_preview(&mut self, after: Duration, cx: &mut Context<Self>) {
         self.cancel.store(true, Ordering::Relaxed);
+        // Dropping a task that hasn't finished stops it, timer and all.
         self._preview = None;
-        self.shown = None;
+        self.failed = None;
+        if self.step.is_none() {
+            self.preview = None;
+        }
         cx.notify();
         let (Some(Ok(code)), Some(step), Some(target)) =
             (self.code(cx), self.step, self.target.clone())
         else {
+            // Typing keeps the last preview while a box is half done. A
+            // click to another step or column drops it, as it no longer
+            // says anything about what is picked.
+            if after.is_zero() {
+                self.preview = None;
+            }
+            self.stale = true;
             return;
         };
+        // A click's preview comes back at once, so the old one isn't faded
+        // for the moment between, which would flicker.
+        if !after.is_zero() {
+            self.stale = true;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
         let snapshot = self.snapshot.clone();
         let sample = strings::sample(&self.value);
-        let running = cx.background_spawn(async move {
-            match stages::probe_on(&snapshot, &code, sample.clone(), cancel) {
-                Ok(output) => {
-                    let config = snapshot.engine_state.get_config();
-                    Shown::Ran(strings::preview(
-                        step,
-                        &target,
-                        &sample,
-                        &output.value,
-                        config,
-                    ))
-                }
-                Err(err) => Shown::Failed(err.to_string()),
-            }
-        });
         self._preview = Some(cx.spawn(async move |this, cx| {
-            let shown = running.await;
+            if !after.is_zero() {
+                cx.background_executor().timer(after).await;
+            }
+            let running = cx.background_spawn(async move {
+                let output = stages::probe_on(&snapshot, &code, sample.clone(), cancel)
+                    .map_err(|err| err.to_string())?;
+                let config = snapshot.engine_state.get_config();
+                Ok(strings::preview(
+                    step,
+                    &target,
+                    &sample,
+                    &output.value,
+                    config,
+                ))
+            });
+            let ran: Result<Preview, String> = running.await;
             let _ = this.update(cx, |this, cx| {
-                this.shown = Some(shown);
+                match ran {
+                    Ok(preview) => {
+                        this.preview = Some(preview);
+                        this.stale = false;
+                    }
+                    Err(reason) => {
+                        this.failed = Some(reason);
+                        this.stale = true;
+                    }
+                }
                 cx.notify();
             });
         }));
@@ -326,42 +369,51 @@ impl StringsView {
         )
     }
 
+    /// The preview: a header line and room for [`SAMPLE_ROWS`] rows,
+    /// whatever is in them, so the panel stays the same height as the
+    /// preview changes. It is there once a step is picked, blank until a
+    /// preview has run.
     fn preview_grid(&self, look: &Look) -> Option<AnyElement> {
+        // `?` on an `Option` returns `None` from here when no step is picked.
+        self.step?;
         let palette = &look.palette;
-        let grid = match self.shown.as_ref()? {
-            Shown::Failed(reason) => {
-                return Some(
-                    div()
-                        .pl(px(80.))
-                        .text_color(palette.danger)
-                        .child(reason.clone())
-                        .into_any_element(),
-                );
-            }
-            Shown::Ran(preview) => preview,
-        };
+        let line = || div().flex().gap_2().overflow_hidden().whitespace_nowrap();
+        // An empty line has no height, so a blank one holds a space.
+        let blank = || line().child(" ");
         let cell = |text: String| {
             div()
                 .w(px(160.))
                 .flex_none()
                 .overflow_hidden()
-                .whitespace_nowrap()
                 .text_ellipsis()
                 .child(text)
         };
-        let header = div()
-            .flex()
-            .gap_2()
-            .text_color(palette.muted)
-            .children(grid.columns.iter().cloned().map(cell));
-        let rows = grid
-            .rows
-            .iter()
-            .map(|row| div().flex().gap_2().children(row.iter().cloned().map(cell)));
-        let empty = grid.rows.is_empty().then(|| {
-            div()
+        let header = match (&self.failed, &self.preview) {
+            (Some(reason), _) => line()
+                .text_color(palette.danger)
+                .text_ellipsis()
+                .child(reason.lines().next().unwrap_or_default().to_string()),
+            (None, Some(grid)) => line()
                 .text_color(palette.muted)
-                .child("Nothing in the first few values")
+                .children(grid.columns.iter().cloned().map(cell)),
+            (None, None) => blank(),
+        };
+        let shown = self.preview.as_ref().map_or(&[][..], |grid| &grid.rows[..]);
+        let empty = self
+            .preview
+            .as_ref()
+            .is_some_and(|grid| grid.rows.is_empty());
+        let rows = (0..SAMPLE_ROWS).map(|place| match shown.get(place) {
+            Some(row) => line().children(row.iter().cloned().map(cell)),
+            None if place == 0 && empty => line()
+                .text_color(palette.muted)
+                .child("Nothing in the first few values"),
+            None => blank(),
+        });
+        // The reason a run failed reads at full strength over the faded
+        // rows it couldn't replace.
+        let header = header.when(self.stale && self.failed.is_none(), |this| {
+            this.opacity(FADED)
         });
         Some(
             div()
@@ -383,8 +435,13 @@ impl StringsView {
                         .overflow_hidden()
                         .mono_text(look)
                         .child(header)
-                        .children(rows)
-                        .children(empty),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .when(self.stale, |this| this.opacity(FADED))
+                                .children(rows),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -425,12 +482,22 @@ impl Render for StringsView {
                     .items_center()
                     .gap_2()
                     .child(
+                        // One line, so code that grows as you type never
+                        // makes the panel taller; the whole of it is in the
+                        // tooltip and goes to the Prompt Editor on Apply.
                         div()
+                            .id("strings-code")
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .when(ready, |this| this.mono_text(&look))
                             .text_color(if ready { palette.ink } else { palette.muted })
-                            .child(summary),
+                            .child(summary.clone())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(summary.clone()).build(window, cx)
+                            }),
                     )
                     .child(
                         Button::new("strings-apply")
@@ -509,5 +576,135 @@ mod tests {
         );
         let numbers = Value::list(vec![Value::int(1, span)], span);
         assert_eq!(text_columns(&numbers), (None, Vec::new()));
+    }
+}
+
+/// Tests that open a window, which need gpui's test platform.
+#[cfg(all(test, feature = "snapshot"))]
+mod window_tests {
+    use gpui::{TestAppContext, VisualTestContext};
+    use nu_protocol::{Span, record};
+
+    use super::*;
+    use crate::settings::Settings;
+    use crate::ui::MonoFonts;
+
+    /// A builder on a table of names, with Parse picked.
+    fn parsing(cx: &mut TestAppContext) -> (Entity<StringsView>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui::init(cx);
+            cx.set_global(Look::new(
+                &Settings::default(),
+                true,
+                &MonoFonts::new("", &[]),
+            ));
+        });
+        let span = Span::test_data();
+        let row = |name: &str| Value::record(record! { "name" => Value::string(name, span) }, span);
+        let names = Arc::new(Value::list(
+            vec![row("Ana Silva"), row("Kofi Mensah")],
+            span,
+        ));
+        let snapshot = crate::engine::test_snapshot();
+        let (builder, cx) =
+            cx.add_window_view(|window, cx| StringsView::new(names, snapshot, None, window, cx));
+        cx.run_until_parked();
+        builder.update_in(cx, |builder, window, cx| {
+            builder.pick_step(Step::Parse, window, cx);
+        });
+        cx.run_until_parked();
+        (builder, cx)
+    }
+
+    /// Types `pattern` in the Pattern box, then lets the pause after typing
+    /// go by when `pause` says so.
+    fn type_pattern(
+        builder: &Entity<StringsView>,
+        pattern: &str,
+        pause: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        builder.update_in(cx, |builder, window, cx| {
+            builder
+                .first
+                .update(cx, |input, cx| input.set_value(pattern, window, cx));
+            builder.run_preview(TYPING_PAUSE, cx);
+        });
+        if pause {
+            cx.executor().advance_clock(TYPING_PAUSE);
+        }
+        cx.run_until_parked();
+    }
+
+    fn columns(builder: &Entity<StringsView>, cx: &VisualTestContext) -> Option<Vec<String>> {
+        cx.read(|cx| {
+            let builder = builder.read(cx);
+            builder.preview.as_ref().map(|grid| grid.columns.clone())
+        })
+    }
+
+    fn state(builder: &Entity<StringsView>, cx: &VisualTestContext) -> (bool, bool) {
+        cx.read(|cx| {
+            let builder = builder.read(cx);
+            (builder.stale, builder.failed.is_some())
+        })
+    }
+
+    /// The preview never empties while a pattern is typed: the last one
+    /// stays, faded, while a brace is open and until a pause.
+    #[gpui::test]
+    fn typing_keeps_the_last_preview_until_a_new_one_runs(cx: &mut TestAppContext) {
+        let (builder, cx) = parsing(cx);
+        let first = || Some(vec!["name".to_string(), "first".to_string()]);
+
+        type_pattern(&builder, "{first}", true, cx);
+        assert_eq!(columns(&builder, cx), first());
+        assert_eq!(state(&builder, cx), (false, false));
+
+        type_pattern(&builder, "{first} {la", false, cx);
+        assert_eq!(state(&builder, cx), (true, false), "faded while it waits");
+        assert_eq!(columns(&builder, cx), first());
+
+        // An open brace can't run, so nothing replaces the last preview.
+        cx.executor().advance_clock(TYPING_PAUSE);
+        cx.run_until_parked();
+        assert_eq!(state(&builder, cx), (true, false));
+        assert_eq!(columns(&builder, cx), first());
+
+        type_pattern(&builder, "{first} {last}", true, cx);
+        assert_eq!(state(&builder, cx), (false, false));
+        assert_eq!(
+            columns(&builder, cx),
+            Some(vec!["name".into(), "first".into(), "last".into()])
+        );
+    }
+
+    /// A pattern that fails says why over the last preview, which stays.
+    #[gpui::test]
+    fn a_failure_is_shown_over_the_last_preview(cx: &mut TestAppContext) {
+        let (builder, cx) = parsing(cx);
+        builder.update(cx, |builder, cx| builder.toggle_regex(cx));
+        type_pattern(&builder, "(?<first>\\w+)", true, cx);
+        let first = || Some(vec!["name".to_string(), "first".to_string()]);
+        assert_eq!(columns(&builder, cx), first());
+
+        type_pattern(&builder, "(?<first>\\w+", true, cx);
+
+        assert_eq!(state(&builder, cx), (true, true));
+        assert_eq!(columns(&builder, cx), first());
+    }
+
+    /// A click to another step drops a preview that no longer fits it.
+    #[gpui::test]
+    fn a_click_to_a_step_that_isnt_ready_drops_the_preview(cx: &mut TestAppContext) {
+        let (builder, cx) = parsing(cx);
+        type_pattern(&builder, "{first}", true, cx);
+
+        builder.update_in(cx, |builder, window, cx| {
+            builder.pick_step(Step::Substring, window, cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(columns(&builder, cx), None);
     }
 }

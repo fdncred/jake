@@ -200,6 +200,9 @@ pub enum NotReady {
     /// A box that takes a whole number holds something else.
     #[error("{0} must be a whole number")]
     NotNumber(&'static str),
+    /// A pattern opens a column's name with `{` and doesn't close it.
+    #[error("Close the {{ with a }}")]
+    OpenBrace,
 }
 
 /// What a step's boxes and switches hold.
@@ -459,6 +462,9 @@ impl Step {
             }
             Self::Parse => {
                 let pattern = required(&args.first, "a pattern")?;
+                if !args.regex && leaves_brace_open(&args.first) {
+                    return Err(NotReady::OpenBrace);
+                }
                 pieces(target, &format!("parse{regex} {pattern}"))
             }
             Self::DetectColumns => match target {
@@ -470,6 +476,19 @@ impl Step {
         };
         Ok(code)
     }
+}
+
+/// Whether a `parse` pattern opens a column's name with `{` and never
+/// closes it, which nushell refuses as a delimiter error. Everything from a
+/// `{` to the next `}` is the name, so a `}` on its own is plain text.
+fn leaves_brace_open(pattern: &str) -> bool {
+    pattern
+        .chars()
+        .fold(false, |open, letter| match (open, letter) {
+            (false, '{') => true,
+            (true, '}') => false,
+            (open, _) => open,
+        })
 }
 
 /// A box's text as a string literal, or why the step can't be written
@@ -584,7 +603,57 @@ pub fn preview(
                 .collect(),
         };
     }
-    grid(output, config)
+    let mut grid = grid(output, config);
+    if let Target::Column(name) = target {
+        grid.lead_with(name, &columns_of(sample));
+    }
+    grid.columns.truncate(PREVIEW_COLUMNS);
+    for row in &mut grid.rows {
+        row.truncate(PREVIEW_COLUMNS);
+    }
+    grid
+}
+
+impl Preview {
+    /// Moves the column a step worked on to the front, then the columns it
+    /// made, so a narrow panel still shows what the step did. The rest keep
+    /// their order after them.
+    fn lead_with(&mut self, worked_on: &str, before: &[&str]) {
+        let rank = |name: &str| match (name == worked_on, before.contains(&name)) {
+            (true, _) => 0,
+            (false, false) => 1,
+            (false, true) => 2,
+        };
+        let mut order: Vec<usize> = (0..self.columns.len()).collect();
+        // A stable sort, so columns of one rank stay in the order they came.
+        order.sort_by_key(|&index| rank(&self.columns[index]));
+        // `mem::take` moves each cell out, leaving an empty string behind,
+        // so nothing is copied.
+        let reorder = |cells: &mut Vec<String>| {
+            *cells = order
+                .iter()
+                .map(|&index| cells.get_mut(index).map(std::mem::take).unwrap_or_default())
+                .collect();
+        };
+        reorder(&mut self.columns);
+        self.rows.iter_mut().for_each(reorder);
+    }
+}
+
+/// Every column the rows of a table have, in the order they first appear.
+fn columns_of(value: &Value) -> Vec<&str> {
+    let mut columns: Vec<&str> = Vec::new();
+    let rows = value.as_list().unwrap_or_default();
+    for name in rows
+        .iter()
+        .filter_map(|row| row.as_record().ok())
+        .flat_map(|record| record.columns())
+    {
+        if !columns.contains(&name.as_str()) {
+            columns.push(name);
+        }
+    }
+    columns
 }
 
 /// The values a step works on: a column's cells, or a list's items.
@@ -614,7 +683,7 @@ fn grid(value: &Value, config: &Config) -> Preview {
             let mut columns: Vec<String> = Vec::new();
             for record in rows.iter().filter_map(|row| row.as_record().ok()) {
                 for name in record.columns() {
-                    if columns.len() < PREVIEW_COLUMNS && !columns.contains(name) {
+                    if !columns.contains(name) {
                         columns.push(name.clone());
                     }
                 }
@@ -669,7 +738,7 @@ fn plain(value: &Value, config: &Config) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::{Span, record};
+    use nu_protocol::{Record, Span, record};
 
     fn args(first: &str) -> Args {
         Args {
@@ -878,6 +947,53 @@ mod tests {
         );
         assert_eq!(shown.columns, ["n", "v"]);
         assert_eq!(shown.rows, [["x", "1"], ["p", ""]]);
+    }
+
+    #[test]
+    fn a_pattern_with_a_brace_left_open_is_not_ready() {
+        let parse = |pattern: &str, regex: bool| {
+            let args = Args {
+                regex,
+                ..args(pattern)
+            };
+            Step::Parse.code(&args, &Target::Values)
+        };
+
+        assert_eq!(parse("{first} {l", false), Err(NotReady::OpenBrace));
+        assert_eq!(parse("{a}{b", false), Err(NotReady::OpenBrace));
+        assert!(parse("{first} {last}", false).is_ok());
+        assert!(parse("a}b {a{b}", false).is_ok());
+        assert!(parse("x{2,", true).is_ok());
+    }
+
+    #[test]
+    fn a_column_preview_leads_with_the_column_and_what_the_step_made() {
+        let span = Span::test_data();
+        let others = |row: &mut Record| {
+            for extra in 0..PREVIEW_COLUMNS {
+                row.push(format!("c{extra}"), Value::int(0, span));
+            }
+        };
+        let mut before = record! { "id" => Value::int(1, span) };
+        others(&mut before);
+        before.push("name", Value::string("Ana Silva", span));
+        let mut after = before.clone();
+        after.push("first", Value::string("Ana", span));
+        after.push("last", Value::string("Silva", span));
+        let sample = Value::list(vec![Value::record(before, span)], span);
+        let output = Value::list(vec![Value::record(after, span)], span);
+
+        let shown = preview(
+            Step::Parse,
+            &column("name"),
+            &sample,
+            &output,
+            &Config::default(),
+        );
+
+        assert_eq!(shown.columns.len(), PREVIEW_COLUMNS);
+        assert_eq!(shown.columns[..4], ["name", "first", "last", "id"]);
+        assert_eq!(shown.rows[0][..4], ["Ana Silva", "Ana", "Silva", "1"]);
     }
 
     #[test]

@@ -260,6 +260,14 @@ key column on each side and which rows to keep. Apply writes a Refinement:
 the rows with no match.
 _Avoid_: merge, lookup, VLOOKUP
 
+**String Builder**:
+A panel below a result that holds text, in columns of nothing but strings,
+a list of strings, one string or a program's output, with steps in rows:
+Tidy, Edit, Filter, Split and Read as. It shows the step on the first few
+values, and Apply writes a Refinement such as `str trim name` or
+`parse "{first} {last}"`.
+_Avoid_: string mode, text tools
+
 **Cell Inspector**:
 One cell of a drawn table opened under it: its cell path, type and whole
 value, with ways to copy it, and on a result, Refinements that `get` or

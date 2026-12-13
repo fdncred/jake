@@ -24,13 +24,19 @@ a window beside jake, or [read them here](docs/tutorial.md).
   into the prompt for you to run. A
   [Value Checklist](docs/tables.md#value-checklists), a
   [pivot](docs/tables.md#pivots-and-frequencies), a
-  [join](docs/tables.md#joining-two-tables) or an
+  [join](docs/tables.md#joining-two-tables), a
+  [conversion](docs/tables.md#converting-a-column) or an
   [edited cell](docs/tables.md#inspecting-a-cell) writes its code the same
   way.
+- The [String Builder](docs/tables.md#working-with-text) writes `str`,
+  `split`, `parse` and `detect columns` steps for a column of text, a list
+  of strings or a program's output, and shows each step on the first few
+  values before you run it.
 - Hold alt over a cell to mark
   [the code that made it](docs/tables.md#where-a-value-came-from).
 - [`chart`](docs/charts.md) draws a pipeline's rows as bars, a line, a
-  histogram or a scatter.
+  histogram or a scatter, and **Switch axes** trades the columns along the
+  bottom and up the side.
 - Text marked as [Markdown](docs/markdown.md) is drawn formatted.
 - `vim`, `htop`, `less` and progress bars run in a
   [terminal inside their Entry](docs/terminals.md).

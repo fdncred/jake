@@ -15,9 +15,10 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
 - [The window](the-window.md): the Transcript, Entries and Blocks, the Prompt
   Editor and the status bar.
 - [Tables](tables.md): Drawn and Text views, `table` flags, nested values,
-  Value Checklists, pivots, joins, the Cell Inspector, Cell Origin, column
-  profiles, data bars and right-click refinements.
-- [Charts](charts.md): `chart` and the Chart button.
+  Value Checklists, pivots, joins, column conversions, the String Builder,
+  the Cell Inspector, Cell Origin, column profiles, data bars and
+  right-click refinements.
+- [Charts](charts.md): `chart`, the Chart button and Switch axes.
 - [Markdown](markdown.md): text drawn formatted, with its source a click away.
 - [Programs in a terminal](terminals.md): `vim`, `htop`, `less` and progress
   bars inside the Transcript.

@@ -189,12 +189,17 @@ isn't. Below it, each step is a chip, in rows by what it does:
   conversions from [Converting a column](#converting-a-column). For a
   string it has CSV, TSV and JSON instead.
 
-A step with boxes puts the cursor in the first. As you type, the Preview runs
-the step on the first few values, or the first 20 lines of a string, and
-shows each value before and after, or the table it makes. Nothing outside the
-preview runs. A step that can't run on those values, such as a regular
-expression with a typo, shows Nushell's error in its place. The line at the
-bottom shows the code, or says what is still missing.
+A step with boxes puts the cursor in the first. When you stop typing, the
+Preview runs the step on the first few values, or the first 20 lines of a
+string, and shows each value before and after, or the table it makes. On a
+column, the table starts with that column and the columns the step made.
+Nothing outside the preview runs. Until the new preview is ready, the last
+one stays, faded. A step that can't run on those values, such as a regular
+expression with a typo, shows Nushell's error over the last preview. The
+Preview keeps the same height throughout, so the window doesn't jump as you
+type. The line at the bottom shows the code on one line, whole in its
+tooltip, or says what is still missing, such as the `}` that closes a
+Parse pattern's `{`.
 
 **Apply** writes the step into the Prompt Editor, on the end of the Entry's
 pipeline, as [Refining a result](#refining-a-result) does, and closes the
