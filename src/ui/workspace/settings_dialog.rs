@@ -4,7 +4,6 @@
 use gpui::assets::IconName;
 use gpui::component::button::Button;
 use gpui::component::group_box::GroupBoxVariant;
-use gpui::component::notification::Notification;
 use gpui::component::setting::{self, SettingField, SettingGroup, SettingItem, SettingPage};
 use gpui::component::{ActiveTheme as _, WindowExt as _};
 use gpui::{
@@ -18,6 +17,7 @@ use crate::settings::{
     CopyFormat, FONT_SIZE_RANGE, Feature, NestedDoubleClick, Settings, TABLE_WIDTHS, TableStyle,
     TableViewChoice, ThemeChoice, table_width_label,
 };
+use crate::ui::actions::OpenWith;
 use crate::ui::{Look, MonoFonts};
 
 /// The dialog's width and height, in ems, when the window has room for them.
@@ -242,7 +242,8 @@ impl Rows {
         .keywords(["font", "zoom"])
     }
 
-    /// The button that opens the settings file.
+    /// The button that closes the dialog and opens the settings file in
+    /// the Transcript.
     fn settings_file(&self) -> SettingItem {
         let workspace = self.workspace.clone();
         let field = SettingField::render(move |_, _, _| {
@@ -251,13 +252,17 @@ impl Rows {
                 .outline()
                 .label("Open File")
                 .on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
                     let _ = workspace.update(cx, |workspace, cx| {
-                        workspace.open_settings_file(window, cx);
+                        workspace.open_settings_file(OpenWith::Jake, window, cx);
                     });
                 })
         });
         SettingItem::new("Settings File", field)
-            .description("Everything here, and a few settings more, in settings.json.")
+            .description(
+                "Everything here, and a few settings more, in settings.json. It opens in the \
+                 Transcript, and a save there takes effect at once.",
+            )
             .keywords(["json", "advanced"])
     }
 
@@ -439,17 +444,6 @@ impl Workspace {
                 .w(size.width)
                 .child(div().h(size.height).child(view.clone()))
         });
-    }
-
-    /// Opens the settings file in the system's editor for it.
-    pub(super) fn open_settings_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reload_settings();
-        if let Err(err) = self.settings.save() {
-            window.push_notification(Notification::error(err.to_string()), cx);
-        }
-        if let Ok(path) = Settings::path() {
-            cx.open_with_system(&path);
-        }
     }
 }
 

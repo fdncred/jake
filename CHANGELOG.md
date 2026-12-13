@@ -2,6 +2,20 @@
 
 Notable changes to jake, newest first. Version numbers follow [Semantic Versioning](https://semver.org/). Binaries for each release are on its [GitHub release](https://github.com/fdncred/jake/releases).
 
+## [Unreleased]
+
+### Added
+
+- jake watches its settings file, so a save takes effect in every window at once. That save can be `open settings.json | upsert theme light | save -f settings.json` in the Transcript, or one from an editor. A save that isn't valid JSON leaves the settings as they were, and a notification says what is wrong. See [Settings](https://github.com/fdncred/jake/blob/main/docs/settings-and-keys.md#settings).
+
+### Changed
+
+- **Settings > Open Settings File** is now a submenu. **In jake** runs `open` on the file as an Entry, where Nushell can change it. **In Your Editor** runs the editor `config nu` uses, in a Terminal Block when it needs a terminal. **In Default App** does what the item did before, and **Show in Finder** shows the file in its folder. The Settings dialog's **Open File** button now opens the file in jake and closes the dialog. Before, the file opened only in the system's app for JSON files, which could be Xcode.
+
+### Fixed
+
+- Opening the settings file while it held edits that weren't valid JSON wrote jake's settings over those edits. jake now leaves the file alone and says what is wrong with it.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

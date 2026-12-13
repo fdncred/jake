@@ -66,6 +66,7 @@ mod notebook;
 mod rewind;
 mod save_png;
 mod settings_dialog;
+mod settings_file;
 mod side_panels;
 mod tutorial;
 
@@ -437,6 +438,8 @@ pub struct Workspace {
     agents: agents::Agents,
     /// Forwards agents' calls, in the window they go to.
     _agent_events: Task<()>,
+    /// Puts the settings file into effect when it is saved.
+    _settings_watch: Option<settings_file::SettingsWatch>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -540,6 +543,7 @@ impl Workspace {
             branched,
             agents: agents::Agents::default(),
             _agent_events: Task::ready(()),
+            _settings_watch: Self::watch_settings_file(window, cx),
             _subscriptions: subscriptions,
         };
         workspace._events = workspace.pump(events, window, cx);
@@ -2205,6 +2209,18 @@ impl Workspace {
             log::error!("{err}");
             window.push_notification(Notification::error(err.to_string()), cx);
         }
+        self.apply_settings(width, window, cx);
+    }
+
+    /// Puts `self.settings` into effect.
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - The Table Width before them, so tables shown as text
+    ///   are redrawn only when it changed.
+    /// * `window` - The window.
+    /// * `cx` - The view's context.
+    fn apply_settings(&mut self, width: u32, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_agents(window, cx);
         self.apply_look(window, cx);
         if self.settings.table_width != width {
@@ -3306,8 +3322,8 @@ impl Render for Workspace {
                 }
             }))
             .on_action(
-                cx.listener(|this, _: &actions::OpenSettingsFile, window, cx| {
-                    this.open_settings_file(window, cx)
+                cx.listener(|this, open: &actions::OpenSettingsFile, window, cx| {
+                    this.open_settings_file(open.0, window, cx)
                 }),
             )
             .on_action(cx.listener(|this, _: &actions::OpenSettings, window, cx| {

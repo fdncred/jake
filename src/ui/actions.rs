@@ -52,9 +52,49 @@ gpui::actions!(
         OpenConfig,
         OpenEnvConfig,
         OpenSettings,
-        OpenSettingsFile,
     ]
 );
+
+/// Opens jake's settings file in the place [`OpenWith`] names.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = jake, no_json)]
+pub struct OpenSettingsFile(pub OpenWith);
+
+/// Where a file jake keeps opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenWith {
+    /// As an Entry that runs `open` on it, so nushell can change it.
+    Jake,
+    /// In the editor `config nu` uses: `$env.config.buffer_editor`, else
+    /// `$env.VISUAL` or `$env.EDITOR`.
+    Editor,
+    /// In the app the system opens its kind of file with.
+    DefaultApp,
+    /// Selected in the system's file manager.
+    FileManager,
+}
+
+impl OpenWith {
+    /// Every place, in menu order.
+    pub const ALL: [Self; 4] = [
+        Self::Jake,
+        Self::Editor,
+        Self::DefaultApp,
+        Self::FileManager,
+    ];
+
+    /// The menu's name for it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Jake => "In jake",
+            Self::Editor => "In Your Editor",
+            Self::DefaultApp => "In Default App",
+            Self::FileManager if cfg!(target_os = "macos") => "Show in Finder",
+            Self::FileManager if cfg!(windows) => "Show in File Explorer",
+            Self::FileManager => "Show in File Manager",
+        }
+    }
+}
 
 /// Copies the result through a [`Conversion`].
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -318,7 +358,9 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
                     .checked(feature.enabled(settings))
             }))),
             MenuItem::separator(),
-            MenuItem::action("Open Settings File", OpenSettingsFile),
+            MenuItem::submenu(Menu::new("Open Settings File").items(
+                OpenWith::ALL.map(|with| MenuItem::action(with.label(), OpenSettingsFile(with))),
+            )),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
@@ -439,6 +481,37 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn the_settings_file_opens_in_jake_or_elsewhere() {
+        let open = submenu(
+            menus(&Settings::default(), &[]),
+            "Settings",
+            "Open Settings File",
+        );
+
+        let names: Vec<String> = open
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, action, .. } => {
+                    let with = action.as_any().downcast_ref::<OpenSettingsFile>()?.0;
+                    Some(format!("{name}: {with:?}"))
+                }
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            names[..3],
+            [
+                "In jake: Jake",
+                "In Your Editor: Editor",
+                "In Default App: DefaultApp"
+            ]
+        );
+        assert!(names[3].starts_with("Show in ") && names[3].ends_with(": FileManager"));
     }
 
     #[test]
