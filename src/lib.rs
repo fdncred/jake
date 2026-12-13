@@ -38,6 +38,7 @@ pub mod settings;
 pub mod sources;
 pub mod stages;
 pub mod stdio;
+pub mod strings;
 pub mod structure;
 pub mod trace;
 pub mod tutorial;

@@ -20,6 +20,7 @@ mod script_debugger;
 mod script_graph;
 mod side;
 mod sources;
+mod strings;
 mod table;
 mod terminal;
 mod text;

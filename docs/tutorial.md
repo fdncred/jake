@@ -266,6 +266,59 @@ makes the change.
 
 More in [Tables](tables.md#inspecting-a-cell).
 
+## Working with text
+
+A lot of data arrives as text, such as the fields of a CSV file or what a
+program prints. The `str` commands change text, and `help str` lists them.
+
+```nu
+"  Office Chair " | str trim | str downcase
+```
+
+`parse` takes text apart with a pattern. Each name in braces becomes a
+column.
+
+```nu
+open customers.json | get name | parse "{first} {last}"
+```
+
+`lines` makes a row of each line. Here it finds the jobs in the restock note
+that aren't done yet.
+
+```nu
+open --raw notes.md | lines | where $it starts-with "- [ ]"
+```
+
+`split row` and `split column` cut text at a separator you choose, and
+`detect columns` reads text laid out in columns, the way many programs print
+it.
+
+The **Strings** panel writes these for you and shows what they do before
+anything runs. Run the customers again.
+
+```nu
+open customers.json
+```
+
+1. Click **Strings** under the table. The panel lists the columns that hold
+   only text, `name` and `tier`, and picks `name`.
+2. Click **Parse** in the **Split** row and type `{first} {last}` in
+   **Pattern**. The preview shows the first five rows with two new columns.
+3. Click **Apply**, and the step goes on the end of the pipeline in the
+   prompt. Press Enter.
+
+The table keeps its other columns and gains `first` and `last`. A row the
+pattern doesn't fit stays in the table, with nothing in the new columns.
+
+The **Tidy**, **Edit** and **Filter** rows trim, change case, replace, cut
+out part of the text and keep the rows that match. The last row, **Read
+as**, converts a column, like the `into int` you typed for `stock.csv` in
+the lesson on variables. Right-click the `tier` header and pick **Work on
+tier's text** to open the panel on that column. The panel also works on a
+list of strings, on one string, and on what a program printed.
+
+More in [Working with text](tables.md#working-with-text).
+
 ## Values inside values
 
 A cell can hold a record, a list or a whole table. Each order has a `ship`
@@ -320,21 +373,37 @@ More in [Pivots and frequencies](tables.md#pivots-and-frequencies).
 
 ## Charts
 
-End a pipeline with `chart` to draw it.
+End a pipeline with `chart` to draw it. `--x` names the column along the
+bottom, and `--y` the one up the side.
 
 ```nu
 open orders.nuon | chart bar --x item --y price
 ```
 
-The menus along the top change the kind of chart and its columns. Leave them
-out of the command and jake picks from the data.
+The menus along the top change the kind of chart and its columns. Click
+**Switch axes** beside them, and the bars lie on their side, each price
+running out from its item.
+
+Now click **Edit**, the pencil, on the Entry. Put `where price > 100 |`
+before `chart` and press Enter. Seven bars are left, still on their side. A chart keeps
+what you picked above it until you change what its `chart` asks for.
+
+Leave the kind and columns out, and jake picks them from the data.
 
 ```nu
 open orders.nuon | select placed price | chart
 ```
 
-A column of dates makes a line. **Table** under the chart goes back to the
-rows, and every table has a **Chart** button.
+A column of dates makes a line, and a column of names makes bars. When you
+don't name the columns and the names won't fit under standing bars, jake
+lays the bars down.
+
+```nu
+open orders.nuon | select item price | chart
+```
+
+**Table** under a chart goes back to the rows, and every table has a
+**Chart** button.
 
 **Settings > Data Bars** is a lighter option. It draws a bar behind each
 number in a table.

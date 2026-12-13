@@ -118,12 +118,23 @@ impl Workspace {
                 (copy.into(), size, cut)
             }
             Subject::Chart(view) => {
-                let (id, table, request) = {
+                let (id, table, request, carried) = {
                     let chart = view.read(cx);
-                    (chart.id(), chart.table().clone(), chart.request().clone())
+                    let carried = chart.is_carried_over();
+                    (
+                        chart.id(),
+                        chart.table().clone(),
+                        chart.request().clone(),
+                        carried,
+                    )
                 };
-                let copy = cx.new(|cx| ChartView::new(id, table, request, cx).for_picture());
-                (copy.into(), ChartView::picture_size(&look), None)
+                let copy = cx.new(|cx| {
+                    ChartView::new(id, table, request, cx)
+                        .carried_over(carried)
+                        .for_picture()
+                });
+                let size = copy.update(cx, |copy, cx| copy.picture_size(&look, window, cx));
+                (copy.into(), size, None)
             }
         };
         let picture = Picture {

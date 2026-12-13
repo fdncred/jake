@@ -59,11 +59,13 @@ the Entry's buttons, in this order:
 | Rerun (circular arrow) | Runs the Entry again in its place | [Notebooks](notebooks.md) |
 | Rewind (double arrow) | Takes back the last edit and runs it again, then the Entries after it. On an Entry never edited, makes the Session as it was before it ran | [Notebooks](notebooks.md#taking-back-an-edit) |
 | Branch from Here (forked line) | Opens a second window that starts from just before the Entry ran, to try something else and keep this | [Notebooks](notebooks.md#branching) |
+| Delete (trash can) | Takes the Entry out of the Transcript. The Session keeps what it did, such as its variables, as Clear leaves them | |
 
 An Entry only gets the buttons that make sense for it. Stages needs more
 than one command. Effects needs a command that writes, deletes, moves or
 sends. A pipeline that calls `input` or `explore`, or ran a program in a
-terminal, has no Live button. Rewind shows only while nothing runs. An Entry
+terminal, has no Live button. Rewind shows only while nothing runs, and
+Delete only while the Entry itself isn't running. An Entry
 a coding agent ran is marked **Agent** before its buttons. See
 [Agents](agents.md).
 

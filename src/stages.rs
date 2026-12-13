@@ -475,6 +475,50 @@ pub fn probe_source(snapshot: &Snapshot, source: &str, cancel: Arc<AtomicBool>) 
     output.ok()
 }
 
+/// Runs `source` on `input` in a Probe, as the String Builder's preview
+/// runs a step on the first few values. Only for source jake wrote from
+/// commands that change nothing outside the value they are given.
+///
+/// # Arguments
+///
+/// * `snapshot` - The Session the source runs in.
+/// * `source` - One pipeline, such as `str trim name`.
+/// * `input` - What the pipeline is given.
+/// * `cancel` - Set to stop it.
+///
+/// # Returns
+///
+/// What the source passed on.
+///
+/// # Errors
+///
+/// Returns an error when the source fails to parse or run, or is stopped.
+pub fn probe_on(
+    snapshot: &Snapshot,
+    source: &str,
+    input: Value,
+    cancel: Arc<AtomicBool>,
+) -> Result<Output, StageError> {
+    let pipeline = Pipeline {
+        source: source.to_string(),
+        prelude: 0..0,
+        stages: vec![Stage {
+            range: 0..source.len(),
+            label: label(source),
+            safe: true,
+            recordable: true,
+        }],
+        hold: None,
+        record_hold: None,
+    };
+    let mut probe = Probe::new(snapshot, Arc::new(pipeline), cancel, false);
+    probe.resume_at(0, Output::new(input, false, None));
+    probe
+        .step()
+        .map(|(_, output)| output)
+        .expect("a Probe of one Stage has a Stage to run")
+}
+
 fn whole_source_hold(engine_state: &EngineState, source: &str, judge: Judge) -> Option<Hold> {
     let mut working_set = StateWorkingSet::new(engine_state);
     let base = working_set.next_span_start();
@@ -1185,6 +1229,26 @@ mod tests {
             .merge_delta(delta)
             .expect("defs merge");
         snapshot
+    }
+
+    #[test]
+    fn a_probe_on_a_value_runs_the_source_on_that_value() {
+        let snapshot = snapshot();
+        let input = || Value::test_string("  Foo Bar ");
+
+        let trimmed = probe_on(&snapshot, "str trim", input(), Arc::default());
+        let failed = probe_on(
+            &snapshot,
+            "str replace --regex '(' x",
+            input(),
+            Arc::default(),
+        );
+
+        assert_eq!(
+            trimmed.expect("str trim runs").value.as_str().ok(),
+            Some("Foo Bar")
+        );
+        assert!(failed.is_err());
     }
 
     #[test]

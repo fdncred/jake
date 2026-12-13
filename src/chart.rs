@@ -3,14 +3,24 @@
 //! A chart reads the Table's cells, not its value, so it grows with a
 //! streaming list as its rows arrive.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use gpui::SharedString;
 use nu_protocol::{FromValue, IntoValue, PipelineMetadata};
 use thiserror::Error;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::model::{Table, TableKind, ValueKind};
 
 /// The most bars a bar chart draws; past that it draws the first ones.
 pub const MAX_BARS: usize = 200;
+/// The most bars a bar chart draws lying on its side, one under another,
+/// which makes it taller with each bar.
+pub const MAX_HORIZONTAL_BARS: usize = 100;
+/// The most characters a name beside a lying bar keeps; a longer one loses
+/// its middle.
+pub const MAX_NAME: usize = 40;
 
 /// The kinds of chart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +62,7 @@ pub struct ChartRequest {
     pub kind: Option<String>,
     /// `--x`: the column along the bottom.
     pub x: Option<String>,
-    /// `--y`: the column of values.
+    /// `--y`: the column up the side.
     pub y: Option<String>,
 }
 
@@ -66,6 +76,65 @@ impl ChartRequest {
             .custom
             .get(Self::METADATA_KEY)
             .and_then(|value| Self::from_value(value.clone()).ok())
+    }
+
+    /// The request with the column `name` left for the data to suggest,
+    /// on whichever axis it was, or `None` when it names no such column.
+    pub fn without_column(&self, name: &str) -> Option<Self> {
+        let names = |column: &Option<String>| column.as_deref() == Some(name);
+        (names(&self.x) || names(&self.y)).then(|| Self {
+            kind: self.kind.clone(),
+            x: self.x.clone().filter(|x| x != name),
+            y: self.y.clone().filter(|y| y != name),
+        })
+    }
+}
+
+/// How a table Block shows its result.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ResultView {
+    /// Drawn as a table.
+    Drawn,
+    /// As `table` prints it.
+    Text,
+    /// As this chart.
+    Chart(ChartRequest),
+}
+
+/// How the user had a result shown, kept for when its Entry runs again.
+/// The pick holds until the source asks for something else, with its own
+/// `chart` or `table` call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewChoice {
+    /// How the source asked for it to be shown when the pick was made.
+    asked: ResultView,
+    /// How it was shown.
+    shown: ResultView,
+}
+
+impl ViewChoice {
+    /// A pick of `shown`, made while the source asked for `asked`.
+    pub fn new(asked: ResultView, shown: ResultView) -> Self {
+        Self { asked, shown }
+    }
+
+    /// How to show a new result, given how its source asks for it now.
+    ///
+    /// # Arguments
+    ///
+    /// * `asked` - How the new result's source asks for it to be shown.
+    ///
+    /// # Returns
+    ///
+    /// How to show it, and whether that is the user's pick rather than
+    /// what the source asks for.
+    pub fn apply(self, asked: ResultView) -> (ResultView, bool) {
+        if self.asked == asked {
+            let picked = self.shown != asked;
+            (self.shown, picked)
+        } else {
+            (asked, false)
+        }
     }
 }
 
@@ -84,15 +153,32 @@ pub enum ChartError {
     UnknownKind(String),
 }
 
+/// Which way a bar chart's bars point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Orientation {
+    /// Up from the bottom, with their values up the side. Every other kind
+    /// of chart stands too.
+    Standing,
+    /// Out from the side, with their values along the bottom.
+    Lying,
+    /// Lying when the names they are plotted against don't fit side by
+    /// side, else standing: no column was named for either axis.
+    ToFit,
+}
+
 /// Which columns a chart plots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChartSpec {
     /// The kind.
     pub kind: ChartKind,
-    /// The data column along the bottom, or `None` for row numbers.
-    pub x: Option<usize>,
+    /// The data column the values are plotted against, or `None` for row
+    /// numbers.
+    pub against: Option<usize>,
     /// The data column of values.
-    pub y: usize,
+    pub values: usize,
+    /// Which way the bars point; it decides which of the two columns runs
+    /// along the bottom.
+    pub orientation: Orientation,
 }
 
 /// What a chart draws.
@@ -175,6 +261,11 @@ impl Extent {
 /// rest what the data suggests. A column of dates makes a line, a column of
 /// names makes bars, and two columns of numbers make a scatter.
 ///
+/// The request names columns by the axis they are drawn along. Bars lie
+/// down, their values along the bottom, when y holds names (or, for a chart
+/// asked to be bars, dates), or when a chart asked to be bars names only x
+/// and it holds amounts. When neither axis is named, the room decides.
+///
 /// # Arguments
 ///
 /// * `table` - The rows so far.
@@ -188,43 +279,51 @@ pub fn choose(table: &Table, request: &ChartRequest) -> Result<ChartSpec, ChartE
     let kinds: Vec<ValueKind> = (0..table.columns.len())
         .map(|column| column_kind(table, column))
         .collect();
-    let find = |name: &str| {
-        table
-            .columns
-            .iter()
-            .position(|column| column.name == name)
-            .ok_or_else(|| ChartError::BadColumn(name.to_string()))
-    };
     let requested_kind = request
         .kind
         .as_deref()
         .map(|name| ChartKind::parse(name).ok_or_else(|| ChartError::UnknownKind(name.into())))
         .transpose()?;
-    let x = request.x.as_deref().map(find).transpose()?;
+    let named_x = named(table, request.x.as_deref())?;
+    let named_y = named(table, request.y.as_deref())?;
+    let is_amount = |column: usize| kinds[column].is_numeric() && kinds[column] != ValueKind::Date;
+    let asked_for_bars = requested_kind == Some(ChartKind::Bar);
+    let orientation = match requested_kind {
+        Some(ChartKind::Line | ChartKind::Histogram | ChartKind::Scatter) => Orientation::Standing,
+        Some(ChartKind::Bar) | None => match (named_x, named_y) {
+            (_, Some((y, _))) if !kinds[y].is_numeric() || (asked_for_bars && !is_amount(y)) => {
+                Orientation::Lying
+            }
+            (Some((x, _)), None) if asked_for_bars && is_amount(x) => Orientation::Lying,
+            (Some(_), _) | (None, Some(_)) => Orientation::Standing,
+            (None, None) => Orientation::ToFit,
+        },
+    };
+    let (requested_kind, against, named_values) = match orientation {
+        Orientation::Lying => (Some(ChartKind::Bar), named_y, named_x),
+        Orientation::Standing | Orientation::ToFit => (requested_kind, named_x, named_y),
+    };
+    let against = against.map(|(column, _)| column);
     // A record charts its values against its keys.
     let record_values = (table.kind == TableKind::Record).then_some(1);
-    let y = match request.y.as_deref() {
-        Some(name) => {
-            let y = find(name)?;
-            if !kinds[y].is_numeric() {
+    let values = match named_values {
+        Some((values, name)) => {
+            if !kinds[values].is_numeric() {
                 return Err(ChartError::BadColumn(name.to_string()));
             }
-            y
+            values
         }
-        // Dates are better along the bottom than as values.
+        // Dates are better plotted against than as values.
         None => record_values
             .filter(|values| kinds[*values].is_numeric())
-            .or_else(|| {
-                (0..kinds.len())
-                    .find(|&c| Some(c) != x && kinds[c].is_numeric() && kinds[c] != ValueKind::Date)
-            })
-            .or_else(|| (0..kinds.len()).find(|&c| Some(c) != x && kinds[c].is_numeric()))
+            .or_else(|| (0..kinds.len()).find(|&c| Some(c) != against && is_amount(c)))
+            .or_else(|| (0..kinds.len()).find(|&c| Some(c) != against && kinds[c].is_numeric()))
             .ok_or(ChartError::NoNumbers)?,
     };
     let other = |wanted: fn(ValueKind) -> bool| {
-        (0..kinds.len()).find(|&column| column != y && wanted(kinds[column]))
+        (0..kinds.len()).find(|&column| column != values && wanted(kinds[column]))
     };
-    let x = x.or_else(|| match requested_kind {
+    let against = against.or_else(|| match requested_kind {
         Some(ChartKind::Scatter) => other(ValueKind::is_numeric),
         Some(ChartKind::Histogram) => None,
         Some(ChartKind::Bar) => other(|kind| kind == ValueKind::String)
@@ -238,25 +337,52 @@ pub fn choose(table: &Table, request: &ChartRequest) -> Result<ChartSpec, ChartE
                     .flatten()
             }),
     });
-    let kind = requested_kind.unwrap_or(match x.map(|x| kinds[x]) {
+    let kind = requested_kind.unwrap_or(match against.map(|against| kinds[against]) {
         Some(ValueKind::String) => ChartKind::Bar,
         Some(kind) if kind != ValueKind::Date && kind.is_numeric() => ChartKind::Scatter,
         Some(_) | None => ChartKind::Line,
     });
     // Two columns of numbers, both chosen here, read left to right: the
     // first along the bottom.
-    let (x, y) = match x {
+    let (against, values) = match against {
         Some(later)
             if kind == ChartKind::Scatter
-                && later > y
+                && later > values
                 && request.x.is_none()
                 && request.y.is_none() =>
         {
-            (Some(y), later)
+            (Some(values), later)
         }
-        Some(_) | None => (x, y),
+        Some(_) | None => (against, values),
     };
-    Ok(ChartSpec { kind, x, y })
+    let orientation = match kind {
+        ChartKind::Bar => orientation,
+        ChartKind::Line | ChartKind::Histogram | ChartKind::Scatter => Orientation::Standing,
+    };
+    Ok(ChartSpec {
+        kind,
+        against,
+        values,
+        orientation,
+    })
+}
+
+/// The column of `table` called `name`, if a name is given, with the name
+/// to complain about it by.
+///
+/// # Errors
+///
+/// Returns [`ChartError::BadColumn`] when `table` has no such column.
+fn named<'n>(table: &Table, name: Option<&'n str>) -> Result<Option<(usize, &'n str)>, ChartError> {
+    name.map(|name| {
+        table
+            .columns
+            .iter()
+            .position(|column| column.name == name)
+            .map(|column| (column, name))
+            .ok_or_else(|| ChartError::BadColumn(name.to_string()))
+    })
+    .transpose()
 }
 
 /// What a chart of `table` draws as `spec` says. Rows without a number
@@ -279,13 +405,13 @@ pub fn data(table: &Table, spec: &ChartSpec) -> ChartData {
             // A date cell's text may read "2 years ago"; along an axis the
             // date itself reads better.
             let pattern = spec
-                .x
+                .against
                 .filter(|&x| column_kind(table, x) == ValueKind::Date)
                 .map(|x| date_pattern(rows.clone().filter_map(|row| number(row, x))));
             ChartData::Labeled(
                 rows.filter_map(|row| {
-                    let value = number(row, spec.y)?;
-                    let label = match spec.x {
+                    let value = number(row, spec.values)?;
+                    let label = match spec.against {
                         Some(x) => {
                             let cell = table.rows[row].cells.get(x);
                             let date = cell.and_then(|cell| cell.number).zip(pattern);
@@ -303,8 +429,8 @@ pub fn data(table: &Table, spec: &ChartSpec) -> ChartData {
             )
         }
         ChartKind::Histogram => {
-            let values: Vec<f64> = rows.filter_map(|row| number(row, spec.y)).collect();
-            let kind = column_kind(table, spec.y);
+            let values: Vec<f64> = rows.filter_map(|row| number(row, spec.values)).collect();
+            let kind = column_kind(table, spec.values);
             ChartData::Labeled(
                 histogram(&values, bin_count(values.len()))
                     .into_iter()
@@ -314,37 +440,89 @@ pub fn data(table: &Table, spec: &ChartSpec) -> ChartData {
         }
         ChartKind::Scatter => ChartData::Points(
             rows.filter_map(|row| {
-                let x = match spec.x {
+                let x = match spec.against {
                     Some(x) => number(row, x)?,
                     None => row as f64,
                 };
-                Some((x, number(row, spec.y)?))
+                Some((x, number(row, spec.values)?))
             })
             .collect(),
         ),
     };
     match data {
-        ChartData::Labeled(points) => ChartData::Labeled(unique_labels(points)),
+        ChartData::Labeled(mut points) => {
+            make_unique(points.iter_mut().map(|(label, _)| label));
+            ChartData::Labeled(points)
+        }
         points @ ChartData::Points(_) => points,
     }
 }
 
-/// Labels made unique, since a chart keys its bars and points by label: a
+/// Makes labels unique, since a chart keys its bars and points by label: a
 /// repeat gets its count, as `a (2)`.
-fn unique_labels(points: Vec<(SharedString, f64)>) -> Vec<(SharedString, f64)> {
-    let mut seen: std::collections::HashMap<SharedString, usize> =
-        std::collections::HashMap::with_capacity(points.len());
-    points
-        .into_iter()
-        .map(|(label, value)| {
-            let count = seen.entry(label.clone()).or_insert(0);
-            *count += 1;
-            match *count {
-                1 => (label, value),
-                count => (format!("{label} ({count})").into(), value),
-            }
+fn make_unique<'a>(labels: impl Iterator<Item = &'a mut SharedString>) {
+    let mut seen: HashMap<SharedString, usize> = HashMap::with_capacity(labels.size_hint().0);
+    for label in labels {
+        // Cloning a `SharedString` copies a pointer, not the text.
+        let count = seen.entry(label.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            *label = format!("{label} ({count})").into();
+        }
+    }
+}
+
+/// `name` cut to at most `most` characters by putting an ellipsis in place
+/// of its middle, since names often differ at their ends, as paths and
+/// `Helper (GPU)` do. A character is what a reader sees as one, however
+/// many code points it takes.
+///
+/// # Arguments
+///
+/// * `name` - The text to shorten.
+/// * `most` - The most characters to keep, the ellipsis included.
+///
+/// # Returns
+///
+/// `name` itself when it is short enough, else a shortened copy.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(jake::chart::shorten("abcdefghij", 5), "ab…ij");
+/// ```
+pub fn shorten(name: &str, most: usize) -> Cow<'_, str> {
+    let count = name.graphemes(true).count();
+    if count <= most {
+        return Cow::Borrowed(name);
+    }
+    let kept = most.saturating_sub(1);
+    let tail = kept / 2;
+    let head = kept - tail;
+    // The byte where a character starts, since slicing a `str` takes bytes.
+    let start = |character: usize| {
+        name.grapheme_indices(true)
+            .nth(character)
+            .map_or(name.len(), |(at, _)| at)
+    };
+    Cow::Owned(format!(
+        "{}…{}",
+        &name[..start(head)],
+        &name[start(count - tail)..]
+    ))
+}
+
+/// The names written beside lying bars: each [`shorten`]ed to
+/// [`MAX_NAME`], and made unique again, since bars are keyed by name.
+pub fn short_names<'a>(names: impl Iterator<Item = &'a SharedString>) -> Vec<SharedString> {
+    let mut short: Vec<SharedString> = names
+        .map(|name| match shorten(name, MAX_NAME) {
+            Cow::Borrowed(_) => name.clone(),
+            Cow::Owned(text) => text.into(),
         })
-        .collect()
+        .collect();
+    make_unique(short.iter_mut());
+    short
 }
 
 /// How many ranges a histogram of `count` values counts them in: the
@@ -464,8 +642,9 @@ mod tests {
             spec,
             ChartSpec {
                 kind: ChartKind::Bar,
-                x: Some(0),
-                y: 1
+                against: Some(0),
+                values: 1,
+                orientation: Orientation::ToFit,
             }
         );
         assert_eq!(
@@ -483,7 +662,7 @@ mod tests {
         let scatter = choose(&paired, &ChartRequest::default()).expect("a chart");
 
         assert_eq!(line.kind, ChartKind::Line);
-        assert_eq!(line.x, Some(0));
+        assert_eq!(line.against, Some(0));
         assert_eq!(
             data(&dated, &line),
             ChartData::Labeled(vec![("2024-01-01".into(), 1.), ("2024-01-02".into(), 2.)])
@@ -492,8 +671,9 @@ mod tests {
             scatter,
             ChartSpec {
                 kind: ChartKind::Scatter,
-                x: Some(0),
-                y: 1
+                against: Some(0),
+                values: 1,
+                orientation: Orientation::Standing,
             }
         );
         assert_eq!(
@@ -512,8 +692,9 @@ mod tests {
             spec,
             ChartSpec {
                 kind: ChartKind::Line,
-                x: None,
-                y: 0
+                against: None,
+                values: 0,
+                orientation: Orientation::Standing,
             }
         );
     }
@@ -528,8 +709,9 @@ mod tests {
             spec,
             ChartSpec {
                 kind: ChartKind::Bar,
-                x: Some(0),
-                y: 1
+                against: Some(0),
+                values: 1,
+                orientation: Orientation::ToFit,
             }
         );
     }
@@ -555,16 +737,18 @@ mod tests {
             histogram,
             Ok(ChartSpec {
                 kind: ChartKind::Histogram,
-                x: None,
-                y: 2
+                against: None,
+                values: 2,
+                orientation: Orientation::Standing,
             })
         );
         assert_eq!(
             scatter,
             Ok(ChartSpec {
                 kind: ChartKind::Scatter,
-                x: Some(1),
-                y: 2
+                against: Some(1),
+                values: 2,
+                orientation: Orientation::Standing,
             })
         );
         assert_eq!(missing, Err(ChartError::BadColumn("nope".into())));
@@ -572,12 +756,52 @@ mod tests {
             bars,
             Ok(ChartSpec {
                 kind: ChartKind::Bar,
-                x: Some(1),
-                y: 2
+                against: Some(1),
+                values: 2,
+                orientation: Orientation::ToFit,
             })
         );
         assert_eq!(unknown, Err(ChartError::UnknownKind("pie".into())));
-        assert_eq!(text_y, Err(ChartError::BadColumn("name".into())));
+        assert_eq!(
+            text_y,
+            Ok(ChartSpec {
+                kind: ChartKind::Bar,
+                against: Some(0),
+                values: 1,
+                orientation: Orientation::Lying,
+            })
+        );
+    }
+
+    #[test]
+    fn bars_lie_down_with_their_values_along_the_bottom() {
+        let table = table_with_dates();
+        let request = |kind: Option<&str>, x: Option<&str>, y: Option<&str>| ChartRequest {
+            kind: kind.map(str::to_string),
+            x: x.map(str::to_string),
+            y: y.map(str::to_string),
+        };
+        let orientation = |request: ChartRequest| {
+            choose(&table, &request).map(|spec| (spec.against, spec.values, spec.orientation))
+        };
+
+        let names_up_the_side = orientation(request(None, Some("n"), Some("name")));
+        let dates_up_the_side = orientation(request(Some("bar"), Some("n"), Some("when")));
+        let amounts_along_the_bottom = orientation(request(Some("bar"), Some("n"), None));
+        let names_along_the_bottom = orientation(request(None, Some("name"), Some("n")));
+        let two_names = orientation(request(None, Some("name"), Some("name")));
+
+        assert_eq!(names_up_the_side, Ok((Some(1), 2, Orientation::Lying)));
+        assert_eq!(dates_up_the_side, Ok((Some(0), 2, Orientation::Lying)));
+        assert_eq!(
+            amounts_along_the_bottom,
+            Ok((Some(1), 2, Orientation::Lying))
+        );
+        assert_eq!(
+            names_along_the_bottom,
+            Ok((Some(1), 2, Orientation::Standing))
+        );
+        assert_eq!(two_names, Err(ChartError::BadColumn("name".into())));
     }
 
     #[test]
@@ -604,6 +828,74 @@ mod tests {
                 ("b".into(), 3.)
             ])
         );
+    }
+
+    #[test]
+    fn long_names_lose_their_middle_and_stay_apart() {
+        let accented = "e\u{301}".repeat(10);
+        let names: Vec<SharedString> = vec![
+            "short".into(),
+            format!("{}-one", "x".repeat(50)).into(),
+            format!("{}-one", "x".repeat(51)).into(),
+        ];
+
+        let short = short_names(names.iter());
+
+        assert_eq!(shorten("abc", 3), Cow::Borrowed("abc"));
+        assert_eq!(shorten("abcdefghij", 5), "ab…ij");
+        assert_eq!(shorten(&accented, 5), "e\u{301}e\u{301}…e\u{301}e\u{301}");
+        assert_eq!(short[0], "short");
+        assert_eq!(short[1].graphemes(true).count(), MAX_NAME);
+        assert!(short[1].ends_with("-one"));
+        assert_eq!(short[2], format!("{} (2)", short[1]));
+    }
+
+    #[test]
+    fn a_column_that_is_gone_is_left_to_the_data() {
+        let request = ChartRequest {
+            kind: Some("bar".to_string()),
+            x: Some("name".to_string()),
+            y: Some("size".to_string()),
+        };
+
+        let without_size = request.without_column("size");
+
+        assert_eq!(
+            without_size,
+            Some(ChartRequest {
+                y: None,
+                ..request.clone()
+            })
+        );
+        assert_eq!(request.without_column("other"), None);
+    }
+
+    #[test]
+    fn a_pick_holds_until_the_source_asks_for_something_else() {
+        let kind = |name: &str| {
+            ResultView::Chart(ChartRequest {
+                kind: Some(name.to_string()),
+                ..ChartRequest::default()
+            })
+        };
+        let any_chart = ResultView::Chart(ChartRequest::default());
+        let charted = ViewChoice::new(ResultView::Drawn, any_chart.clone());
+        let tabled = ViewChoice::new(kind("bar"), ResultView::Drawn);
+        let unchanged = ViewChoice::new(kind("bar"), kind("bar"));
+        let printed = ViewChoice::new(ResultView::Drawn, ResultView::Text);
+        let drawn = ViewChoice::new(ResultView::Text, ResultView::Drawn);
+
+        assert_eq!(charted.clone().apply(ResultView::Drawn), (any_chart, true));
+        assert_eq!(charted.apply(kind("line")), (kind("line"), false));
+        assert_eq!(tabled.clone().apply(kind("bar")), (ResultView::Drawn, true));
+        assert_eq!(tabled.apply(ResultView::Drawn), (ResultView::Drawn, false));
+        assert_eq!(unchanged.apply(kind("bar")), (kind("bar"), false));
+        assert_eq!(
+            printed.clone().apply(ResultView::Drawn),
+            (ResultView::Text, true)
+        );
+        assert_eq!(printed.apply(kind("bar")), (kind("bar"), false));
+        assert_eq!(drawn.apply(ResultView::Text), (ResultView::Drawn, true));
     }
 
     #[test]

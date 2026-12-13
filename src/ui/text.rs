@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use gpui::assets::IconName;
 use gpui::base::SelectableText;
+use gpui::component::Selectable as _;
 use gpui::component::text::{TextView as RichText, TextViewState};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -19,9 +20,13 @@ use gpui::{
 use nu_protocol::Value;
 use unicode_width::UnicodeWidthStr;
 
+use super::strings::{StringsEvent, StringsView};
 use super::{Look, MonoText as _, icon_button};
+use crate::engine::Snapshot;
 use crate::model::{BlockId, Line, TableRequest, plain_text};
 use crate::picture::{self, Cut};
+use crate::refine::Refinement;
+use crate::strings;
 
 /// The widest Markdown is drawn, for lines that read easily.
 const MARKDOWN_WIDTH: f32 = 820.;
@@ -43,10 +48,12 @@ pub enum TextKind {
 }
 
 /// What a text block tells the workspace.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum TextEvent {
     /// The user asked to see this table text drawn instead.
     ShowDrawn,
+    /// The user applied a step from the String Builder.
+    Refine(Refinement),
 }
 
 /// One text block.
@@ -77,6 +84,11 @@ pub struct TextView {
     markdown_scroll: ScrollHandle,
     /// For Markdown: whether the last frame drawn offered Expand.
     drawn_overflowing: bool,
+    /// The Session it was made in, once it shows a pipeline's result,
+    /// which the String Builder can then refine.
+    snapshot: Option<Snapshot>,
+    /// The String Builder, when open below the text.
+    strings: Option<Entity<StringsView>>,
 }
 
 impl EventEmitter<TextEvent> for TextView {}
@@ -107,9 +119,64 @@ impl TextView {
             _reparsed: None,
             markdown_scroll: ScrollHandle::new(),
             drawn_overflowing: false,
+            snapshot: None,
+            strings: None,
         };
         view.append(lines);
         view
+    }
+
+    /// Offers the String Builder, for text that is a pipeline's result.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - The Session the pipeline ran in, for the builder's
+    ///   preview.
+    /// * `cx` - The view's context.
+    pub fn set_refinable(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        self.snapshot = Some(snapshot);
+        cx.notify();
+    }
+
+    /// Whether the String Builder can work on it: text that is a
+    /// pipeline's result, a string or a program's output.
+    fn has_strings(&self) -> bool {
+        matches!(self.kind, TextKind::Plain | TextKind::Terminal)
+            && self.table.is_none()
+            && self.snapshot.is_some()
+            && matches!(self.value.as_deref(), None | Some(Value::String { .. }))
+    }
+
+    fn toggle_strings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.strings.take().is_some() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.clone().filter(|_| self.has_strings()) else {
+            return;
+        };
+        let value = match &self.value {
+            Some(value) => value.clone(),
+            // A program's output has no value; its first lines stand in for
+            // it, as they are all the preview runs on.
+            None => {
+                let shown = &self.lines[..self.lines.len().min(strings::SAMPLE_LINES)];
+                Arc::new(Value::string(
+                    plain_text(shown),
+                    nu_protocol::Span::unknown(),
+                ))
+            }
+        };
+        let view = cx.new(|cx| StringsView::new(value, snapshot, None, window, cx));
+        cx.subscribe(&view, |this, _, event: &StringsEvent, cx| match event {
+            StringsEvent::Close => {
+                this.strings = None;
+                cx.notify();
+            }
+            StringsEvent::Refine(refinement) => cx.emit(TextEvent::Refine(refinement.clone())),
+        })
+        .detach();
+        self.strings = Some(view);
     }
 
     /// A copy to draw whole in a picture, with no footer: the lines that
@@ -373,8 +440,10 @@ impl Render for TextView {
         let expandable = expanded || overflowing;
         let markdown = self.kind == TextKind::Markdown;
         let show_source = self.show_source;
-        let footer =
-            (!self.picture && (expandable || self.table.is_some() || markdown)).then(|| {
+        let has_strings = self.has_strings();
+        let footer = (!self.picture
+            && (expandable || self.table.is_some() || markdown || has_strings))
+            .then(|| {
                 div()
                     .flex()
                     .items_center()
@@ -396,6 +465,17 @@ impl Render for TextView {
                         this.child(
                             super::view_button(self.id, true)
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(TextEvent::ShowDrawn))),
+                        )
+                    })
+                    .when(has_strings, |this| {
+                        this.child(
+                            icon_button(("strings", self.id.0), IconName::ALargeSmall)
+                                .label("Strings")
+                                .selected(self.strings.is_some())
+                                .tooltip("Tidy, split, parse and convert text")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_strings(window, cx)
+                                })),
                         )
                     })
                     .when(markdown, |this| {
@@ -422,7 +502,13 @@ impl Render for TextView {
                 });
             }
             let body = self.render_markdown(cap, &look, cx);
-            return div().flex().flex_col().gap_1().child(body).children(footer);
+            return div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(body)
+                .children(footer)
+                .children(self.strings.clone());
         }
         let body = div()
             .id(("text", self.id.0))
@@ -456,7 +542,13 @@ impl Render for TextView {
             wash.unwrap_or(palette.canvas),
             &look,
         );
-        div().flex().flex_col().gap_1().child(body).children(footer)
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(body)
+            .children(footer)
+            .children(self.strings.clone())
     }
 }
 

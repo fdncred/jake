@@ -23,6 +23,7 @@ gpui::assets::icon_assets!(
         ArrowDownToLine,
         ArrowDownWideNarrow,
         ArrowLeft,
+        ArrowLeftRight,
         ArrowUpFromDot,
         ArrowUpNarrowWide,
         BookOpen,

@@ -8,6 +8,10 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 - The Loaded Files Panel. The file button in the toolbar, or cmd-shift-f, lists every file Nushell has loaded, as `view files` does: config files, scripts and modules with their folders, each Entry by its first line, and the standard library. Click one to read its source, highlighted, in a pane below. See [The Loaded Files Panel](https://github.com/fdncred/jake/blob/main/docs/loaded-files-panel.md).
 
+- A Delete button, a trash can at the end of each Entry's buttons, takes the Entry out of the Transcript. The Session keeps what it did, as Clear leaves it. See [The window](https://github.com/fdncred/jake/blob/main/docs/the-window.md).
+- **Convert to** in the menu of a column's header or cells, and of a record's field, writes the column's conversion for the Prompt Editor: **detected type**, with `update cells { detect type }`, or `into string`, `int`, `float`, `bool`, `datetime`, `duration` or `filesize`. **Detect every column's type** reads them all at once. See [Converting a column](https://github.com/fdncred/jake/blob/main/docs/tables.md#converting-a-column).
+- The String Builder. **Strings** below a table with text in it, a list of strings, a string or a program's output, or **Work on name's text** in a column's header menu, opens a panel of steps grouped as Tidy, Edit, Filter, Split and Read as: `str trim` and the cases, `str replace`, `str substring`, `where` with contains, starts-with, ends-with or a regular expression, `split column`, `split row`, `lines`, `parse`, `detect columns`, the conversions and `from csv`, `tsv` and `json`. A preview shows the step on the first few values as you type, and **Apply** writes it into the Prompt Editor. See [Working with text](https://github.com/fdncred/jake/blob/main/docs/tables.md#working-with-text).
+
 ### Changed
 
 - The Scope Panel and the Sources Panel can be open together. With the Loaded Files Panel they are panes beside the Transcript: drag their tabs to rearrange them and their border to make them wider. jake opens with the ones you left open, where you left them. See [Arranging the panels](https://github.com/fdncred/jake/blob/main/docs/loaded-files-panel.md#arranging-the-panels).
@@ -18,6 +22,9 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 - The Pipeline Designer and the script debugger are laid out in panes you can arrange. Drag a pane's tab to move it beside another or into its tabs, drag the borders to resize, and hide or zoom a pane from its menu. jake keeps each window's layout for next time, and **Reset Layout** puts it back. The boxes, toolbars and status bar are redrawn to match each other. See [Arranging the panes](https://github.com/fdncred/jake/blob/main/docs/designer.md#arranging-the-panes).
 - In the Pipeline Designer, a Stage has a pane of its own that says what its command does and takes more than one line, with shift-Enter. Row counts are in the boxes rather than on the lines between them.
 - In the script debugger, the script's output has a pane of its own, the inspector is now the Properties pane, and one button starts a run and continues it, as F5 does.
+- A bar chart of names too many to label side by side lies on its side, one bar under another, each with its name beside it, unless you named its columns. The chart grows taller to fit, up to 100 bars, and a name longer than 40 characters loses its middle; hover a bar to read it whole. Other charts write as many labels along the bottom as fit and leave out the rest. See [Charts](https://github.com/fdncred/jake/blob/main/docs/charts.md).
+- `chart`'s `--x` and `--y`, and the chart's menus, always name the columns along the bottom and up the side. Bars with their values on `x` lie down, so `ls | chart bar --x size --y name` draws lying bars, and **Switch axes** beside the menus trades the two columns of a bar chart or a scatter.
+- The tutorial has a new lesson, Working with text, on `str`, `parse` and `lines` and the Strings panel. Its Charts lesson now shows **Switch axes**, a chart keeping its axes through an edit, and bars lying down when their names won't fit. See [Tutorial](https://github.com/fdncred/jake/blob/main/docs/tutorial.md#working-with-text).
 
 ### Fixed
 
@@ -27,6 +34,9 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 - A save cut short, by a full disk or a crash, could leave the file empty or half written, losing what it held before. jake now writes a new file beside it and puts it in place once it is whole, keeping the old file's permissions. Saves, exports, images, settings, pane layouts and scripts saved from the debugger are all written this way.
 - In the script debugger, going back to the pipeline, opening another script or closing the window dropped edits that weren't saved, without asking. jake now asks whether to save them, drop them or stay.
 - **Open Script...** did nothing when the script picked couldn't be read while another script was open. The debugger's status bar now says why.
+- The labels along the bottom of a chart ran into each other when there were many of them or they were long.
+- Editing an Entry shown as a chart, or running it again, showed its result as a table. It now stays a chart, with the kind, columns and axes picked above it, and an Entry whose `chart` you switched to **Table** stays a table, until the source asks for another chart.
+- Editing an Entry, or running it again, showed its result in the view new Blocks open in and set its Stage Strip by the setting. A result you switched to Text, or to Drawn, now stays that way, and the strip stays open or closed as you left it.
 
 ## [0.3.0] - 2026-12-10
 

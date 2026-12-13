@@ -312,7 +312,12 @@ impl Command for Chart {
                 "The column along the bottom.",
                 Some('x'),
             )
-            .named("y", SyntaxShape::String, "The column of values.", Some('y'))
+            .named(
+                "y",
+                SyntaxShape::String,
+                "The column up the side; bars lie down when it holds names.",
+                Some('y'),
+            )
             .category(Category::Chart)
     }
 
@@ -322,7 +327,9 @@ impl Command for Chart {
 
     fn extra_description(&self) -> &str {
         "Only at the end of a pipeline whose output reaches the screen; anywhere else the \
-         input passes through unchanged. The chart's menus change its kind and columns."
+         input passes through unchanged. Bars stand when their values are on y and lie down \
+         when they are on x. The chart's menus change its kind and columns, and Switch axes \
+         trades x and y."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -334,6 +341,11 @@ impl Command for Chart {
             Example {
                 description: "Chart file sizes as bars",
                 example: "ls | chart bar --x name --y size",
+                result: None,
+            },
+            Example {
+                description: "Chart file sizes as bars lying beside their names",
+                example: "ls | chart bar --x size --y name",
                 result: None,
             },
             Example {

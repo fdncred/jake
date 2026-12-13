@@ -88,6 +88,9 @@ thiserror = "2.0"
 env_logger = { version = "0.11", default-features = false }
 # Display widths of cell text, for aligned copies. Already in the tree.
 unicode-width = "0.2"
+# Shortens long names beside a chart's bars without splitting a character.
+# Already in the tree.
+unicode-segmentation = "1.13"
 # Parses ANSI escapes in strings and captured output. Already in the tree.
 vte = "0.15"
 

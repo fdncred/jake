@@ -521,6 +521,70 @@ impl Workspace {
         self.rerun_next(cx);
     }
 
+    /// Forgets the picks that would outlive the Entry at `index`'s Blocks:
+    /// its result picked to compare or join, and its selected table.
+    fn let_go_of(&mut self, index: usize) {
+        let shown = &self.entries[index];
+        let entry = shown.id;
+        self.comparing.take_if(|pick| pick.entry == entry);
+        self.joining.take_if(|picked| *picked == entry);
+        if let Some(selected) = &self.selected_table
+            && shown
+                .blocks
+                .iter()
+                .chain(&shown.alternates)
+                .any(|view| matches!(view, BlockView::Table(table) if table == selected))
+        {
+            self.selected_table = None;
+        }
+    }
+
+    /// Takes an Entry out of the Transcript, unless it is running. The
+    /// Session keeps what it did, as Clear leaves it.
+    pub(super) fn delete_entry(
+        &mut self,
+        entry: EntryId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        if matches!(self.entries[index].state, EntryState::Running(_)) {
+            return;
+        }
+        if self.editing_of(entry).is_some() {
+            self.stop_editing(window, cx);
+        }
+        self.let_go_of(index);
+        // A queued id that is gone would stop the queue where it stands.
+        self.reruns.queue.retain(|queued| *queued != entry);
+        self.reruns.edited.take_if(|edited| *edited == entry);
+        self.rewound_to.take_if(|rewound| *rewound == entry);
+        self.pending_join.take_if(|pending| pending.involves(entry));
+        self.entries.remove(index);
+        self.list.splice(index..index + 1, 0);
+        cx.notify();
+    }
+
+    /// The Delete button of an Entry's header, while it isn't running.
+    pub(super) fn delete_button(
+        &self,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if matches!(entry.state, EntryState::Running(_)) {
+            return None;
+        }
+        let id = entry.id;
+        Some(
+            icon_button(("delete", id.0), IconName::Trash)
+                .tooltip("Delete this Entry; the Session keeps what it did")
+                .on_click(cx.listener(move |this, _, window, cx| this.delete_entry(id, window, cx)))
+                .into_any_element(),
+        )
+    }
+
     /// Starts the next Entry waiting to run again.
     fn rerun_next(&mut self, cx: &mut Context<Self>) {
         if let Some(entry) = self.reruns.queue.pop_front() {
@@ -534,20 +598,15 @@ impl Workspace {
         let Some(index) = self.position(entry) else {
             return;
         };
-        self.comparing.take_if(|pick| pick.entry == entry);
-        self.joining.take_if(|picked| *picked == entry);
-        let shown = &self.entries[index];
-        if let Some(selected) = &self.selected_table
-            && shown
-                .blocks
-                .iter()
-                .chain(&shown.alternates)
-                .any(|view| matches!(view, BlockView::Table(table) if table == selected))
-        {
-            self.selected_table = None;
-        }
+        self.let_go_of(index);
+        let choice = self.view_choice(index, cx);
         let now = self.now();
         let shown = &mut self.entries[index];
+        if choice.is_some() {
+            shown.view_choice = choice;
+        }
+        shown.text_wanted = None;
+        shown.stages_open = Some(shown.stages.is_some());
         if shown.outdated == Some(Outdated::Waiting) {
             // What an Entry above changed stays when an edit of this one is
             // taken back.

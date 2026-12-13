@@ -39,7 +39,7 @@ use super::text::{TextEvent, TextKind, TextView};
 use super::trace::{TraceEvent, TraceView};
 use super::tutorial::TutorialView;
 use super::{Look, MonoFonts, MonoText as _, TableLines, icon_button};
-use crate::chart::ChartRequest;
+use crate::chart::{ChartRequest, ResultView, ViewChoice};
 use crate::copy::{self, Conversion};
 use crate::engine::{
     self, BootOptions, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot, Status,
@@ -238,6 +238,16 @@ struct Entry {
     /// Whether its tables show nested values inside their cells, once the
     /// user has chosen with Nested; the choice holds as Stages are picked.
     nesting: Option<bool>,
+    /// How its result was shown, drawn, as text or as a chart, when it
+    /// last ran again, for the first table of the run to be shown the same
+    /// way. A run with no table leaves it for the next.
+    view_choice: Option<ViewChoice>,
+    /// A table Block of this run to show as text once its value is in, as
+    /// it was shown before the Entry ran again.
+    text_wanted: Option<BlockId>,
+    /// Whether its Stage strip was open when it last ran again, so it opens
+    /// or stays closed as it was, whatever the setting says.
+    stages_open: Option<bool>,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -282,6 +292,9 @@ impl Entry {
             broken_by: None,
             from_agent: false,
             nesting: None,
+            view_choice: None,
+            text_wanted: None,
+            stages_open: None,
         }
     }
 
@@ -697,9 +710,18 @@ impl Workspace {
             let result = finished.result;
             if let Some(table) = result.and_then(|result| self.table(finished.entry, result, cx)) {
                 table.update(cx, |table, cx| table.set_refinable(cx));
+            } else {
+                self.offer_strings(index, cx);
             }
-            let entry = &self.entries[index];
-            if self.settings.open_stages && entry.pipeline.is_some() && entry.stages.is_none() {
+            if let Some(block) = self.entries[index].text_wanted.take() {
+                self.show_text(finished.entry, block, cx);
+            }
+            let entry = &mut self.entries[index];
+            let open = entry
+                .stages_open
+                .take()
+                .unwrap_or(self.settings.open_stages);
+            if open && entry.pipeline.is_some() && entry.stages.is_none() {
                 self.toggle_stages(finished.entry, cx);
             }
             let entry = &self.entries[index];
@@ -851,6 +873,10 @@ impl Workspace {
         if !lines.is_empty() {
             let frozen = cx.new(|_| TextView::new(block, TextKind::Terminal, lines, None));
             blocks.insert(at, BlockView::Text(frozen));
+            // A program's screen can freeze after its Entry finished.
+            if !matches!(self.entries[index].state, EntryState::Running(_)) {
+                self.offer_strings(index, cx);
+            }
         }
         if live.read(cx).focus_handle(cx).is_focused(window) {
             self.editor
@@ -1028,12 +1054,30 @@ impl Workspace {
         let abbreviated = cx.global::<Look>().abbreviated_rows;
         let text = table.text.take();
         let request = table.request.clone();
-        let chart = ChartRequest::from_metadata(table.metadata.as_deref());
+        let asked = match (
+            ChartRequest::from_metadata(table.metadata.as_deref()),
+            &text,
+        ) {
+            (Some(chart), _) => ResultView::Chart(chart),
+            (None, Some(_)) => ResultView::Text,
+            (None, None) => ResultView::Drawn,
+        };
+        // While an Entry runs again, its first table is shown as its
+        // result was before.
+        let running = matches!(self.entries[index].state, EntryState::Running(_));
+        let (shown, carried) = match running
+            .then(|| self.entries[index].view_choice.take())
+            .flatten()
+        {
+            Some(choice) => choice.apply(asked),
+            None => (asked, false),
+        };
         let explore = ExploreRequest::from_metadata(table.metadata.as_deref());
         let snapshot = self.snapshot.clone();
         let drawn = cx.new(|_| {
-            let mut drawn =
-                TableView::new(id, table, value.clone(), abbreviated).with_snapshot(snapshot);
+            let mut drawn = TableView::new(id, table, value.clone(), abbreviated)
+                .with_snapshot(snapshot)
+                .with_text_asked(text.is_some());
             if let Some(request) = explore {
                 drawn.explore(request.tail);
             }
@@ -1045,34 +1089,57 @@ impl Workspace {
         if explore.is_some() {
             return BlockView::Table(drawn);
         }
-        if let Some(request) = chart {
-            let chart = self.chart_view(entry, &drawn, request, cx);
-            self.entries[index].alternates.push(BlockView::Table(drawn));
-            return BlockView::Chart(chart);
-        }
-        match text {
-            Some(lines) => {
+        match (shown, text) {
+            (ResultView::Chart(chart), _) => {
+                let chart = self.chart_view(entry, &drawn, chart, carried, cx);
+                self.entries[index].alternates.push(BlockView::Table(drawn));
+                BlockView::Chart(chart)
+            }
+            (ResultView::Text, Some(lines)) => {
                 self.entries[index].alternates.push(BlockView::Table(drawn));
                 BlockView::Text(self.table_text_view(entry, id, lines, value, request, cx))
             }
-            None => BlockView::Table(drawn),
+            // Text is rendered from the table's value, which may still be
+            // on its way, so it is shown once the Entry finishes.
+            (ResultView::Text, None) => {
+                self.entries[index].text_wanted = Some(id);
+                BlockView::Table(drawn)
+            }
+            (ResultView::Drawn, Some(lines)) => {
+                let text = self.table_text_view(entry, id, lines, value, request, cx);
+                self.entries[index].alternates.push(BlockView::Text(text));
+                BlockView::Table(drawn)
+            }
+            (ResultView::Drawn, None) => BlockView::Table(drawn),
         }
     }
 
     /// A chart of a drawn table's rows, which can switch back to the table.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - The Entry it belongs to.
+    /// * `table` - The drawn table whose rows it plots.
+    /// * `request` - The kind and columns to draw.
+    /// * `carried` - Whether `request` was carried over from the Entry's
+    ///   last run, so columns it names that are gone are chosen again.
+    /// * `cx` - The view's context.
     fn chart_view(
         &mut self,
         entry: EntryId,
         table: &Entity<TableView>,
         request: ChartRequest,
+        carried: bool,
         cx: &mut Context<Self>,
     ) -> Entity<ChartView> {
         let id = table.read(cx).id();
-        let chart = cx.new(|cx| ChartView::new(id, table.clone(), request, cx));
+        let chart =
+            cx.new(|cx| ChartView::new(id, table.clone(), request, cx).carried_over(carried));
         cx.subscribe(&chart, move |this, _, event: &ChartEvent, cx| match event {
             ChartEvent::ShowTable => {
                 this.swap_in(entry, id, |view| matches!(view, BlockView::Table(_)), cx);
             }
+            ChartEvent::Resized => this.remeasure(entry),
         })
         .detach();
         chart
@@ -1088,7 +1155,7 @@ impl Workspace {
         else {
             return;
         };
-        let chart = self.chart_view(entry, &table, ChartRequest::default(), cx);
+        let chart = self.chart_view(entry, &table, ChartRequest::default(), false, cx);
         let Some(at) = self.entries[index]
             .blocks
             .iter()
@@ -1100,6 +1167,38 @@ impl Workspace {
         self.set_aside(index, shown, cx);
         self.list.remeasure_items(index..index + 1);
         cx.notify();
+    }
+
+    /// How the result of the Entry at `index` is shown, drawn, as text or
+    /// as a chart, and how its source asked for it, when its result is a
+    /// table.
+    fn view_choice(&self, index: usize, cx: &App) -> Option<ViewChoice> {
+        let entry = &self.entries[index];
+        let result = entry.result?;
+        let table = self.table(entry.id, result, cx)?;
+        let table = table.read(cx);
+        let asked = match ChartRequest::from_metadata(table.table().metadata.as_deref()) {
+            Some(chart) => ResultView::Chart(chart),
+            None if table.asked_for_text() => ResultView::Text,
+            None => ResultView::Drawn,
+        };
+        let shown = entry
+            .blocks
+            .iter()
+            .find_map(|view| match view {
+                BlockView::Chart(chart) if chart.read(cx).id() == result => {
+                    Some(ResultView::Chart(chart.read(cx).request().clone()))
+                }
+                BlockView::Text(text) if text.read(cx).id() == result => Some(ResultView::Text),
+                BlockView::Chart(_)
+                | BlockView::Table(_)
+                | BlockView::Text(_)
+                | BlockView::Terminal(_)
+                | BlockView::Ask(_)
+                | BlockView::Note(_) => None,
+            })
+            .unwrap_or(ResultView::Drawn);
+        Some(ViewChoice::new(asked, shown))
     }
 
     /// The value of the Block that shows an Entry's result.
@@ -1444,10 +1543,11 @@ impl Workspace {
         let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };
+        let refinable = self.refinable_block(index, cx);
         let entry = &self.entries[index];
         let through = match &entry.stage_output {
             Some(shown) if shown.block == block => Some(shown.stage),
-            Some(_) | None if entry.result == Some(block) => None,
+            Some(_) | None if refinable == Some(block) => None,
             Some(_) | None => return,
         };
         let code = match refinement.code(&snapshot.engine_state) {
@@ -1461,6 +1561,41 @@ impl Workspace {
         let text = refine::compose(&self.editor.read(cx).text(cx), base, &code);
         self.editor
             .update(cx, |editor, cx| editor.request_text(text, cx));
+    }
+
+    /// Offers the String Builder on the text that shows what the finished
+    /// Entry at `index` passed on, when that is text.
+    fn offer_strings(&mut self, index: usize, cx: &mut Context<Self>) {
+        let entry = self.entries[index].id;
+        let (Some(snapshot), Some(text)) = (
+            self.entries[index].ran_in.clone(),
+            self.refinable_block(index, cx)
+                .and_then(|block| self.text(entry, block, cx)),
+        ) else {
+            return;
+        };
+        text.update(cx, |text, cx| text.set_refinable(snapshot, cx));
+        self.watch_text(&text, entry, cx);
+    }
+
+    /// The Block that shows what the Entry at `index` passed on, which a
+    /// refinement adds to: its result, or with none, the last screen of the
+    /// program it ran last, whose output a pipeline can take as text.
+    fn refinable_block(&self, index: usize, cx: &App) -> Option<BlockId> {
+        let entry = &self.entries[index];
+        entry.result.or_else(|| {
+            entry.blocks.iter().rev().find_map(|view| match view {
+                BlockView::Text(text) if text.read(cx).kind() == TextKind::Terminal => {
+                    Some(text.read(cx).id())
+                }
+                BlockView::Text(_)
+                | BlockView::Table(_)
+                | BlockView::Terminal(_)
+                | BlockView::Chart(_)
+                | BlockView::Ask(_)
+                | BlockView::Note(_) => None,
+            })
+        })
     }
 
     fn watch_table(&mut self, view: &Entity<TableView>, entry: EntryId, cx: &mut Context<Self>) {
@@ -1508,11 +1643,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<TextView> {
         let view = cx.new(|_| TextView::new(id, TextKind::Plain, lines, value).with_table(request));
-        cx.subscribe(&view, move |this, _, event: &TextEvent, cx| match event {
-            TextEvent::ShowDrawn => this.show_drawn(entry, id, cx),
+        self.watch_text(&view, entry, cx);
+        view
+    }
+
+    /// Acts on what a text Block of an Entry asks.
+    fn watch_text(&mut self, view: &Entity<TextView>, entry: EntryId, cx: &mut Context<Self>) {
+        cx.subscribe(view, move |this, view, event: &TextEvent, cx| {
+            let id = view.read(cx).id();
+            match event {
+                TextEvent::ShowDrawn => this.show_drawn(entry, id, cx),
+                TextEvent::Refine(refinement) => this.refine(entry, id, refinement, cx),
+            }
         })
         .detach();
-        view
     }
 
     /// Shows a table Block as `table` prints it: the kept text when there
@@ -2428,6 +2572,7 @@ impl Workspace {
         let notebook_buttons = self.notebook_buttons(entry, cx);
         let rewind_button = self.rewind_button(entry, cx);
         let branch_button = self.branch_button(entry, cx);
+        let delete_button = self.delete_button(entry, cx);
         let has_source = !entry.source_text.is_empty();
         let stages_button = (entry.pipeline.is_some()
             && matches!(entry.state, EntryState::Done { .. }))
@@ -2544,6 +2689,7 @@ impl Workspace {
                                                 .children(notebook_buttons)
                                                 .children(rewind_button)
                                                 .children(branch_button)
+                                                .children(delete_button)
                                                 .child(chip),
                                         }),
                                 ),

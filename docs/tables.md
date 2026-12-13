@@ -13,6 +13,10 @@ included. **Text** and **Drawn** under the Block switch between them, and
 cmd-shift-t switches the last one. **Settings > Show Tables** picks the view
 new Blocks open in.
 
+An Entry you edit or run again keeps the view its result had. A table you
+switched to Text stays Text, and one whose `table --width` you switched to
+**Drawn** stays Drawn, until the source asks for something else.
+
 <img src="images/table-views.png" width="604" alt="The same table Drawn as a Card, then as Text">
 
 The Drawn view has three styles, picked under **Settings > Table Style**.
@@ -154,6 +158,52 @@ When some rows lack a column, the code reads it as `ext?` and leaves those
 rows out of the groups, or out of the measure. The Stage Strip then shows
 how many groups the pipeline makes before you press Enter.
 
+## Working with text
+
+Click **Strings** below a table with text in it, or pick **Work on name's
+text** from a column's header menu, to open the String Builder under the
+Block. A plain list of strings, a string, and the output of a program such as
+`^ps` have a **Strings** button too.
+
+The top row picks the column to work on. It lists only columns whose every
+cell is a string, since the `str` commands stop at the first cell that
+isn't. Below it, each step is a chip, in rows by what it does:
+
+- **Tidy** has `str trim` and eight cases, such as `str downcase` and
+  `str pascal-case`. Each case's chip is written in that case.
+- **Edit** has **Replace**, which writes `str replace`. Its **Regex** switch
+  reads **Find** as a regular expression, and **All** replaces every match
+  rather than the first. **Substring** keeps the characters from **From** to
+  **To**, counting from 0, with `str substring`. You can leave either end
+  blank.
+- **Filter** has **Contains**, **Starts with**, **Ends with** and
+  **Matches**, each a `where` that keeps the rows whose text matches.
+- **Split** has **Into columns**, which splits each value at a separator
+  with `split column`, and **Parse**, which reads columns from a pattern
+  such as `{name} {size}`. On a column, both keep the table's other columns,
+  and a row that doesn't split or match stays with those columns empty.
+  **Into rows**, **Lines** and **Detect columns** make rows of a list or a
+  string. **Detect columns** reads text laid out in aligned columns, as
+  `^ps` and many other programs print it.
+- **Read as** has **detected type**, `int`, `float` and the other
+  conversions from [Converting a column](#converting-a-column). For a
+  string it has CSV, TSV and JSON instead.
+
+A step with boxes puts the cursor in the first. As you type, the Preview runs
+the step on the first few values, or the first 20 lines of a string, and
+shows each value before and after, or the table it makes. Nothing outside the
+preview runs. A step that can't run on those values, such as a regular
+expression with a typo, shows Nushell's error in its place. The line at the
+bottom shows the code, or says what is still missing.
+
+**Apply** writes the step into the Prompt Editor, on the end of the Entry's
+pipeline, as [Refining a result](#refining-a-result) does, and closes the
+builder. Press Enter to run it.
+
+The preview of a program's output works on the lines shown. A program may
+print differently into a pipeline than to the screen, without colors or with
+other columns, so check the result after you press Enter.
+
 ## Joining two tables
 
 To pair the rows of one result with another's, click **Join** on the first
@@ -278,3 +328,23 @@ becomes `ls | where size > 1kb | where type == file`. A trailing `table` or
 
 The output of a Stage shown from the [Stage Strip](stages.md) refines the
 same way, from that Stage.
+
+### Converting a column
+
+Text read from a CSV file or a command's output stays text until something
+converts it. The menu of a column's header or cells, and of a record's
+field, has **Convert to**, a submenu that writes the conversion:
+
+- **detected type** reads each value's text as the type it reads as, with
+  `update cells { detect type } column`: `3` becomes an int, `4.5` a float,
+  `true` a bool and `2024-01-02` a datetime. Other text stays text. It is
+  offered when the column holds text.
+- **string**, **int**, **float**, **bool**, **datetime**, **duration** and
+  **filesize** make every value that type, with `into int column` and the
+  like. A type every cell already has is left out.
+
+A list of plain values converts with `each { detect type }` or `into int`.
+**Detect every column's type**, under the submenu, writes
+`update cells { detect type }` to read every column at once. A value that
+can't be converted, or a row without the column, stops the pipeline with
+an error when it runs.

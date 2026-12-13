@@ -29,10 +29,12 @@ use crate::chart::Extent;
 use crate::diff::{Mark, Marks};
 use crate::engine::Snapshot;
 use crate::format::Formatter;
-use crate::model::{Align, BlockId, Cell, CellRange, Column, PathStep, Row, Table, TableKind};
+use crate::model::{
+    Align, BlockId, Cell, CellRange, Column, PathStep, Row, Table, TableKind, ValueKind,
+};
 use crate::picture::{self, Cut};
 use crate::profile::{self, Profile};
-use crate::refine::{self, Refinement};
+use crate::refine::{self, Conversion, Refinement};
 use crate::settings::{NestedDoubleClick, TableStyle};
 
 mod cell;
@@ -42,6 +44,8 @@ mod pivot;
 use cell::{CellEvent, CellInspector, Opened};
 use checklist::{ChecklistEvent, ChecklistView};
 use pivot::{PivotEvent, PivotView};
+
+use super::strings::{StringsEvent, StringsView};
 
 /// The rows measured for column widths before the table is first drawn.
 /// Rows further down are measured as they scroll into view, and their
@@ -93,6 +97,20 @@ pub enum TableEvent {
     /// The user showed the nested values inside their cells, or folded
     /// them back to summaries.
     Nesting(bool),
+}
+
+/// What a column, or a record field, can be made into, for its Convert
+/// submenu.
+struct Conversions {
+    /// The submenu's title, such as `Convert mem to`.
+    title: String,
+    /// The column or field, or `None` for a list of plain values.
+    column: Option<String>,
+    /// What it can be made into, in menu order.
+    to: Vec<Conversion>,
+    /// Detect every column's type, offered when rows are records and some
+    /// column holds text.
+    every: Option<Refinement>,
 }
 
 /// What a right click landed on, which decides what its menu offers.
@@ -161,6 +179,11 @@ pub struct TableView {
     checklist: Option<(usize, Entity<ChecklistView>)>,
     /// The Pivot Builder, when open below the table.
     pivot: Option<Entity<PivotView>>,
+    /// The String Builder, when open below the table.
+    strings: Option<Entity<StringsView>>,
+    /// Whether its source asked for it as `table` prints it, so its Block
+    /// opened as Text.
+    asked_for_text: bool,
     /// Whether it shows a Stage's output with Stages after it, so a row
     /// can be traced through them.
     traceable: bool,
@@ -265,6 +288,8 @@ impl TableView {
             inspector: None,
             checklist: None,
             pivot: None,
+            strings: None,
+            asked_for_text: false,
             traceable: false,
             origin_cell: None,
             snapshot: None,
@@ -471,6 +496,7 @@ impl TableView {
         fresh.snapshot = self.snapshot.take();
         fresh.nesting = self.nesting && fresh.nestable();
         fresh.refinable = self.refinable;
+        fresh.asked_for_text = self.asked_for_text;
         fresh.scroll = self.scroll.clone();
         fresh.marks = marks;
         *self = fresh;
@@ -537,6 +563,21 @@ impl TableView {
     pub fn with_snapshot(mut self, snapshot: Option<Snapshot>) -> Self {
         self.snapshot = snapshot;
         self
+    }
+
+    /// Notes that its source asked for it as `table` prints it.
+    ///
+    /// # Arguments
+    ///
+    /// * `asked` - Whether its Block opened as Text.
+    pub fn with_text_asked(mut self, asked: bool) -> Self {
+        self.asked_for_text = asked;
+        self
+    }
+
+    /// Whether its source asked for it as `table` prints it.
+    pub fn asked_for_text(&self) -> bool {
+        self.asked_for_text
     }
 
     /// Shows its nested values inside their cells as `choice` says or,
@@ -882,6 +923,60 @@ impl TableView {
         cx.notify();
     }
 
+    /// Whether a result's list has a column of nothing but text, for the
+    /// String Builder to work on.
+    fn has_text(&self) -> bool {
+        let width = self.table.rows.first().map_or(0, |row| row.cells.len());
+        self.listed() && self.snapshot.is_some() && (0..width).any(|data| self.all_text(data))
+    }
+
+    /// Whether every cell of a display column of a result's list is text,
+    /// as the String Builder needs to offer it.
+    fn column_has_text(&self, column: usize) -> bool {
+        self.checkable(column)
+            && self.snapshot.is_some()
+            && self.all_text(column - usize::from(self.table.index))
+    }
+
+    /// Whether every row has text in data column `data`, so each `str`
+    /// command can work on it.
+    fn all_text(&self, data: usize) -> bool {
+        self.table.rows.iter().all(|row| {
+            row.cells
+                .get(data)
+                .is_some_and(|cell| cell.kind == ValueKind::String)
+        })
+    }
+
+    /// Opens the String Builder on `first`; with no column to start on,
+    /// closes it when it is open already.
+    fn toggle_strings(
+        &mut self,
+        first: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.strings.is_some();
+        self.strings = None;
+        cx.notify();
+        if (open && first.is_none()) || !self.has_text() {
+            return;
+        }
+        let (Some(value), Some(snapshot)) = (self.value.clone(), self.snapshot.clone()) else {
+            return;
+        };
+        let view = cx.new(|cx| StringsView::new(value, snapshot, first, window, cx));
+        cx.subscribe(&view, |this, _, event: &StringsEvent, cx| match event {
+            StringsEvent::Close => {
+                this.strings = None;
+                cx.notify();
+            }
+            StringsEvent::Refine(refinement) => cx.emit(TableEvent::Refine(refinement.clone())),
+        })
+        .detach();
+        self.strings = Some(view);
+    }
+
     /// A cell's value as text to copy: a string as itself, anything else as
     /// NUON, or the cell as drawn when the table keeps no value.
     fn cell_text(&self, row: usize, column: usize) -> String {
@@ -927,9 +1022,120 @@ impl TableView {
         }
     }
 
+    /// What the column, or record field, at the last right click can be
+    /// made into, for its Convert submenu: a column of a result's list,
+    /// from its header or a cell, or a field of a result's record.
+    fn conversions(&self) -> Option<Conversions> {
+        let target = self.menu_target?;
+        let (column, kinds, every) = match (self.table.kind, target) {
+            (TableKind::List, MenuTarget::Header(column) | MenuTarget::Cell(_, column))
+                if self.checkable(column) =>
+            {
+                let kinds = self
+                    .table
+                    .kind_counts(column - usize::from(self.table.index));
+                // Records' columns can all be detected at once; a list of
+                // plain values has just the one.
+                let has_text = |column: usize| {
+                    self.table
+                        .kind_counts(column)
+                        .iter()
+                        .any(|(kind, _)| *kind == ValueKind::String)
+                };
+                let every = (self.pivotable() && (0..self.table.columns.len()).any(has_text))
+                    .then_some(Refinement::DetectAll);
+                (self.column_name(column), kinds, every)
+            }
+            (TableKind::Record, MenuTarget::Cell(row, _)) => match self.value.as_deref() {
+                Some(Value::Record { val, .. }) => {
+                    let (field, value) = val.iter().nth(row)?;
+                    // As `kind_counts` does, an empty value counts as no
+                    // kind.
+                    let kinds: Vec<(ValueKind, usize)> = Some((ValueKind::of(value), 1))
+                        .filter(|(kind, _)| *kind != ValueKind::Nothing)
+                        .into_iter()
+                        .collect();
+                    (Some(field.clone()), kinds, None)
+                }
+                _ => return None,
+            },
+            (TableKind::List, MenuTarget::Header(_) | MenuTarget::Cell(..))
+            | (TableKind::Record, MenuTarget::Header(_)) => return None,
+        };
+        Some(Conversions {
+            title: format!("Convert {} to", column.as_deref().unwrap_or("values")),
+            column,
+            to: refine::conversions(&kinds),
+            every,
+        })
+    }
+
+    /// What clicking a menu item asks of the pipeline: `refinement`.
+    fn refine_on_click(
+        this: &gpui::WeakEntity<Self>,
+        refinement: Refinement,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static {
+        let this = this.clone();
+        move |_, _, cx| {
+            let refinement = refinement.clone();
+            let _ = this.update(cx, |_, cx| cx.emit(TableEvent::Refine(refinement)));
+        }
+    }
+
+    /// Adds the Convert submenu, and Detect every column's type, to a
+    /// right-click menu.
+    fn add_conversions(
+        this: &gpui::WeakEntity<Self>,
+        menu: PopupMenu,
+        conversions: Conversions,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let Conversions {
+            title,
+            column,
+            to,
+            every,
+        } = conversions;
+        let target = this.clone();
+        let menu = menu.submenu(title, window, cx, move |submenu, _, _| {
+            to.iter().fold(submenu, |submenu, &to| {
+                let refinement = Refinement::Convert {
+                    column: column.clone(),
+                    to,
+                };
+                let item = PopupMenuItem::new(to.label())
+                    .on_click(Self::refine_on_click(&target, refinement));
+                match to {
+                    // A detected type is each value's own, set apart from
+                    // the one type the rest make every value.
+                    Conversion::Detected => submenu.item(item).separator(),
+                    Conversion::String
+                    | Conversion::Int
+                    | Conversion::Float
+                    | Conversion::Bool
+                    | Conversion::Datetime
+                    | Conversion::Duration
+                    | Conversion::Filesize => submenu.item(item),
+                }
+            })
+        });
+        match every {
+            Some(every) => menu.item(
+                PopupMenuItem::new(every.label()).on_click(Self::refine_on_click(this, every)),
+            ),
+            None => menu,
+        }
+    }
+
     /// Fills the right-click menu with what the click landed on offers: a
     /// cell opens or copies, and on a pipeline's result, refines it.
-    fn build_menu(this: &gpui::WeakEntity<Self>, menu: PopupMenu, cx: &gpui::App) -> PopupMenu {
+    fn build_menu(
+        this: &gpui::WeakEntity<Self>,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
         let Some(view) = this.upgrade() else {
             return menu;
         };
@@ -970,7 +1176,8 @@ impl TableView {
             }
             Some(MenuTarget::Header(column)) if view.checkable(column) => {
                 let name = view.column_name(column);
-                let (checklist, pivot) = (this.clone(), this.clone());
+                let text = view.column_has_text(column).then(|| name.clone());
+                let (checklist, pivot, strings) = (this.clone(), this.clone(), this.clone());
                 let menu = menu
                     .item(
                         PopupMenuItem::new("Value Checklist").on_click(move |_, window, cx| {
@@ -989,7 +1196,7 @@ impl TableView {
                                 this.update(cx, |_, cx| cx.emit(TableEvent::Refine(refinement)));
                         }
                     }));
-                match name {
+                let menu = match name {
                     Some(name) if view.pivotable() => {
                         menu.item(PopupMenuItem::new(format!("Pivot by {name}")).on_click(
                             move |_, window, cx| {
@@ -1000,6 +1207,22 @@ impl TableView {
                         ))
                     }
                     Some(_) | None => menu,
+                };
+                match text {
+                    Some(name) => {
+                        let label = match &name {
+                            Some(name) => format!("Work on {name}'s text"),
+                            None => "Work on the text".to_string(),
+                        };
+                        menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            // A list of strings has no column to start on,
+                            // and opens the builder on the list.
+                            let first = name.clone().or_else(|| Some(String::new()));
+                            let _ = strings
+                                .update(cx, |this, cx| this.toggle_strings(first, window, cx));
+                        }))
+                    }
+                    None => menu,
                 }
                 .separator()
             }
@@ -1013,25 +1236,28 @@ impl TableView {
             .into_iter()
             .filter(|group| !group.is_empty())
             .collect();
-        if groups.is_empty() {
+        let conversions = view.conversions();
+        if groups.is_empty() && conversions.is_none() {
             return menu.label("Nothing to refine here");
         }
-        groups
+        let menu = groups
             .into_iter()
             .enumerate()
             .fold(menu, |menu, (number, group)| {
                 let menu = if number > 0 { menu.separator() } else { menu };
                 group.into_iter().fold(menu, |menu, refinement| {
-                    let this = this.clone();
                     menu.item(
-                        PopupMenuItem::new(refinement.label()).on_click(move |_, _, cx| {
-                            let refinement = refinement.clone();
-                            let _ =
-                                this.update(cx, |_, cx| cx.emit(TableEvent::Refine(refinement)));
-                        }),
+                        PopupMenuItem::new(refinement.label())
+                            .on_click(Self::refine_on_click(this, refinement)),
                     )
                 })
-            })
+            });
+        match conversions {
+            Some(conversions) => {
+                Self::add_conversions(this, menu.separator(), conversions, window, cx)
+            }
+            None => menu,
+        }
     }
 
     /// Shows `title` above the table, for a nested value opened from another.
@@ -2340,7 +2566,7 @@ impl Render for TableView {
             ));
         let frame = {
             let this = cx.entity().downgrade();
-            frame.context_menu(move |menu, _, cx| Self::build_menu(&this, menu, cx))
+            frame.context_menu(move |menu, window, cx| Self::build_menu(&this, menu, window, cx))
         };
 
         let heading = match &self.explorer {
@@ -2402,6 +2628,17 @@ impl Render for TableView {
                             })),
                     )
                 })
+                .when(self.has_text(), |this| {
+                    this.child(
+                        icon_button(("strings", self.id.0), IconName::ALargeSmall)
+                            .label("Strings")
+                            .selected(self.strings.is_some())
+                            .tooltip("Tidy, split, parse and convert text")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_strings(None, window, cx)
+                            })),
+                    )
+                })
         });
         div()
             .flex()
@@ -2416,6 +2653,7 @@ impl Render for TableView {
                     .map(|(_, inspector)| inspector.clone()),
             )
             .children(self.pivot.clone())
+            .children(self.strings.clone())
     }
 }
 

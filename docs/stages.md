@@ -9,6 +9,9 @@ With **Settings > Open Stages After Running** on, each such Entry opens its
 strip when it finishes. It's off by default because opening the strip runs
 the Safe Stages again, which doubles the work of a slow pipeline.
 
+An Entry you edit or run again keeps its strip open if it was open, and
+closed if you closed it, whatever the setting says.
+
 Click a chip to see that Stage's output in place of the Entry's result.
 Clicking another chip swaps in that Stage's output, in the same place.
 Clicking the shown chip again, clicking the last chip, or closing the strip

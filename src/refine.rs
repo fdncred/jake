@@ -9,9 +9,10 @@ use nu_protocol::{ShellError, Value};
 use nuon::{ToNuonConfig, ToStyle};
 
 use crate::join::Join;
-use crate::model::PathStep;
+use crate::model::{PathStep, ValueKind};
 use crate::pivot::{self, Pivot};
 use crate::stages::Pipeline;
+use crate::strings::Step;
 
 /// A path as a command's argument, quoted no more than it must be, as
 /// nushell's own completions write one, safe whatever it contains. At the
@@ -96,6 +97,94 @@ impl Comparison {
     }
 }
 
+/// What a column's values can be made into: a type that an `into` command
+/// converts to, or the type `detect type` reads in their text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conversion {
+    /// `detect type`: an int, float, bool or datetime where text reads as
+    /// one, leaving other values as they are.
+    Detected,
+    /// `into string`.
+    String,
+    /// `into int`.
+    Int,
+    /// `into float`.
+    Float,
+    /// `into bool`.
+    Bool,
+    /// `into datetime`.
+    Datetime,
+    /// `into duration`.
+    Duration,
+    /// `into filesize`.
+    Filesize,
+}
+
+impl Conversion {
+    /// Every conversion, in the order a menu lists them.
+    pub const ALL: [Self; 8] = [
+        Self::Detected,
+        Self::String,
+        Self::Int,
+        Self::Float,
+        Self::Bool,
+        Self::Datetime,
+        Self::Duration,
+        Self::Filesize,
+    ];
+
+    /// Its name in a menu, such as `int`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Detected => "detected type",
+            Self::String => "string",
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::Bool => "bool",
+            Self::Datetime => "datetime",
+            Self::Duration => "duration",
+            Self::Filesize => "filesize",
+        }
+    }
+
+    /// The kind of value it makes, or `None` for a detected type, which
+    /// depends on each value.
+    fn kind(self) -> Option<ValueKind> {
+        match self {
+            Self::Detected => None,
+            Self::String => Some(ValueKind::String),
+            Self::Int => Some(ValueKind::Int),
+            Self::Float => Some(ValueKind::Float),
+            Self::Bool => Some(ValueKind::Bool),
+            Self::Datetime => Some(ValueKind::Date),
+            Self::Duration => Some(ValueKind::Duration),
+            Self::Filesize => Some(ValueKind::Filesize),
+        }
+    }
+}
+
+/// What a column whose cells are of `kinds` can be made into: every type
+/// but one that each of its cells is already, and a detected type only when
+/// some cell holds text to read it from.
+///
+/// # Arguments
+///
+/// * `kinds` - Its kinds of value with their counts, as
+///   [`crate::model::Table::kind_counts`] gives them, empty cells left out.
+pub fn conversions(kinds: &[(ValueKind, usize)]) -> Vec<Conversion> {
+    let only = match kinds {
+        [(kind, _)] => Some(*kind),
+        [] | [_, _, ..] => None,
+    };
+    Conversion::ALL
+        .into_iter()
+        .filter(|to| match to.kind() {
+            None => kinds.iter().any(|(kind, _)| *kind == ValueKind::String),
+            Some(kind) => only != Some(kind),
+        })
+        .collect()
+}
+
 /// One change to a result, as a command to add to its pipeline.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refinement {
@@ -165,6 +254,24 @@ pub enum Refinement {
     Pivot(Pivot),
     /// Rows paired with another Entry's, built in the Join Builder.
     Join(Join),
+    /// `into int column`, or `update cells { detect type } column`: a
+    /// column's values, or a record field's value, made into another type.
+    Convert {
+        /// The column or field, or `None` for a list of plain values.
+        column: Option<String>,
+        /// What to make them.
+        to: Conversion,
+    },
+    /// `update cells { detect type }`: every column's text read as the
+    /// type it reads as.
+    DetectAll,
+    /// A step built in the String Builder, already written.
+    Strings {
+        /// What it does, such as trimming.
+        step: Step,
+        /// The nushell it wrote.
+        code: String,
+    },
     /// `where column <op> value`, or `where $it <op> value` for a list of
     /// plain values.
     Where {
@@ -241,6 +348,20 @@ impl Refinement {
             }
             Self::Pivot(pivot) => pivot.label(),
             Self::Join(join) => join.label(),
+            Self::Convert {
+                column,
+                to: Conversion::Detected,
+            } => format!(
+                "Detect the type of {}",
+                column.as_deref().unwrap_or("each value")
+            ),
+            Self::Convert { column, to } => format!(
+                "Convert {} to {}",
+                column.as_deref().unwrap_or("values"),
+                to.label()
+            ),
+            Self::DetectAll => "Detect every column's type".to_string(),
+            Self::Strings { step, .. } => step.label().to_string(),
             Self::Where {
                 comparison, shown, ..
             } => {
@@ -313,6 +434,9 @@ impl Refinement {
             Self::Frequency { column } => pivot::frequency(column.as_deref()),
             Self::Pivot(pivot) => pivot.code(has_aggregate(engine_state)),
             Self::Join(join) => join.code(),
+            Self::Convert { column, to } => convert(column.as_deref(), *to),
+            Self::DetectAll => "update cells { detect type }".to_string(),
+            Self::Strings { code, .. } => code.clone(),
             Self::Where {
                 column,
                 comparison,
@@ -325,6 +449,38 @@ impl Refinement {
                 literal(value, engine_state)?
             ),
         })
+    }
+}
+
+/// The command that makes `column`'s values, or a list's plain values when
+/// it is `None`, into `to`. `update cells` takes no list, so a list's
+/// values are detected one by one with `each`.
+pub(crate) fn convert(column: Option<&str>, to: Conversion) -> String {
+    match (to, column) {
+        (Conversion::Detected, Some(column)) => {
+            format!("update cells {{ detect type }} {}", member(column))
+        }
+        (Conversion::Detected, None) => "each { detect type }".to_string(),
+        (
+            Conversion::String
+            | Conversion::Int
+            | Conversion::Float
+            | Conversion::Bool
+            | Conversion::Datetime
+            | Conversion::Duration
+            | Conversion::Filesize,
+            Some(column),
+        ) => format!("into {} {}", to.label(), member(column)),
+        (
+            Conversion::String
+            | Conversion::Int
+            | Conversion::Float
+            | Conversion::Bool
+            | Conversion::Datetime
+            | Conversion::Duration
+            | Conversion::Filesize,
+            None,
+        ) => format!("into {}", to.label()),
     }
 }
 
@@ -932,6 +1088,60 @@ mod tests {
             r#"where name == "it's \"x\"""#
         );
         assert!(for_cell(Some("name"), &closure, "").is_empty());
+    }
+
+    #[test]
+    fn conversions_run_into_or_detect_type() {
+        let convert = |column: Option<&str>, to: Conversion| Refinement::Convert {
+            column: column.map(str::to_string),
+            to,
+        };
+        let engine_state = EngineState::new();
+        let code = |refinement: Refinement| refinement.code(&engine_state).expect("code");
+
+        let to_int = convert(Some("mem"), Conversion::Int);
+        let spaced = convert(Some("a b"), Conversion::Float);
+        let plain = convert(None, Conversion::Datetime);
+        let detected = convert(Some("a b"), Conversion::Detected);
+        let detected_plain = convert(None, Conversion::Detected);
+
+        assert_eq!(to_int.label(), "Convert mem to int");
+        assert_eq!(code(to_int), "into int mem");
+        assert_eq!(code(spaced), "into float \"a b\"");
+        assert_eq!(plain.label(), "Convert values to datetime");
+        assert_eq!(code(plain), "into datetime");
+        assert_eq!(detected.label(), "Detect the type of a b");
+        assert_eq!(code(detected), "update cells { detect type } \"a b\"");
+        assert_eq!(code(detected_plain), "each { detect type }");
+        assert_eq!(code(Refinement::DetectAll), "update cells { detect type }");
+    }
+
+    #[test]
+    fn a_string_step_is_named_for_its_step_and_writes_its_code() {
+        let refinement = Refinement::Strings {
+            step: Step::Trim,
+            code: "str trim name".to_string(),
+        };
+
+        assert_eq!(refinement.label(), "Trim");
+        assert_eq!(
+            refinement.code(&EngineState::new()).ok().as_deref(),
+            Some("str trim name")
+        );
+    }
+
+    #[test]
+    fn a_column_is_not_offered_the_type_it_has() {
+        let ints = conversions(&[(ValueKind::Int, 3)]);
+        let text = conversions(&[(ValueKind::String, 2)]);
+        let mixed = conversions(&[(ValueKind::String, 2), (ValueKind::Int, 1)]);
+
+        assert!(!ints.contains(&Conversion::Int));
+        assert!(!ints.contains(&Conversion::Detected));
+        assert!(ints.contains(&Conversion::String));
+        assert!(!text.contains(&Conversion::String));
+        assert_eq!(text.first(), Some(&Conversion::Detected));
+        assert_eq!(mixed, Conversion::ALL.to_vec());
     }
 
     #[test]

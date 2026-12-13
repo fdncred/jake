@@ -26,6 +26,13 @@ pub(super) struct PendingJoin {
     join: Join,
 }
 
+impl PendingJoin {
+    /// Whether it waits on `entry` or follows its pipeline.
+    pub(super) fn involves(&self, entry: EntryId) -> bool {
+        self.prepare == Some(entry) || self.left == entry
+    }
+}
+
 /// How long a table may have taken to make before a join keeps it in a
 /// variable rather than making it again.
 const SLOW: Duration = Duration::from_secs(2);
