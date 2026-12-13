@@ -51,7 +51,27 @@ asked:
 - **Agents**: a coding agent can run Nushell in the first window through
   `jake mcp`. Off until you turn it on. See [Agents](agents.md).
 
-**Settings > Open Settings File** opens jake's own settings file.
+**Settings > Open Settings File** opens jake's own settings file:
+
+- **In jake** runs `open` on it as an Entry, so the settings show as a
+  record. Edit the Entry to change one and save it back, such as
+  `open <path> | upsert theme light | save -f <path>`.
+- **In Your Editor** runs the editor `config nu` uses as an Entry:
+  `$env.config.buffer_editor`, else `$env.VISUAL` or `$env.EDITOR`. A
+  terminal editor such as `vim` or `hx` opens in a
+  [Terminal Block](terminals.md).
+- **In Default App** opens it in the app the system picks for JSON files.
+- **Show in Finder** shows it in its folder. On Windows it is **Show in
+  File Explorer**, and on Linux **Show in File Manager**.
+
+The **Open File** button on the Settings dialog's Advanced page opens it in
+jake.
+
+jake watches the file, so every window takes up a save as soon as it is
+written, whether it comes from `save`, an editor or the menus. A save that
+isn't valid JSON leaves the settings as they were, and a notification says
+what is wrong with it.
+
 **Session > Edit config.nu** and **Edit env.nu** open your Nushell config,
 the same files `nu` loads.
 

@@ -25,7 +25,7 @@ use crate::ui::text::{TextKind, TextView};
 use crate::ui::{Look, icon_button};
 
 /// How long the file watcher waits for a burst of changes to end.
-const FILE_SETTLE: Duration = Duration::from_millis(200);
+pub(super) const FILE_SETTLE: Duration = Duration::from_millis(200);
 /// How long after a run a Live Entry that watches files ignores changes,
 /// so one that writes where it watches does not run again and again.
 const FILE_GAP: Duration = Duration::from_millis(500);
