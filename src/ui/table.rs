@@ -18,8 +18,8 @@ use gpui::{
     Anchor, AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, Pixels, Render, ScrollStrategy, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, TextRun, UniformListScrollHandle, WeakEntity, Window,
-    div, list, px, relative, size, uniform_list,
+    StatefulInteractiveElement as _, Styled, Task, TextRun, UniformListScrollHandle, WeakEntity,
+    Window, div, list, px, relative, size, uniform_list,
 };
 use nu_protocol::Value;
 use unicode_width::UnicodeWidthStr;
@@ -34,6 +34,7 @@ use crate::model::{
 };
 use crate::picture::{self, Cut};
 use crate::profile::{self, Profile};
+use crate::reads_as::{self, ReadsAs};
 use crate::refine::{self, Conversion, Refinement};
 use crate::settings::{NestedDoubleClick, TableStyle};
 
@@ -111,6 +112,9 @@ struct Conversions {
     /// Detect every column's type, offered when rows are records and some
     /// column holds text.
     every: Option<Refinement>,
+    /// What every value of the column reads as, which the detected type
+    /// would make it.
+    reads_as: Option<ReadsAs>,
 }
 
 /// What a right click landed on, which decides what its menu offers.
@@ -204,6 +208,15 @@ pub struct TableView {
     has_nested: bool,
     /// The value a peek shows, kept while its card is open.
     peek: Option<Peek>,
+    /// What each data column of text reads as, once worked out in the
+    /// background for a result's list.
+    reads_as: Option<Arc<[Option<ReadsAs>]>>,
+    /// Working out `reads_as`, kept once done so it runs once a value.
+    reading: Option<Task<()>>,
+    /// Whether some column held nothing but text, and how many rows there
+    /// were then. The footer asks on every frame, and finding out reads
+    /// every row. A `Cell` lets `&self` methods keep it.
+    has_text_at: std::cell::Cell<Option<(usize, bool)>>,
 }
 
 /// A nested value as a peek shows it, formatted and measured once.
@@ -297,6 +310,9 @@ impl TableView {
             opened_to: 0,
             has_nested: has_nested(&table.rows),
             peek: None,
+            reads_as: None,
+            reading: None,
+            has_text_at: std::cell::Cell::new(None),
             table,
         }
     }
@@ -687,6 +703,48 @@ impl TableView {
         .detach();
     }
 
+    /// Works out in the background what each column of text in a result's
+    /// list reads as, once its value is whole, so its header can flag it.
+    fn read_columns(&mut self, cx: &mut Context<Self>) {
+        if self.reading.is_some() || !self.listed() {
+            return;
+        }
+        let (Some(value), Some(snapshot)) = (self.value.clone(), self.snapshot.clone()) else {
+            return;
+        };
+        let index = usize::from(self.table.index);
+        let width = self.table.columns.len();
+        // Only columns of nothing but text are read, named as `column_name`
+        // names them.
+        let columns: Vec<(usize, Option<String>)> = (0..width)
+            .filter(|&data| {
+                let kinds = self.table.kind_counts(data);
+                !kinds.is_empty() && kinds.iter().all(|(kind, _)| *kind == ValueKind::String)
+            })
+            .map(|data| (data, self.column_name(data + index)))
+            .collect();
+        let reading = cx.background_spawn(async move {
+            let mut found = vec![None; width];
+            for (data, name) in columns {
+                found[data] = reads_as::column_texts(&value, name.as_deref())
+                    .and_then(|texts| reads_as::reads_as(&snapshot, &texts));
+            }
+            Arc::<[Option<ReadsAs>]>::from(found)
+        });
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let found = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                this.reads_as = Some(found);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// What a data column of text reads as, once worked out.
+    fn column_reads_as(&self, data: usize) -> Option<ReadsAs> {
+        self.reads_as.as_ref()?.get(data).copied().flatten()
+    }
+
     /// Puts opened values in their cells, unless Nested was turned off or
     /// the cell holds another value by now.
     fn put_previews(&mut self, opened: Vec<(Wanted, Table)>) {
@@ -926,8 +984,19 @@ impl TableView {
     /// Whether a result's list has a column of nothing but text, for the
     /// String Builder to work on.
     fn has_text(&self) -> bool {
+        if !self.listed() || self.snapshot.is_none() {
+            return false;
+        }
+        let rows = self.table.rows.len();
+        if let Some((counted, found)) = self.has_text_at.get()
+            && counted == rows
+        {
+            return found;
+        }
         let width = self.table.rows.first().map_or(0, |row| row.cells.len());
-        self.listed() && self.snapshot.is_some() && (0..width).any(|data| self.all_text(data))
+        let found = (0..width).any(|data| self.all_text(data));
+        self.has_text_at.set(Some((rows, found)));
+        found
     }
 
     /// Whether every cell of a display column of a result's list is text,
@@ -1027,7 +1096,7 @@ impl TableView {
     /// from its header or a cell, or a field of a result's record.
     fn conversions(&self) -> Option<Conversions> {
         let target = self.menu_target?;
-        let (column, kinds, every) = match (self.table.kind, target) {
+        let (column, kinds, every, reads_as) = match (self.table.kind, target) {
             (TableKind::List, MenuTarget::Header(column) | MenuTarget::Cell(_, column))
                 if self.checkable(column) =>
             {
@@ -1044,7 +1113,8 @@ impl TableView {
                 };
                 let every = (self.pivotable() && (0..self.table.columns.len()).any(has_text))
                     .then_some(Refinement::DetectAll);
-                (self.column_name(column), kinds, every)
+                let reads_as = self.column_reads_as(column - usize::from(self.table.index));
+                (self.column_name(column), kinds, every, reads_as)
             }
             (TableKind::Record, MenuTarget::Cell(row, _)) => match self.value.as_deref() {
                 Some(Value::Record { val, .. }) => {
@@ -1055,7 +1125,7 @@ impl TableView {
                         .filter(|(kind, _)| *kind != ValueKind::Nothing)
                         .into_iter()
                         .collect();
-                    (Some(field.clone()), kinds, None)
+                    (Some(field.clone()), kinds, None, None)
                 }
                 _ => return None,
             },
@@ -1067,6 +1137,7 @@ impl TableView {
             column,
             to: refine::conversions(&kinds),
             every,
+            reads_as,
         })
     }
 
@@ -1096,6 +1167,7 @@ impl TableView {
             column,
             to,
             every,
+            reads_as,
         } = conversions;
         let target = this.clone();
         let menu = menu.submenu(title, window, cx, move |submenu, _, _| {
@@ -1104,8 +1176,12 @@ impl TableView {
                     column: column.clone(),
                     to,
                 };
-                let item = PopupMenuItem::new(to.label())
-                    .on_click(Self::refine_on_click(&target, refinement));
+                let label = match reads_as.filter(|_| to == Conversion::Detected) {
+                    Some(reads_as) => format!("{}: {}", to.label(), reads_as.label()),
+                    None => to.label().to_string(),
+                };
+                let item =
+                    PopupMenuItem::new(label).on_click(Self::refine_on_click(&target, refinement));
                 match to {
                     // A detected type is each value's own, set apart from
                     // the one type the rest make every value.
@@ -1284,6 +1360,9 @@ impl TableView {
     /// Sets the value, once a stream has finished.
     pub fn set_value(&mut self, value: Arc<Value>) {
         self.value = Some(value);
+        // Dropping the task cancels a read of the old value.
+        self.reads_as = None;
+        self.reading = None;
     }
 
     /// The selected cells.
@@ -1805,6 +1884,25 @@ impl TableView {
                         this.border_l(px(rule.weight)).border_color(palette.border)
                     })
                     .cursor_pointer()
+                    // A column of text that reads as one type gets a dot,
+                    // and its profile card offers the conversion.
+                    .when(
+                        column
+                            .checked_sub(index)
+                            .and_then(|data| self.column_reads_as(data))
+                            .is_some(),
+                        |this| {
+                            this.relative().child(
+                                div()
+                                    .absolute()
+                                    .top(px(4.))
+                                    .right(px(2.))
+                                    .size(px(5.))
+                                    .rounded_full()
+                                    .bg(palette.accent),
+                            )
+                        },
+                    )
                     .when_some(
                         self.checkable(column)
                             .then(|| self.funnel(column, look, cx))
@@ -2059,10 +2157,16 @@ fn profile_card(
     name: &SharedString,
     cx: &mut gpui::App,
 ) -> AnyElement {
-    let Some(profile) = table
-        .upgrade()
-        .map(|table| table.update(cx, |table, _| table.profile(column)))
-    else {
+    let Some((profile, reads_as, column_name)) = table.upgrade().map(|table| {
+        table.update(cx, |table, _| {
+            let index = usize::from(table.table.index);
+            (
+                table.profile(column),
+                table.column_reads_as(column),
+                table.column_name(column + index),
+            )
+        })
+    }) else {
         return div().into_any_element();
     };
     let look = cx.global::<Look>();
@@ -2095,6 +2199,35 @@ fn profile_card(
                 .clone()
                 .map(|line| div().text_color(palette.ink).child(line)),
         )
+        .children(reads_as.map(|reads_as| {
+            let table = table.clone();
+            let refinement = Refinement::Convert {
+                column: column_name,
+                to: Conversion::Detected,
+            };
+            div()
+                .mt_1()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(palette.ink)
+                        .child(format!("Every value reads as {}", reads_as.label())),
+                )
+                .child(
+                    Button::new("convert-read-type")
+                        .xsmall()
+                        .primary()
+                        .label(format!("Convert to {}", reads_as.label()))
+                        .on_click(move |_, _, cx| {
+                            let refinement = refinement.clone();
+                            let _ =
+                                table.update(cx, |_, cx| cx.emit(TableEvent::Refine(refinement)));
+                        }),
+                )
+        }))
         .when(!profile.bins.is_empty(), |this| {
             this.child(
                 div()
@@ -2457,6 +2590,7 @@ impl Render for TableView {
         let look = cx.global::<Look>().clone();
         // Rows streamed in, or a Live Entry's new rows, open as the rest did.
         self.open_pending(cx);
+        self.read_columns(cx);
         self.measure(&look, window);
         if std::mem::take(&mut self.to_end)
             && let Some(last) = self.display_rows().checked_sub(1)

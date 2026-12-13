@@ -132,17 +132,21 @@ menu offers:
 
 ## Keys
 
-On Windows and Linux, read ctrl for cmd. Quit and close the window there with
-ctrl-shift-q and ctrl-shift-w, since ctrl-w deletes a word in the Prompt
-Editor.
+On Windows and Linux, read ctrl for cmd. Quit, close the window and open a new
+one there with ctrl-shift-q, ctrl-shift-w and ctrl-shift-n, since ctrl-w
+deletes a word in the Prompt Editor.
 
 | Key | Action |
 | --- | --- |
 | Enter | Run the pipeline, or start a new line while a bracket or quote is open |
-| Up, Down | History, from the first or last line of the prompt |
+| Up, Down | History, from the first or last line of the prompt, keeping to the commands that start with what is typed |
+| Right, End, cmd-right | Take the History Hint |
+| alt-right (ctrl-right off macOS) | Take the History Hint's next word |
+| ctrl-r | Search history |
 | Tab, shift-Tab | Complete, and cycle through the menu |
 | ctrl-c, cmd-. | Interrupt. Off macOS, ctrl-c copies instead when something is selected |
 | cmd-k, ctrl-l | Clear the Transcript |
+| cmd-n | Open a new window. See [More windows](the-window.md#more-windows) |
 | cmd-o | Open data file |
 | cmd-e | Export result |
 | cmd-s | Save the Transcript to its notebook |
@@ -157,11 +161,29 @@ Editor.
 | cmd-shift-g | Open the Pipeline Designer |
 | cmd-shift-p | Search commands |
 | cmd-, | Open the Settings dialog |
-| Esc | Close the completion menu, or else clear the prompt. cmd-z brings the text back. In an Entry you are editing, let the edit go |
+| Esc | Close the completion menu, or else clear the prompt. cmd-z brings the text back. In an Entry you are editing, let the edit go. In vi or helix, leave insert mode instead; see [vi and helix](#vi-and-helix) |
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
 | cmd-l (ctrl-shift-l off macOS) | Focus the Prompt Editor |
 | cmd-shift-r | Restart Nushell, loading everything |
+
+### vi and helix
+
+Set `$env.config.edit_mode` to `vi` or `helix`, in your config or at the
+prompt, and the Prompt Editor takes that mode's keys from reedline, the
+line editor `nu` uses. Motions, counts, operators, text objects, visual or
+select mode and the cut buffer work as they do in `nu`. Each prompt starts
+in insert mode. The indicator shows the mode: `$env.config.prompt.vi_insert`,
+`vi_normal` and `vi_visual`, or `> `, `: ` and `+ ` when they are unset.
+helix's select mode uses the visual indicator.
+
+In normal mode, `k` and `j` walk history from the first or last line, as Up
+and Down do, and `u` undoes through the same history as cmd-z. Esc never
+clears the prompt; in vi, `dd` or `cc` does. Keys that jake binds keep
+jake's meaning in every mode: ctrl-r searches history, Tab completes, and the cmd shortcuts
+and arrows do what the table above says.
+
+jake doesn't read `$env.config.keybindings` or `$env.config.menus` yet.
 
 While a Terminal Block has focus, keys go to its program instead. See
 [Programs in a terminal](terminals.md#while-it-runs).

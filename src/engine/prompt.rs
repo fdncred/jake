@@ -10,7 +10,7 @@ use nu_protocol::engine::{EngineState, PromptContents, Stack};
 // clash with jake's own `Prompt`.
 use reedline::{Color, Prompt as _, PromptEditMode};
 
-use super::{Bridge, EngineEvent, Prompt};
+use super::{Bridge, EngineEvent, ModalIndicators, Prompt};
 use crate::ansi;
 use crate::model::Line;
 
@@ -167,10 +167,21 @@ fn from_contents(contents: &PromptContents, fallback: &PromptContents) -> Prompt
     let contents = fallback.overridden_by(contents);
     let lines = |part: Option<Arc<str>>| ansi::parse(part.as_deref().unwrap_or_default());
     let (left, indicator) = join(lines(contents.left), lines(contents.indicator));
+    // `nu`'s own defaults for the parts the config leaves unset.
+    let last_line = |part: Option<Arc<str>>, unset: &str| {
+        ansi::parse(part.as_deref().unwrap_or(unset))
+            .pop()
+            .unwrap_or_default()
+    };
     Prompt {
         left,
         right: lines(contents.right),
         indicator,
+        modal: ModalIndicators {
+            insert: last_line(contents.vi_insert, "> "),
+            normal: last_line(contents.vi_normal, ": "),
+            visual: last_line(contents.vi_visual, "+ "),
+        },
     }
 }
 
@@ -209,6 +220,20 @@ mod tests {
 
         assert_eq!(plain_text(&left), "~/src main\nnext");
         assert_eq!(plain_text(&[indicator]), "> ");
+    }
+
+    #[test]
+    fn modal_indicators_default_as_in_nu() {
+        let contents = PromptContents {
+            vi_normal: Some("N> ".into()),
+            ..PromptContents::default()
+        };
+
+        let prompt = from_contents(&contents, &PromptContents::default());
+
+        assert_eq!(plain_text(&[prompt.modal.insert]), "> ");
+        assert_eq!(plain_text(&[prompt.modal.normal]), "N> ");
+        assert_eq!(plain_text(&[prompt.modal.visual]), "+ ");
     }
 
     #[test]

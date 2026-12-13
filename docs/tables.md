@@ -298,6 +298,17 @@ adds a histogram of how they spread.
 
 <img src="images/column-profile.png" width="604" alt="The profile of the size column of ls">
 
+A column of text gets a dot at the corner of its header when every value
+in it reads as one type, such as numbers or dates read from a CSV file.
+jake works this out with `detect type`, the command the conversion runs,
+so the two always agree. Its profile then says **Every value reads as
+int**, or float, bool, datetime or duration, and a **Convert to int**
+button writes the conversion into the prompt. When some values read as
+ints and some as floats, the profile says **int or float**, and the
+conversion keeps each one as it reads. Empty cells and missing values
+don't count against a column. A column with words in it, or a mix such as
+numbers and dates, gets no dot.
+
 ## Data bars
 
 With **Settings > Data Bars** on, number, size and duration cells get a bar
@@ -343,10 +354,14 @@ field, has **Convert to**, a submenu that writes the conversion:
 - **detected type** reads each value's text as the type it reads as, with
   `update cells { detect type } column`: `3` becomes an int, `4.5` a float,
   `true` a bool and `2024-01-02` a datetime. Other text stays text. It is
-  offered when the column holds text.
+  offered when the column holds text, and names the type, as in
+  **detected type: int**, when every value reads as it.
 - **string**, **int**, **float**, **bool**, **datetime**, **duration** and
   **filesize** make every value that type, with `into int column` and the
   like. A type every cell already has is left out.
+
+Prefer **detected type** for numbers written with separators:
+`"1,000" | into float` gives `1`, while `detect type` gives `1000`.
 
 A list of plain values converts with `each { detect type }` or `into int`.
 **Detect every column's type**, under the submenu, writes

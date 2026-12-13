@@ -424,6 +424,7 @@ impl Workspace {
                 PromptEvent::Changed => this.remeasure(entry),
                 PromptEvent::Focused => this.editing_has_caret(true),
                 PromptEvent::Cancel => this.stop_editing(window, cx),
+                PromptEvent::ModeChanged => {}
             },
         );
         // The list drops what scrolls out of sight, and the keyboard with

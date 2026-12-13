@@ -47,6 +47,32 @@ Esc clears the prompt, and the popup with it. cmd-z brings the text back.
 **Settings > Signature Help** turns the popup and the underline off
 together.
 
+## History
+
+Up and Down walk the history file `nu` uses, from the first or last line of
+the prompt. When you have typed something first, they bring back only the
+commands that start with it, as `nu` does. Typing again starts the next walk
+from what the prompt holds then.
+
+As you type, the rest of the newest command that starts with your text is
+drawn faintly after the caret, as `nu` draws its hints. It comes from a
+command run in this folder when there is one, otherwise from any folder.
+Right, End or cmd-right takes the whole hint, and alt-right (ctrl-right off
+macOS) takes its next word. `$env.config.show_hints = false` turns hints off,
+and a `$env.config.hinter.closure` makes them, as it does in `nu`.
+
+<img src="images/history-search.png" width="760" alt="History Search narrowed to the commands holding ver, with each one's folder and how long ago it ran">
+
+ctrl-r, or **View > Search History**, opens History Search on what the
+prompt holds. It lists every command in history that holds all the words
+you type, in any order, newest first and each once. A word in lower case
+matches either case. Each row says where the command ran, how long ago, and
+its exit code when it failed. **This folder** (cmd-1) keeps to the commands
+run in the current directory, and **Succeeded** (cmd-2) to those that exited
+with 0. Up and Down move, and Enter or a click puts the command in the
+prompt, to run or change. A history file in plain text records no folders or
+exit codes, so those two find only what ran since jake started.
+
 ## Command Search
 
 **View > Search Commands** (cmd-shift-p) lists every command the Session

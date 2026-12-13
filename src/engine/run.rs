@@ -2,6 +2,7 @@
 //! output to the UI as blocks.
 
 use std::io::BufRead;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -32,8 +33,6 @@ use crate::ansi;
 use crate::format::{ColumnSet, Formatter, base_value};
 use crate::model::{Block, BlockId, Body, EntryId, TableRequest};
 
-/// History entries the UI keeps for Up and Down.
-const HISTORY_FOR_UI: i64 = 2000;
 /// Items a streaming table collects before it shows them.
 const BATCH_ITEMS: usize = 1000;
 /// The longest a streaming block waits before it shows what it has.
@@ -64,11 +63,12 @@ impl Session {
     /// Fails when the engine cannot be built; see [`boot::boot`].
     pub(crate) fn boot(
         options: BootOptions,
+        start_in: Option<&Path>,
         interrupt: Arc<AtomicBool>,
         bridge: Arc<Bridge>,
     ) -> Result<Self> {
         let mut stack = Stack::new();
-        let engine_state = boot::boot(&options, interrupt, bridge.clone(), &mut stack)?;
+        let engine_state = boot::boot(&options, start_in, interrupt, bridge.clone(), &mut stack)?;
         Ok(Self::new(engine_state, stack, bridge).start(options.use_history))
     }
 
@@ -117,23 +117,23 @@ impl Session {
         }
     }
 
-    /// Reads history and tells the UI the session is ready.
+    /// Tells the UI the session is ready, then reads history for it. The
+    /// UI can draw the prompt meanwhile, and the history arrives before
+    /// anything runs.
     fn start(mut self, use_history: bool) -> Self {
-        let history = if use_history {
-            self.hostname = sysinfo::System::host_name().ok();
-            self.open_history()
-        } else {
-            Vec::new()
-        };
         self.announce(|prompt, snapshot, cwd| {
             EngineEvent::Ready(Box::new(Ready {
                 prompt,
                 snapshot,
                 cwd,
-                history,
                 nu_version: boot::nu_version(),
             }))
         });
+        if use_history {
+            self.hostname = sysinfo::System::host_name().ok();
+            let history = self.open_history();
+            self.bridge.send(EngineEvent::History(history));
+        }
         self
     }
 
@@ -666,8 +666,8 @@ impl Session {
     }
 
     /// Opens the history file `nu` uses, so both share one history. Returns
-    /// its latest commands, oldest first.
-    fn open_history(&mut self) -> Vec<String> {
+    /// its commands, oldest first, up to the config's `max_size`.
+    fn open_history(&mut self) -> Vec<crate::history::Record> {
         let (Some(config), Some(path)) = (
             self.engine_state.history_config(),
             self.engine_state.history_path(),
@@ -691,14 +691,16 @@ impl Session {
             }
         };
         let mut query = SearchQuery::everything(SearchDirection::Backward, None);
-        query.limit = Some(HISTORY_FOR_UI);
-        let mut commands: Vec<String> = history
-            .search(query)
-            .map(|items| items.into_iter().map(|item| item.command_line).collect())
-            .unwrap_or_default();
-        commands.reverse();
+        query.limit = (config.max_size > 0).then_some(config.max_size);
+        let items = match history.search(query) {
+            Ok(items) => items,
+            Err(err) => {
+                log::error!("could not read the history file: {err}");
+                Vec::new()
+            }
+        };
         self.history = Some(history);
-        commands
+        crate::history::records(items.into_iter().rev())
     }
 
     /// Records `source` in history with when, where and on which machine it
@@ -920,6 +922,34 @@ pub(super) mod tests {
                 _ => None,
             })
             .expect("a Finished event")
+    }
+
+    #[test]
+    fn a_session_starts_in_the_folder_it_is_given_when_there_is_one() {
+        let start = |start_in: Option<&Path>| {
+            let (sender, _receiver) = async_channel::unbounded();
+            let options = BootOptions {
+                load_user_config: false,
+                load_std_lib: false,
+                use_history: false,
+            };
+            let bridge = Arc::new(Bridge::new(sender));
+            let session = Session::boot(options, start_in, Arc::default(), bridge)
+                .expect("boot without user config");
+            let snapshot = session.snapshot();
+            snapshot
+                .engine_state
+                .cwd(Some(&snapshot.stack))
+                .expect("a working directory")
+                .as_std_path()
+                .to_path_buf()
+        };
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+
+        assert_eq!(start(Some(&folder)), folder);
+        // The process's own folder, which other tests may change meanwhile.
+        let missing = folder.join("no such folder");
+        assert_ne!(start(Some(&missing)), missing);
     }
 
     /// Port 1 refuses the connection, which comes after TLS is set up.

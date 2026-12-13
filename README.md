@@ -18,7 +18,9 @@ a window beside jake, or [read them here](docs/tutorial.md).
 ## What it does
 
 - [Tables](docs/tables.md) are drawn as Cards or in Lines, or exactly as
-  `table` prints them. Hover a header for a profile of the column.
+  `table` prints them. Hover a header for a profile of the column. A dot
+  on the header of a column of text means its values read as numbers,
+  dates or another type, and its profile offers the conversion.
 - Right-click a cell or header, and jake
   [writes a `where`, `sort-by` or `select`](docs/tables.md#refining-a-result)
   into the prompt for you to run. A
@@ -73,6 +75,13 @@ a window beside jake, or [read them here](docs/tutorial.md).
 - [Signature Help](docs/help-while-typing.md) shows the signature and
   examples of the command you are typing, and Command Search finds any
   command by name.
+- [History](docs/help-while-typing.md#history) works as in `nu`: Up brings
+  back the commands that start with what you typed, and a faint hint offers
+  the rest of one you ran before. ctrl-r searches all of history, in this
+  folder or everywhere.
+- [vi and helix](docs/settings-and-keys.md#vi-and-helix) editing follows
+  `$env.config.edit_mode`, with reedline's own keys, so the prompt edits as
+  it does in `nu`.
 - [Agents](docs/agents.md) such as Claude Code can run Nushell in jake through
   `jake mcp`. Their calls show as Entries, and anything that changes files
   waits for you on a card that shows what it would change.

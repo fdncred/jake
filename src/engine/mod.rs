@@ -13,6 +13,7 @@ mod prompt;
 mod run;
 mod terminal;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -74,6 +75,21 @@ pub struct Prompt {
     /// The last line of `$env.config.prompt.indicator`, such as `> `, which
     /// the input follows.
     pub indicator: Line,
+    /// What stands in for `indicator` while `edit_mode` is vi or helix:
+    /// `$env.config.prompt.vi_insert`, `vi_normal` and `vi_visual`, by
+    /// default `> `, `: ` and `+ ` as in `nu`.
+    pub modal: ModalIndicators,
+}
+
+/// The last line of each indicator vi and helix show, one for each state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModalIndicators {
+    /// While typing inserts text.
+    pub insert: Line,
+    /// While keys are commands.
+    pub normal: Line,
+    /// For vi's visual and helix's select state.
+    pub visual: Line,
 }
 
 /// A read-only copy of the session after an Entry, for work the UI does
@@ -127,8 +143,6 @@ pub struct Ready {
     pub snapshot: Snapshot,
     /// The working directory.
     pub cwd: String,
-    /// Commands from the history file, oldest first.
-    pub history: Vec<String>,
     /// The nushell version jake embeds.
     pub nu_version: String,
 }
@@ -149,6 +163,9 @@ pub struct Restored {
 pub enum EngineEvent {
     /// Startup finished; config, env and plugins are loaded.
     Ready(Box<Ready>),
+    /// What the history file holds, oldest first, read just after Ready and
+    /// before anything runs.
+    History(Vec<crate::history::Record>),
     /// A Session kept from before is the Session again.
     Restored(Box<Restored>),
     /// A new output block for an Entry. With `merge`, text joins the Entry's
@@ -493,6 +510,8 @@ impl EngineHandle {
 /// * `takes_stdout` - Whether text written straight to the process's stdout
 ///   joins this Session's Entries. The process has one stdout, which the
 ///   first window keeps.
+/// * `start_in` - The folder to start in, such as the one another window is
+///   in, or `None` for the process's working directory.
 ///
 /// # Returns
 ///
@@ -504,9 +523,10 @@ impl EngineHandle {
 pub fn spawn(
     options: BootOptions,
     takes_stdout: bool,
+    start_in: Option<PathBuf>,
 ) -> std::io::Result<(EngineHandle, async_channel::Receiver<EngineEvent>)> {
     start_thread(takes_stdout, move |interrupt, bridge| {
-        run::Session::boot(options, interrupt, bridge)
+        run::Session::boot(options, start_in.as_deref(), interrupt, bridge)
     })
 }
 
@@ -617,6 +637,7 @@ fn test_session(
             load_std_lib,
             use_history: false,
         },
+        None,
         interrupt,
         Arc::new(Bridge::new(sender)),
     )

@@ -68,7 +68,9 @@ pub(crate) fn nu_version() -> String {
 }
 
 /// Builds the engine: every command `nu` has, jake's replacements for the
-/// terminal-bound ones, and the startup files `options` asks for.
+/// terminal-bound ones, and the startup files `options` asks for. It starts
+/// in `start_in` when that is a folder, and otherwise in the process's
+/// working directory.
 ///
 /// # Errors
 ///
@@ -76,6 +78,7 @@ pub(crate) fn nu_version() -> String {
 /// or jake's commands cannot be added.
 pub(crate) fn boot(
     options: &BootOptions,
+    start_in: Option<&Path>,
     interrupt: Arc<AtomicBool>,
     bridge: Arc<Bridge>,
     stack: &mut Stack,
@@ -104,8 +107,10 @@ pub(crate) fn boot(
         "ENV_CONVERSIONS".into(),
         Value::record(Record::new(), Span::unknown()),
     );
-    let cwd = std::env::current_dir().context("read the working directory")?;
-    let cwd = start_directory(&cwd);
+    let cwd = match start_in.filter(|folder| folder.is_dir()) {
+        Some(folder) => folder.to_path_buf(),
+        None => start_directory(&std::env::current_dir().context("read the working directory")?),
+    };
     gather_parent_env_vars(&mut engine_state, &cwd);
     engine_state.add_env_var(
         "NU_VERSION".into(),

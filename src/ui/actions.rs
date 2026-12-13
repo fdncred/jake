@@ -15,6 +15,7 @@ gpui::actions!(
         About,
         Quit,
         CloseWindow,
+        NewWindow,
         Minimize,
         Zoom,
         OpenDataFile,
@@ -33,6 +34,7 @@ gpui::actions!(
         OpenDesigner,
         OpenTutorial,
         SearchCommands,
+        SearchHistory,
         CopyOrInterrupt,
         Interrupt,
         RestartSession,
@@ -172,13 +174,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("shift-f"), ToggleLoaded, context),
         KeyBinding::new(secondary!("shift-g"), OpenDesigner, context),
         KeyBinding::new(secondary!("shift-p"), SearchCommands, context),
+        KeyBinding::new("ctrl-r", SearchHistory, context),
         KeyBinding::new(secondary!(","), OpenSettings, context),
     ]);
     // A program in a terminal block reads these keys itself; `NoAction`
     // in its deeper context hides jake's and the root view's bindings.
     let terminal = Some(super::TERMINAL_CONTEXT);
     cx.bind_keys(
-        ["ctrl-c", "ctrl-l", "tab", "shift-tab"]
+        ["ctrl-c", "ctrl-l", "ctrl-r", "tab", "shift-tab"]
             .map(|key| KeyBinding::new(key, gpui::NoAction, terminal)),
     );
     // On macOS, cmd copies and ctrl-c interrupts.
@@ -186,6 +189,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-n", NewWindow, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-l", FocusEditor, context),
         KeyBinding::new("ctrl-c", Interrupt, context),
@@ -199,6 +203,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-q", Quit, None),
         KeyBinding::new("ctrl-shift-w", CloseWindow, None),
+        KeyBinding::new("ctrl-shift-n", NewWindow, None),
         KeyBinding::new("ctrl-shift-l", FocusEditor, context),
         KeyBinding::new("ctrl-c", CopyOrInterrupt, context),
         KeyBinding::new("ctrl-c", CopyOrInterrupt, Some("Jake > Input")),
@@ -254,6 +259,8 @@ pub fn app_menu() -> Menu {
 fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
     vec![
         Menu::new("File").items([
+            MenuItem::action("New Window", NewWindow),
+            MenuItem::separator(),
             MenuItem::action("Open Data File...", OpenDataFile),
             MenuItem::action("Open Notebook...", OpenNotebook),
             MenuItem::separator(),
@@ -282,6 +289,7 @@ fn menus(settings: &Settings, fonts: &[SharedString]) -> Vec<Menu> {
             MenuItem::action("Show or Hide Sources Panel", ToggleSources),
             MenuItem::action("Show or Hide Loaded Files Panel", ToggleLoaded),
             MenuItem::action("Search Commands...", SearchCommands),
+            MenuItem::action("Search History...", SearchHistory),
             MenuItem::separator(),
             MenuItem::action("Bigger Text", IncreaseFontSize),
             MenuItem::action("Smaller Text", DecreaseFontSize),

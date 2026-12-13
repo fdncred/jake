@@ -82,8 +82,11 @@ You can keep adding commands. `length` counts the rows that reach it.
 ls | where size > 500b | length
 ```
 
-Press Up in an empty prompt to bring back what you ran before. cmd-k clears
-the Transcript when it gets long.
+Press Up in an empty prompt to bring back what you ran before. Type the
+start of a command first, such as `ls`, and Up brings back only the ones that
+start that way. As you type, the rest of a command you ran before shows
+faintly after the caret, and Right takes it. ctrl-r searches everything you
+have run. cmd-k clears the Transcript when it gets long.
 
 ## Opening data
 

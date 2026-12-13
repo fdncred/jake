@@ -34,6 +34,12 @@ _Avoid_: Prompt (the Prompt is where pipelines are typed), dialog
 The multi-line editor at the bottom of the window where pipelines are typed.
 _Avoid_: Input box, line editor, command line
 
+**Modal keymap**:
+The vi or helix keys the Prompt Editor takes when `$env.config.edit_mode`
+asks for them, read by reedline as `nu` reads them. It is in insert, normal
+or visual state, and the prompt's indicator shows which.
+_Avoid_: Vim mode, vi emulation
+
 **Session**:
 The one Nushell environment, variables and working directory that every Entry
 in a window shares. Restart replaces it with a fresh one.
@@ -144,6 +150,18 @@ A searchable list of every command the Session knows, which puts the one
 picked in the prompt.
 _Avoid_: Palette, launcher
 
+**History Hint**:
+The rest of a command from history, drawn faintly after the caret as `nu`
+draws its hints: the newest command that starts with what is typed, run in
+this folder if one was. Right takes it.
+_Avoid_: Autosuggestion, ghost text, Signature Help
+
+**History Search**:
+A searchable list of the commands in history, newest first, each once, that
+can keep to this folder or to commands that succeeded. It puts the one picked
+in the prompt.
+_Avoid_: Reverse search, history menu
+
 ## Output
 
 **Card**:
@@ -214,7 +232,8 @@ terminal size.
 **Column Profile**:
 What one column of a table holds, shown when hovering its header: its rows,
 distinct and empty cells, the kinds of value in it, its lowest and highest
-values and how its numbers spread.
+values and how its numbers spread. For a column of text whose values all
+read as one type under `detect type`, it says so and offers the conversion.
 _Avoid_: stats, summary
 
 **Data Bar**:

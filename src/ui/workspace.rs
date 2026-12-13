@@ -28,7 +28,7 @@ use nu_protocol::Value;
 use super::actions::{self, CONTEXT, Choose};
 use super::ask::{AskEvent, AskView};
 use super::chart::{ChartEvent, ChartView};
-use super::editor::{PromptEditor, PromptEvent, highlight_lines};
+use super::editor::{ModalState, PromptEditor, PromptEvent, highlight_lines};
 use super::effects::EffectsView;
 use super::inspector::{StageStrip, StripEvent, StripMode};
 use super::join::JoinView;
@@ -60,8 +60,10 @@ mod branch;
 mod command_search;
 mod compare;
 mod effects_panel;
+mod history_search;
 mod join;
 mod live;
+mod new_window;
 mod notebook;
 mod rewind;
 mod save_png;
@@ -172,8 +174,8 @@ enum EntryKind {
 struct Started {
     engine: EngineHandle,
     events: async_channel::Receiver<EngineEvent>,
-    /// Whether it runs a branch of another window's Session.
-    branched: bool,
+    /// Whether another window came first. See [`Workspace::secondary`].
+    secondary: bool,
 }
 
 /// One submitted pipeline and its output.
@@ -426,14 +428,17 @@ pub struct Workspace {
     tutorial: Option<(gpui::AnyWindowHandle, gpui::WeakEntity<TutorialView>)>,
     /// The open Command Search.
     command_search: Option<command_search::OpenSearch>,
+    /// The open History Search.
+    history_search: Option<history_search::OpenHistorySearch>,
     /// The menus, drawn in the title bar where the OS has no menu bar of
     /// its own to put them in.
     #[cfg(not(target_os = "macos"))]
     menu_bar: Entity<gpui::component::menu::AppMenuBar>,
-    /// Whether the Session started from another window's snapshot. Its
-    /// engine leaves text written straight to the process's stdout to the
-    /// first window's, even after a restart.
-    branched: bool,
+    /// Whether another window came first, as a branch's or a new window's
+    /// does. It leaves text written straight to the process's stdout, even
+    /// after a restart, and agents to the first window, and `exit` closes
+    /// only it.
+    secondary: bool,
     /// Agents' calls waiting or running here.
     agents: agents::Agents,
     /// Forwards agents' calls, in the window they go to.
@@ -463,11 +468,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> std::io::Result<Self> {
-        let (engine, events) = engine::spawn(boot, true)?;
+        let (engine, events) = engine::spawn(boot, true, None)?;
         let started = Started {
             engine,
             events,
-            branched: false,
+            secondary: false,
         };
         Ok(Self::with_engine(settings, boot, started, window, cx))
     }
@@ -483,7 +488,7 @@ impl Workspace {
         let Started {
             engine,
             events,
-            branched,
+            secondary,
         } = started;
         let editor = cx.new(|cx| PromptEditor::new(window, cx));
         let list = ListState::new(0, ListAlignment::Top, px(1200.));
@@ -497,6 +502,7 @@ impl Workspace {
                 }
                 PromptEvent::Changed => this.schedule_analysis(cx),
                 PromptEvent::Focused => this.editing_has_caret(false),
+                PromptEvent::ModeChanged => cx.notify(),
                 PromptEvent::Cancel => {}
             }),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -538,9 +544,10 @@ impl Workspace {
             side: side_panels::Side::new(window, cx),
             tutorial: None,
             command_search: None,
+            history_search: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
-            branched,
+            secondary,
             agents: agents::Agents::default(),
             _agent_events: Task::ready(()),
             _settings_watch: Self::watch_settings_file(window, cx),
@@ -548,7 +555,7 @@ impl Workspace {
         };
         workspace._events = workspace.pump(events, window, cx);
         workspace.apply_look(window, cx);
-        if !branched {
+        if !secondary {
             workspace.host_agents(window, cx);
         }
         workspace
@@ -579,6 +586,9 @@ impl Workspace {
     fn on_event(&mut self, event: EngineEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             EngineEvent::Ready(ready) => self.on_ready(*ready, cx),
+            EngineEvent::History(records) => self
+                .editor
+                .update(cx, |editor, _| editor.load_history(records)),
             EngineEvent::Restored(restored) => self.on_restored(*restored, cx),
             EngineEvent::Block {
                 entry,
@@ -658,8 +668,8 @@ impl Workspace {
                 self.prompt = *prompt;
             }
             EngineEvent::Clear => self.clear_transcript(window, cx),
-            // `exit` in a branch closes its window and leaves the rest.
-            EngineEvent::Quit(_) if self.branched => window.remove_window(),
+            // `exit` in a second window closes it and leaves the rest.
+            EngineEvent::Quit(_) if self.secondary => window.remove_window(),
             EngineEvent::Quit(code) => crate::ui::writes::after(cx, move |cx| {
                 cx.quit();
                 std::process::exit(code);
@@ -679,13 +689,13 @@ impl Workspace {
         self.phase = Phase::Idle;
         self.set_snapshot(ready.snapshot, cx);
         self.refresh_panels(cx);
-        let history = ready.history;
-        self.editor
-            .update(cx, |editor, _| editor.set_history(history));
         self.next_agent_call(cx);
     }
 
     fn on_finished(&mut self, finished: Finished, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, _| {
+            editor.finish_history(finished.entry, finished.exit_code)
+        });
         if let Some(index) = self.position(finished.entry) {
             // The engine runs one Entry at a time, so the Session it last
             // sent is the one this Entry ran on, which may be newer than
@@ -1921,11 +1931,12 @@ impl Workspace {
         if source.trim().is_empty() {
             return None;
         }
+        let id = self.push_entry(&source, false);
         // Every Entry, typed or started from a menu, is history, as the
         // engine's history file records it.
+        let cwd = self.cwd.clone();
         self.editor
-            .update(cx, |editor, _| editor.push_history(&source));
-        let id = self.push_entry(&source, false);
+            .update(cx, |editor, _| editor.push_history(id, &source, &cwd));
         self.engine.eval(id, source);
         self.start_ticker(cx);
         cx.notify();
@@ -2041,9 +2052,10 @@ impl Workspace {
         self.abandon_agent_calls();
         self.engine.interrupt();
         self.engine.shutdown();
-        match engine::spawn(boot, !self.branched) {
+        match engine::spawn(boot, !self.secondary, None) {
             Ok((engine, events)) => {
                 self.engine = engine;
+                self.editor.update(cx, |editor, _| editor.start_session());
                 self.boot = boot;
                 self._events = self.pump(events, window, cx);
                 self.phase = Phase::Booting;
@@ -2943,7 +2955,10 @@ impl Workspace {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(self.render_lines(
                                     "prompt-indicator",
-                                    &[indicator(&self.prompt)],
+                                    &[current_indicator(
+                                        &self.prompt,
+                                        self.editor.read(cx).modal_state(),
+                                    )],
                                     &look,
                                 )),
                         )
@@ -3073,13 +3088,26 @@ fn app_title(look: &Look) -> AnyElement {
 
 /// The prompt indicator, or `> ` before the session has drawn one.
 fn indicator(prompt: &Prompt) -> Line {
-    if prompt.indicator.iter().all(|span| span.text.is_empty()) {
+    current_indicator(prompt, None)
+}
+
+/// The indicator before the Prompt Editor, which follows the state of the
+/// vi or helix keymap when the config turns one on, or `> ` before the
+/// session has drawn one.
+fn current_indicator(prompt: &Prompt, modal: Option<ModalState>) -> Line {
+    let line = match modal {
+        None => &prompt.indicator,
+        Some(ModalState::Insert) => &prompt.modal.insert,
+        Some(ModalState::Normal) => &prompt.modal.normal,
+        Some(ModalState::Visual) => &prompt.modal.visual,
+    };
+    if line.iter().all(|span| span.text.is_empty()) {
         vec![Span {
             text: "> ".into(),
             style: TextStyle::default(),
         }]
     } else {
-        prompt.indicator.clone()
+        line.clone()
     }
 }
 
@@ -3130,6 +3158,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(|_: &actions::CloseWindow, window, _| window.remove_window())
+            .on_action(
+                cx.listener(|this, _: &actions::NewWindow, window, cx| this.new_window(window, cx)),
+            )
             .on_action(|_: &actions::Minimize, window, _| window.minimize_window())
             .on_action(|_: &actions::Zoom, window, _| window.zoom_window())
             .on_action(cx.listener(|this, _: &actions::About, window, cx| {
@@ -3186,6 +3217,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &actions::ToggleLoaded, window, cx| {
                 this.toggle_panel(SidePane::Loaded, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::SearchHistory, window, cx| {
+                this.toggle_history_search(window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &actions::SearchCommands, window, cx| {
@@ -3365,6 +3399,7 @@ impl Render for Workspace {
             )
             .child(self.render_status(cx))
             .children(self.render_command_search(cx))
+            .children(self.render_history_search(cx))
     }
 }
 
@@ -3407,6 +3442,34 @@ mod tests {
     #[test]
     fn indicator_falls_back_to_an_angle() {
         assert_eq!(plain_text(&[indicator(&Prompt::default())]), "> ");
+        let normal = current_indicator(&Prompt::default(), Some(ModalState::Normal));
+        assert_eq!(plain_text(&[normal]), "> ");
+    }
+
+    #[test]
+    fn the_indicator_follows_the_keymap_state() {
+        let line = |text: &str| {
+            vec![Span {
+                text: text.into(),
+                style: TextStyle::default(),
+            }]
+        };
+        let prompt = Prompt {
+            indicator: line("> "),
+            modal: crate::engine::ModalIndicators {
+                insert: line("I "),
+                normal: line("N "),
+                visual: line("V "),
+            },
+            ..Prompt::default()
+        };
+
+        let shown = |modal| plain_text(&[current_indicator(&prompt, modal)]);
+
+        assert_eq!(shown(None), "> ");
+        assert_eq!(shown(Some(ModalState::Insert)), "I ");
+        assert_eq!(shown(Some(ModalState::Normal)), "N ");
+        assert_eq!(shown(Some(ModalState::Visual)), "V ");
     }
 
     #[test]

@@ -29,7 +29,7 @@ fn every_lesson_runs_on_its_own() {
             load_std_lib: true,
             use_history: false,
         };
-        let (engine, events) = engine::spawn(options, false).expect("the engine starts");
+        let (engine, events) = engine::spawn(options, false, None).expect("the engine starts");
         let sources = lesson.parts.iter().filter_map(|part| match part {
             Part::Try { source, ending } => match ending {
                 Ending::Enter => Some(source.replace(ONLINE, &checkout)),
