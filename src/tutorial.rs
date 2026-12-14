@@ -1,11 +1,15 @@
-//! The built-in tutorial: its lessons, read from `docs/tutorial.md`, and the
-//! practice folder they work in.
+//! The built-in tutorial: its lessons, read from `docs/tutorial.md`, the
+//! practice folder they work in, and how far the person has come.
+
+mod progress;
 
 use std::path::{Path, PathBuf};
 
 use gpui::SharedString;
 
 use crate::engine::Snapshot;
+
+pub use progress::Progress;
 
 /// The tutorial as written, with a `##` heading for each lesson.
 const TEXT: &str = include_str!("../docs/tutorial.md");
@@ -65,14 +69,29 @@ pub struct Lesson {
 }
 
 impl Lesson {
-    /// Whether its code opens practice files or saves files of its own, so
-    /// it belongs in the practice folder.
+    /// Whether its code opens practice files or saves files of its own,
+    /// with `save` or `polars save`, so it belongs in the practice folder.
     pub fn uses_files(&self) -> bool {
-        self.parts.iter().any(|part| match part {
-            Part::Try { source, .. } => {
-                source.contains("| save ") || FILES.iter().any(|(name, _)| source.contains(name))
-            }
-            Part::Prose(_) => false,
+        self.code().any(|source| {
+            source.contains("| save ")
+                || source.contains("polars save ")
+                || FILES.iter().any(|(name, _)| source.contains(name))
+        })
+    }
+
+    /// Its code, to try and to answer exercises with, in order.
+    pub fn code(&self) -> impl Iterator<Item = &SharedString> {
+        self.parts.iter().filter_map(|part| match part {
+            Part::Try { source, .. } | Part::Exercise { answer: source } => Some(source),
+            Part::Prose(_) => None,
+        })
+    }
+
+    /// The answers to its exercises, in order.
+    pub fn answers(&self) -> impl Iterator<Item = &SharedString> {
+        self.parts.iter().filter_map(|part| match part {
+            Part::Exercise { answer } => Some(answer),
+            Part::Prose(_) | Part::Try { .. } => None,
         })
     }
 }
@@ -89,7 +108,16 @@ pub enum Part {
         /// What is left to do with it there.
         ending: Ending,
     },
+    /// A task the prose before it sets, which jake checks: the person's
+    /// result has to equal what `answer` gives.
+    Exercise {
+        /// Code that does the task, kept out of sight until asked for.
+        answer: SharedString,
+    },
 }
+
+/// The fence word that makes a code block an exercise's answer.
+const EXERCISE: &str = "exercise";
 
 /// What code from a lesson needs once it is in the prompt, as the word
 /// after `nu` on its fence says.
@@ -101,15 +129,26 @@ pub enum Ending {
     Waits,
     /// `unfinished`: something other than Enter comes next, such as Tab.
     Unfinished,
+    /// `fails`: bash, which Enter runs and Nushell rejects, for jake to
+    /// offer the Nushell for it.
+    Fails,
 }
 
 impl Ending {
+    /// The words a fence may have after `nu`, with what each means.
+    const WORDS: [(&str, Self); 4] = [
+        ("", Self::Enter),
+        ("waits", Self::Waits),
+        ("unfinished", Self::Unfinished),
+        ("fails", Self::Fails),
+    ];
+
     fn of(fence: &str) -> Self {
-        match fence.trim() {
-            "waits" => Self::Waits,
-            "unfinished" => Self::Unfinished,
-            _ => Self::Enter,
-        }
+        let word = fence.trim();
+        Self::WORDS
+            .iter()
+            .find(|(known, _)| *known == word)
+            .map_or(Self::Enter, |(_, ending)| *ending)
     }
 }
 
@@ -123,25 +162,36 @@ pub fn lessons() -> Vec<Lesson> {
 
 /// Splits Markdown into lessons at its `##` headings and each lesson at its
 /// `nu` code blocks. Text before the first heading is for readers of the
-/// page, and is left out.
+/// page, and is left out, as are the `<details>` lines that fold an
+/// exercise's answer away on that page.
 fn parse(text: &str) -> Vec<Lesson> {
     let mut lessons: Vec<Lesson> = Vec::new();
     let mut prose = String::new();
-    let mut code: Option<(Ending, Vec<&str>)> = None;
+    let mut code: Option<(&str, Vec<&str>)> = None;
     for line in text.lines() {
-        if let Some((ending, mut source)) = code.take() {
+        if let Some((fence, mut source)) = code.take() {
             if line != "```" {
                 source.push(line);
-                code = Some((ending, source));
+                code = Some((fence, source));
             } else if let Some(lesson) = lessons.last_mut() {
-                lesson.parts.push(Part::Try {
-                    source: source.join("\n").into(),
-                    ending,
+                let source: SharedString = source.join("\n").into();
+                lesson.parts.push(match fence {
+                    EXERCISE => Part::Exercise { answer: source },
+                    _ => Part::Try {
+                        source,
+                        ending: Ending::of(fence),
+                    },
                 });
             }
         } else if let Some(fence) = line.strip_prefix("```nu") {
             end_prose(&mut lessons, &mut prose);
-            code = Some((Ending::of(fence), Vec::new()));
+            code = Some((fence.trim(), Vec::new()));
+        } else if ["<details", "</details", "<summary"]
+            .iter()
+            .any(|tag| line.starts_with(tag))
+        {
+            // Only the page folds answers away; the window has a button.
+            continue;
         } else if let Some(title) = line.strip_prefix("## ") {
             end_prose(&mut lessons, &mut prose);
             lessons.push(Lesson {
@@ -261,6 +311,39 @@ mod tests {
     }
 
     #[test]
+    fn an_exercise_answer_folded_away_on_the_page_is_its_own_part() {
+        let text = "## One\n\n**Exercise.** Count them.\n\n<details>\n<summary>Answer</summary>\n\n\
+                    ```nu exercise\nls | length\n```\n\n</details>\n";
+
+        let lessons = parse(text);
+
+        assert_eq!(
+            lessons[0].parts,
+            [
+                Part::Prose("**Exercise.** Count them.".into()),
+                Part::Exercise {
+                    answer: "ls | length".into()
+                },
+            ]
+        );
+        assert_eq!(lessons[0].answers().count(), 1);
+    }
+
+    /// A misspelled word would run its code as if it had none.
+    #[test]
+    fn fences_have_only_words_the_tutorial_knows() {
+        for line in TEXT.lines() {
+            if let Some(word) = line.strip_prefix("```nu") {
+                let word = word.trim();
+                assert!(
+                    word == EXERCISE || Ending::WORDS.iter().any(|(known, _)| *known == word),
+                    "unknown fence: {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn lessons_that_open_or_save_files_belong_in_the_practice_folder() {
         let text = "## Opens\n```nu\nopen stock.csv\n```\n\
                     ## Saves\n```nu\nls | save list.json\n```\n\
@@ -284,7 +367,7 @@ mod tests {
             let mut spans = Vec::new();
             for part in &lesson.parts {
                 match part {
-                    Part::Try { source, .. } => {
+                    Part::Try { source, .. } | Part::Exercise { answer: source } => {
                         made.push_str(source);
                         spans.push(source.as_ref());
                     }
@@ -296,11 +379,14 @@ mod tests {
                 .iter()
                 .flat_map(|span| span.split([' ', '\n', '(', ')']))
             {
-                let named = word.split_once('.').is_some_and(|(stem, extension)| {
-                    !stem.is_empty() && extensions.contains(&extension)
-                });
+                // A glob such as `*.csv` names no file of its own.
+                let named = !word.contains(['*', '?'])
+                    && word.split_once('.').is_some_and(|(stem, extension)| {
+                        !stem.is_empty() && extensions.contains(&extension)
+                    });
                 let there = FILES.iter().any(|(name, _)| *name == word)
                     || made.contains(&format!("--force {word}"))
+                    || made.contains(&format!("polars save {word}"))
                     || made.contains(&format!("into sqlite {word}"));
                 assert!(!named || there, "{}: there is no {word}", lesson.title);
             }

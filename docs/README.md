@@ -10,8 +10,8 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
 
 ## Using jake
 
-- [Tutorial](tutorial.md): short lessons to follow in jake, which
-  **Help > Tutorial** opens in a window beside it.
+- [Tutorial](tutorial.md): short lessons to follow in jake, with
+  exercises, which **Help > Tutorial** opens in a window beside it.
 - [The window](the-window.md): the Transcript, Entries and Blocks, the Prompt
   Editor and the status bar.
 - [Tables](tables.md): Drawn and Text views, `table` flags, nested values,

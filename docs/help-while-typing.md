@@ -47,6 +47,29 @@ Esc clears the prompt, and the popup with it. cmd-z brings the text back.
 **Settings > Signature Help** turns the popup and the underline off
 together.
 
+## Bash
+
+When an Entry fails because it is written as bash, a card under the error
+gives the Nushell for it, and **Put in Prompt** puts that in the prompt to
+run. jake writes these:
+
+| Bash | Nushell |
+| --- | --- |
+| `ls && pwd` | `ls ; pwd` |
+| `make \|\| echo failed` | `try { make } catch { echo failed }` |
+| `cmd 2> err.txt` | `cmd err> err.txt` |
+| `cmd 2>&1 \| less`, `cmd > out.txt 2>&1` | `cmd o+e>\| less`, `cmd o+e> out.txt` |
+| `echo $HOME`, `${HOME}`, `$?` | `echo $env.HOME`, `$env.HOME`, `$env.LAST_EXIT_CODE` |
+| `echo $(date)` | `echo (date)` |
+| `export NAME=value`, `NAME=value` | `$env.NAME = 'value'` |
+| `for f in *.md; do echo $f; done` | `for f in (glob *.md) { print $f }` |
+| `if [ -f x ]; then a; else b; fi` | `if (('x' \| path type) == file) { a } else { b }` |
+
+A redirected command that Nushell has a command of its own for, such as
+`ls`, gets `^` in front, which runs the program as bash did. jake offers
+code only when it parses. A line with a mistake that isn't bash gets no
+card.
+
 ## History
 
 Up and Down walk the history file `nu` uses, from the first or last line of

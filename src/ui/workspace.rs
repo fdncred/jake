@@ -57,6 +57,7 @@ use crate::stages::{self, Output, Pipeline};
 use crate::trace::TraceRequest;
 
 mod agents;
+mod bash;
 mod branch;
 mod command_search;
 mod compare;
@@ -261,6 +262,9 @@ struct Entry {
     /// Whether its Stage strip was open when it last ran again, so it opens
     /// or stays closed as it was, whatever the setting says.
     stages_open: Option<bool>,
+    /// The Nushell for its source, highlighted, when it failed as bash that
+    /// Nushell writes another way.
+    bash: Option<(SharedString, Vec<Line>)>,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -308,6 +312,7 @@ impl Entry {
             view_choice: None,
             text_wanted: None,
             stages_open: None,
+            bash: None,
         }
     }
 
@@ -326,6 +331,7 @@ impl Entry {
             .is_some_and(|engine_state| stages::changer(engine_state, source).is_some());
         self.prompt = prompt;
         self.snapshot = snapshot;
+        self.bash = None;
         self.state = EntryState::Running(Instant::now());
     }
 
@@ -673,6 +679,7 @@ impl Workspace {
                 // and nothing is idle in between.
                 self.after_rerun(entry, status, cx);
                 self.after_agent_entry(entry, cx);
+                self.check_exercises(entry, status, cx);
             }
             EngineEvent::Prompt(prompt) => {
                 self.prompt = *prompt;
@@ -719,6 +726,9 @@ impl Workspace {
             self.entries[index].result = finished.result;
             self.entries[index].source_span = finished.source.clone();
             self.entries[index].ran_in = Some(finished.snapshot.clone());
+            if finished.status == Status::Failed {
+                self.offer_nushell(index, &finished.snapshot);
+            }
             let entry = &self.entries[index];
             // A program that had a terminal would get none when run again.
             // An Entry with no result, such as `cd`, is watched only when it
@@ -2686,6 +2696,7 @@ impl Workspace {
         let join_button = self.join_button(entry.id, cx);
         let live_bar = self.live_bar(entry.id, cx);
         let rewound_strip = self.rewound_strip(entry, cx);
+        let bash_card = self.bash_card(entry, cx);
         let stage_output = entry.stage_output.as_ref();
         let blocks: Vec<AnyElement> = entry
             .shown_blocks(cx)
@@ -2823,7 +2834,8 @@ impl Workspace {
                     .children(entry.effects.clone())
                     .children(entry.trace.clone())
                     .children(entry.join.clone())
-                    .children(blocks),
+                    .children(blocks)
+                    .children(bash_card),
             )
             .into_any_element()
     }

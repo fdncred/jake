@@ -7,6 +7,7 @@
 pub mod agent;
 pub mod ansi;
 pub mod ask;
+pub mod bash;
 pub mod chart;
 pub mod checklist;
 pub mod completion;

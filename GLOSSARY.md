@@ -123,8 +123,14 @@ _Avoid_: inspector, file browser, editor
 
 **Tutorial**:
 The lessons that teach jake and Nushell together, in a window beside jake's.
-A click on a lesson's code puts it in the Prompt Editor.
+A click on a lesson's code puts it in the Prompt Editor. It opens at the
+lesson left last, and marks the lessons finished.
 _Avoid_: Guide, walkthrough, tour
+
+**Exercise**:
+A task at the end of a lesson. jake checks it by comparing the result of
+the user's Entry with what the exercise's answer gives on the same Session.
+_Avoid_: quiz, challenge
 
 **Practice Folder**:
 The folder of sample files the Tutorial's lessons work in, which jake writes
@@ -292,6 +298,13 @@ Tidy, Edit, Filter, Split and Read as. It shows the step on the first few
 values, and Apply writes a Refinement such as `str trim name` or
 `parse "{first} {last}"`.
 _Avoid_: string mode, text tools
+
+**Bash Rewrite**:
+The Nushell jake writes for an Entry that failed as bash, such as
+`ls ; pwd` for `ls && pwd`, on a card under the error. It is offered only
+when it parses, and runs only once the user puts it in the prompt and
+presses Enter.
+_Avoid_: translation, bash mode
 
 **Cell Inspector**:
 One cell of a drawn table opened under it: its cell path, type and whole

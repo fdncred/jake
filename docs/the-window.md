@@ -45,6 +45,18 @@ puts the files back as they were and removes everything else in that folder.
 When jake is in another folder, each lesson that uses the files says so.
 Closing jake's window closes the tutorial too.
 
+Some lessons end with an exercise. Run a pipeline in jake that does what it
+asks, and jake runs the exercise's answer on a copy of the Session that
+pipeline ran on and compares the two results. When they match, the
+exercise turns green. **Show Answer** shows the answer, which a click puts
+in the prompt like any lesson code.
+
+The tutorial opens at the lesson you were on last. A lesson counts as
+finished once you turn past it with **Next** or solve its exercises, and
+the menu at the top left marks it. The last lesson counts once you reach
+it. jake keeps this in `tutorial.json`, beside its settings file, and
+each window's tutorial adds to what the others wrote there.
+
 ## The Transcript
 
 Each pipeline you run adds an Entry to the bottom of the Transcript. An Entry

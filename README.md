@@ -13,7 +13,10 @@ Copying always gives you text.
 ![jake's window with a table and a bar chart in the Transcript](docs/images/window.png)
 
 New to jake or to Nushell? Pick **Help > Tutorial** and follow its lessons in
-a window beside jake, or [read them here](docs/tutorial.md).
+a window beside jake, or [read them here](docs/tutorial.md). It keeps your
+place, checks its exercises against what you run, and has lessons for
+people coming from bash and for large data. Type bash out of habit, and
+jake [writes the Nushell for it](docs/help-while-typing.md#bash).
 
 ## What it does
 
