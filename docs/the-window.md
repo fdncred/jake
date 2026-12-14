@@ -21,6 +21,14 @@ between light and dark, and open the
 On Windows and Linux the title bar also holds the menus. jake's name opens
 About and Quit, and the File through Help menus follow it.
 
+## More windows
+
+cmd-n, or **File > New Window**, opens another window on a Session of its
+own, in the folder the window you were in is in, with the same startup files.
+Each window has its own Transcript, variables and history walk, and `exit`
+in a second window closes only that window. Agents and text written straight
+to jake's stdout stay with the first window.
+
 ## The tutorial
 
 The book button, or **Help > Tutorial**, opens the [tutorial](tutorial.md) in
@@ -36,6 +44,18 @@ their folder, `jake/tutorial` in your user cache folder. Clicking it again
 puts the files back as they were and removes everything else in that folder.
 When jake is in another folder, each lesson that uses the files says so.
 Closing jake's window closes the tutorial too.
+
+Some lessons end with an exercise. Run a pipeline in jake that does what it
+asks, and jake runs the exercise's answer on a copy of the Session that
+pipeline ran on and compares the two results. When they match, the
+exercise turns green. **Show Answer** shows the answer, which a click puts
+in the prompt like any lesson code.
+
+The tutorial opens at the lesson you were on last. A lesson counts as
+finished once you turn past it with **Next** or solve its exercises, and
+the menu at the top left marks it. The last lesson counts once you reach
+it. jake keeps this in `tutorial.json`, beside its settings file, and
+each window's tutorial adds to what the others wrote there.
 
 ## The Transcript
 
@@ -113,13 +133,20 @@ pointer doesn't catch a scroll of the Transcript.
 
 The Prompt Editor draws your `$env.config.prompt`: the left and right
 prompts and the indicator, as `nu` draws them. A background job's
-`commandline set-prompt` repaints it, as in `nu`.
+`commandline set-prompt` repaints it, as in `nu`, and a line that
+`commandline edit` leaves is in the editor when the Entry finishes.
 
 Below the prompt is a multi-line editor with Nushell's highlighting. Enter
 runs the pipeline. When the pipeline is unfinished, with a bracket or quote
 still open, Enter adds a new line instead. Up and Down walk history from the
-first or last line of the editor, Tab completes, and shift-Tab cycles back
-through the completion menu. History is the same file `nu` reads and writes.
+first or last line of the editor, keeping to the commands that start with
+what you typed. A faint History Hint after the caret offers the rest of a
+command you ran before, and ctrl-r searches all of history. Tab completes,
+and shift-Tab cycles back through the completion menu. History is the same
+file `nu` reads and writes. See [History](help-while-typing.md#history).
+With `$env.config.edit_mode` set to `vi` or `helix`, the editor takes that
+mode's keys and the indicator shows the mode. See
+[vi and helix](settings-and-keys.md#vi-and-helix).
 A click anywhere in the window that nothing else takes, such as an empty
 part of the Transcript, puts the caret back in the editor.
 

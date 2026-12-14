@@ -11,8 +11,15 @@ use std::sync::Arc;
 use lscolors::LsColors;
 use nu_color_config::StyleComputer;
 use nu_protocol::engine::{EngineState, Stack};
-use nu_protocol::{Config, PipelineMetadata, ShellError, TableIndexMode, Value};
+use nu_protocol::{
+    Config, DateTime, FilesizeFormatter, HumanTime, PipelineMetadata, TableIndexMode, Value,
+};
+// `par_iter` on slices, for formatting rows on every core.
+use rayon::prelude::*;
 
+mod closure_colors;
+
+use self::closure_colors::ClosureColors;
 use crate::ansi;
 use crate::model::{
     Align, Body, Cell, Column, Row, Table, TableKind, TableRequest, TextStyle, ValueKind, numeric,
@@ -21,10 +28,21 @@ use crate::model::{
 /// Bytes of a binary value shown as a hex dump before it is cut short.
 const BINARY_PREVIEW_BYTES: usize = 4096;
 
+/// Items in a list from which its rows are formatted on every core. Below
+/// it, handing the rows to other threads costs more than it saves.
+const PARALLEL_ROWS: usize = 512;
+
+/// The fewest rows one thread takes at a time.
+const ROWS_PER_TASK: usize = 128;
+
 /// Turns values into blocks with one session's config and colors.
 pub struct Formatter<'a> {
     config: Arc<Config>,
+    /// `config.filesize`'s formatter, made once: Nushell makes one, and
+    /// looks up the system locale, for every filesize it formats.
+    filesizes: FilesizeFormatter,
     styles: StyleComputer<'a>,
+    closure_colors: ClosureColors,
     ls_colors: Option<LsColors>,
     cwd: PathBuf,
     path_columns: Vec<String>,
@@ -60,6 +78,8 @@ impl<'a> Formatter<'a> {
             .map(|path| path.into_std_path_buf())
             .unwrap_or_default();
         Self {
+            filesizes: config.filesize.formatter(),
+            closure_colors: ClosureColors::new(&config),
             config,
             styles: StyleComputer::from_config(engine_state, stack),
             ls_colors,
@@ -73,7 +93,7 @@ impl<'a> Formatter<'a> {
     }
 
     /// The block body for a whole value; a custom value should go through
-    /// [`base_value`] first.
+    /// [`crate::frame::shown`] first.
     ///
     /// # Arguments
     ///
@@ -144,6 +164,7 @@ impl<'a> Formatter<'a> {
             text: None,
             metadata: self.metadata.clone(),
             omitted: 0,
+            frame: None,
         }
     }
 
@@ -204,7 +225,9 @@ impl<'a> Formatter<'a> {
         Some(table)
     }
 
-    /// [`Self::rows`] for cells `depth` levels of nesting deep.
+    /// [`Self::rows`] for cells `depth` levels of nesting deep. A list of
+    /// [`PARALLEL_ROWS`] items or more is formatted on every core, and its
+    /// rows keep the list's order.
     fn rows_at(
         &self,
         values: &[Value],
@@ -212,7 +235,6 @@ impl<'a> Formatter<'a> {
         start: usize,
         depth: usize,
     ) -> Vec<Row> {
-        let first_index = self.request.first_index();
         for value in values {
             if let Value::Record { val, .. } = value {
                 for key in val.columns() {
@@ -220,52 +242,51 @@ impl<'a> Formatter<'a> {
                 }
             }
         }
-        let width = columns.names.len().max(1);
-        values
-            .iter()
-            .enumerate()
-            .map(|(offset, value)| {
-                let row_number = start + offset;
-                let (index, cells) = match value {
-                    Value::Record { val, .. } if !columns.names.is_empty() => {
-                        let index = val
-                            .get("index")
-                            .map(|index| index.to_expanded_string("", &self.config));
-                        let cells = columns
-                            .names
-                            .iter()
-                            .zip(columns.kinds.iter_mut())
-                            .map(|(name, kinds)| match val.get(name) {
-                                Some(cell) => {
-                                    kinds.add(cell);
-                                    self.cell(cell, Some(name), depth)
-                                }
-                                None => self.missing(),
-                            })
-                            .collect();
-                        (index, cells)
-                    }
-                    other => {
-                        if let Some(kinds) = columns.kinds.first_mut() {
-                            kinds.add(other);
-                        } else {
-                            columns.plain.add(other);
-                        }
-                        let mut cells = Vec::with_capacity(width);
-                        cells.push(self.cell(other, None, depth));
-                        (None, cells)
-                    }
-                };
-                Row {
-                    index: Some(
-                        index
-                            .unwrap_or_else(|| (first_index + row_number).to_string())
-                            .into(),
-                    ),
-                    cells,
-                }
-            })
-            .collect()
+        let names = columns.names.as_slice();
+        let first = self.request.first_index() + start;
+        let row = |(offset, value): (usize, &Value)| self.row(value, names, first + offset, depth);
+        let rows: Vec<Row> = if values.len() >= PARALLEL_ROWS {
+            values
+                .par_iter()
+                .with_min_len(ROWS_PER_TASK)
+                .enumerate()
+                .map(row)
+                .collect()
+        } else {
+            values.iter().enumerate().map(row).collect()
+        };
+        columns.count_kinds(&rows);
+        rows
+    }
+
+    /// One list item's row, its cells ordered as `names`, numbered `number`
+    /// unless the item has an `index` of its own.
+    fn row(&self, value: &Value, names: &[String], number: usize, depth: usize) -> Row {
+        let (index, cells) = match value {
+            Value::Record { val, .. } if !names.is_empty() => {
+                let index = val
+                    .get("index")
+                    .map(|index| index.to_expanded_string("", &self.config));
+                let cells = names
+                    .iter()
+                    .map(|name| match val.get(name) {
+                        Some(cell) => self.cell(cell, Some(name), depth),
+                        None => self.missing(),
+                    })
+                    .collect();
+                (index, cells)
+            }
+            other => {
+                // Room for the columns later records may bring.
+                let mut cells = Vec::with_capacity(names.len().max(1));
+                cells.push(self.cell(other, None, depth));
+                (None, cells)
+            }
+        };
+        Row {
+            index: Some(index.unwrap_or_else(|| number.to_string()).into()),
+            cells,
+        }
     }
 
     /// A record's fields: one row each, the key styled like a header.
@@ -311,6 +332,7 @@ impl<'a> Formatter<'a> {
             text: None,
             metadata: self.metadata.clone(),
             omitted: 0,
+            frame: None,
         }
     }
 
@@ -344,7 +366,7 @@ impl<'a> Formatter<'a> {
         };
         let style = self.value_style(value, column);
         Cell {
-            text: ansi::strip(&clean_cell_text(text)).into(),
+            text: ansi::strip(clean_cell_text(text)).into(),
             style,
             align: None,
             nested: nested.then(|| Arc::new(value.clone())),
@@ -379,21 +401,26 @@ impl<'a> Formatter<'a> {
                 format!("{val:.precision$}")
             }
             Value::Nothing { .. } => String::new(),
+            Value::Filesize { val, .. } => self.filesizes.format(*val).to_string(),
+            Value::Date { val, .. } if self.config.datetime_format.table.is_none() => {
+                age(*val).to_string()
+            }
             _ => value.to_abbreviated_string(&self.config),
         }
     }
 
     /// The color of a value: `LS_COLORS` for a path in a path column, else
-    /// `color_config` by type.
+    /// `color_config` by type, with a closure's colors kept for values that
+    /// repeat.
     fn value_style(&self, value: &Value, column: Option<&str>) -> TextStyle {
         if let (Some(column), Value::String { val, .. }) = (column, value)
             && let Some(style) = self.path_style(column, val)
         {
             return style;
         }
-        let style = self.styles.style_primitive(value);
-        style
-            .color_style
+        self.closure_colors
+            .style(value, &self.styles)
+            .or_else(|| self.styles.style_primitive(value).color_style)
             .map(|style| TextStyle::from_nu(&style))
             .unwrap_or_default()
     }
@@ -441,28 +468,17 @@ impl<'a> Formatter<'a> {
     }
 }
 
-/// What `table` shows for a custom value, such as the SQLite database
-/// `open` and `stor open` give: its base value, here a record of tables,
-/// as `nu` prints it.
+/// How far `date` is from now, as [`HumanTime::from_now`] says it.
 ///
-/// # Arguments
-///
-/// * `value` - A value about to be shown.
-///
-/// # Returns
-///
-/// `None` for any value that isn't custom, which shows as itself.
-///
-/// # Errors
-///
-/// Returns the custom value's own error when it can't be converted, as
-/// `table` would.
-pub fn base_value(value: &Value) -> Result<Option<Value>, ShellError> {
-    match value {
-        Value::Custom {
-            val, internal_span, ..
-        } => val.to_base_value(*internal_span).map(Some),
-        _ => Ok(None),
+/// `from_now` reads the clock in the local time zone, which looks the zone
+/// up each time, and threads formatting rows together wait on each other
+/// for it. The span between two instants is the same in any zone, so this
+/// reads the clock in UTC.
+fn age(date: DateTime) -> HumanTime {
+    match i64::try_from(date.nanos_since(DateTime::now_utc())) {
+        Ok(nanos) => HumanTime::from_seconds((nanos as f64 / 1_000_000_000.0).round() as i64),
+        // Centuries away, Nushell counts calendar years in the date's zone.
+        Err(_) => HumanTime::from_now(date),
     }
 }
 
@@ -474,14 +490,18 @@ struct Kinds {
 }
 
 impl Kinds {
-    fn add(&mut self, value: &Value) {
-        match value {
-            Value::Int { .. }
-            | Value::Float { .. }
-            | Value::Filesize { .. }
-            | Value::Duration { .. } => self.numbers += 1,
-            Value::Nothing { .. } => {}
-            _ => self.other += 1,
+    fn add(&mut self, kind: ValueKind) {
+        match kind {
+            ValueKind::Int | ValueKind::Float | ValueKind::Filesize | ValueKind::Duration => {
+                self.numbers += 1;
+            }
+            ValueKind::Nothing => {}
+            ValueKind::Date
+            | ValueKind::String
+            | ValueKind::Bool
+            | ValueKind::List
+            | ValueKind::Record
+            | ValueKind::Other => self.other += 1,
         }
     }
 
@@ -518,6 +538,26 @@ impl ColumnSet {
         self.positions.insert(name.to_string(), self.names.len());
         self.names.push(name.to_string());
         self.kinds.push(Kinds::default());
+    }
+
+    /// Counts the kinds of `rows`' cells toward each column's alignment. A
+    /// row of a plain value has one cell, which counts toward the first
+    /// column, or the unnamed one when no record has been seen.
+    fn count_kinds(&mut self, rows: &[Row]) {
+        for row in rows {
+            match self.kinds.as_mut_slice() {
+                [] => {
+                    if let Some(cell) = row.cells.first() {
+                        self.plain.add(cell.kind);
+                    }
+                }
+                kinds => {
+                    for (kinds, cell) in kinds.iter_mut().zip(&row.cells) {
+                        kinds.add(cell.kind);
+                    }
+                }
+            }
+        }
     }
 
     /// The model columns, with alignment from the values seen so far.
@@ -632,6 +672,37 @@ mod tests {
                 })]),
             }),
         })])
+    }
+
+    #[test]
+    fn a_closure_color_kept_for_a_repeated_value_is_the_closures_own() {
+        use nu_engine::eval_block;
+        use nu_protocol::PipelineData;
+        use nu_protocol::debugger::WithoutDebug;
+        use nu_protocol::engine::StateWorkingSet;
+
+        let mut engine_state = nu_cmd_lang::create_default_context();
+        let mut stack = Stack::new();
+        let source = "$env.config.color_config.string = \
+            {|| if $in == 'warm' { 'red' } else { 'blue' } }";
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = nu_parser::parse(&mut working_set, None, source.as_bytes(), false);
+        engine_state
+            .merge_delta(working_set.render())
+            .expect("the color merges");
+        eval_block::<WithoutDebug>(&engine_state, &mut stack, &block, PipelineData::empty())
+            .expect("the color is set");
+        let formatter = Formatter::new(&engine_state, &stack, None);
+        let style = |text: &str| formatter.value_style(&Value::test_string(text), None);
+
+        let (warm, cool, warm_again) = (style("warm"), style("cool"), style("warm"));
+
+        assert_eq!(warm, TextStyle::from_nu(&nu_ansi_term::Color::Red.normal()));
+        assert_eq!(
+            cool,
+            TextStyle::from_nu(&nu_ansi_term::Color::Blue.normal())
+        );
+        assert_eq!(warm_again, warm);
     }
 
     fn table_of(body: Option<Body>) -> Table {
@@ -879,6 +950,69 @@ mod tests {
             assert_eq!(first[0].cells.len(), 1);
             assert_eq!(second[0].cells.len(), 2);
             assert_eq!(second[0].index.as_deref(), Some("1"));
+        });
+    }
+
+    #[test]
+    fn a_long_list_keeps_its_order_numbers_and_alignment_across_threads() {
+        with_formatter(|formatter| {
+            let count = PARALLEL_ROWS * 4;
+            let mut values: Vec<Value> = (0..count)
+                .map(|n| Value::test_record(record! { "n" => Value::test_int(n as i64) }))
+                .collect();
+            values.push(Value::test_record(
+                record! { "word" => Value::test_string("x") },
+            ));
+            values.push(Value::test_int(7));
+            let mut columns = ColumnSet::default();
+
+            let rows = formatter.rows(&values, &mut columns, 10);
+
+            assert_eq!(rows.len(), count + 2);
+            for (number, row) in rows.iter().enumerate().take(count) {
+                assert_eq!(
+                    row.index.as_deref(),
+                    Some((number + 10).to_string().as_str())
+                );
+                assert_eq!(row.cells[0].text.as_ref(), number.to_string());
+            }
+            // A missing cell doesn't count against a column of numbers, and
+            // a plain value counts toward the first column.
+            let aligns: Vec<Align> = columns
+                .columns()
+                .iter()
+                .map(|column| column.align)
+                .collect();
+            assert_eq!(aligns, [Align::Right, Align::Left]);
+            assert_eq!(rows[count].cells[1].text.as_ref(), "x");
+            assert_eq!(rows[count + 1].cells[0].text.as_ref(), "7");
+        });
+    }
+
+    #[test]
+    fn filesizes_and_dates_read_as_nushell_writes_them() {
+        with_formatter(|formatter| {
+            for bytes in [0, 999, 1_500, 1_500_000, -4_096, i64::MAX] {
+                let size = Value::test_filesize(bytes);
+                assert_eq!(
+                    formatter.text(&size),
+                    size.to_abbreviated_string(&formatter.config)
+                );
+            }
+            let now = DateTime::now_utc();
+            let hours = |count: i64| {
+                DateTime::from_unix_seconds(
+                    now.unix_nanos() as i64 / 1_000_000_000 + count * 3600,
+                    0,
+                    now.offset(),
+                )
+                .expect("a date in range")
+            };
+            for date in [hours(-3), hours(50), hours(-24 * 400)] {
+                assert_eq!(age(date), HumanTime::from_now(date));
+            }
+            let medieval = DateTime::parse_rfc3339("1450-06-01T00:00:00Z").expect("a valid date");
+            assert_eq!(age(medieval), HumanTime::from_now(medieval));
         });
     }
 

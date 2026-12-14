@@ -34,6 +34,12 @@ _Avoid_: Prompt (the Prompt is where pipelines are typed), dialog
 The multi-line editor at the bottom of the window where pipelines are typed.
 _Avoid_: Input box, line editor, command line
 
+**Modal keymap**:
+The vi or helix keys the Prompt Editor takes when `$env.config.edit_mode`
+asks for them, read by reedline as `nu` reads them. It is in insert, normal
+or visual state, and the prompt's indicator shows which.
+_Avoid_: Vim mode, vi emulation
+
 **Session**:
 The one Nushell environment, variables and working directory that every Entry
 in a window shares. Restart replaces it with a fresh one.
@@ -117,8 +123,14 @@ _Avoid_: inspector, file browser, editor
 
 **Tutorial**:
 The lessons that teach jake and Nushell together, in a window beside jake's.
-A click on a lesson's code puts it in the Prompt Editor.
+A click on a lesson's code puts it in the Prompt Editor. It opens at the
+lesson left last, and marks the lessons finished.
 _Avoid_: Guide, walkthrough, tour
+
+**Exercise**:
+A task at the end of a lesson. jake checks it by comparing the result of
+the user's Entry with what the exercise's answer gives on the same Session.
+_Avoid_: quiz, challenge
 
 **Practice Folder**:
 The folder of sample files the Tutorial's lessons work in, which jake writes
@@ -143,6 +155,18 @@ _Avoid_: schema completion
 A searchable list of every command the Session knows, which puts the one
 picked in the prompt.
 _Avoid_: Palette, launcher
+
+**History Hint**:
+The rest of a command from history, drawn faintly after the caret as `nu`
+draws its hints: the newest command that starts with what is typed, run in
+this folder if one was. Right takes it.
+_Avoid_: Autosuggestion, ghost text, Signature Help
+
+**History Search**:
+A searchable list of the commands in history, newest first, each once, that
+can keep to this folder or to commands that succeeded. It puts the one picked
+in the prompt.
+_Avoid_: Reverse search, history menu
 
 ## Output
 
@@ -214,7 +238,8 @@ terminal size.
 **Column Profile**:
 What one column of a table holds, shown when hovering its header: its rows,
 distinct and empty cells, the kinds of value in it, its lowest and highest
-values and how its numbers spread.
+values and how its numbers spread. For a column of text whose values all
+read as one type under `detect type`, it says so and offers the conversion.
 _Avoid_: stats, summary
 
 **Data Bar**:
@@ -260,6 +285,12 @@ key column on each side and which rows to keep. Apply writes a Refinement:
 the rows with no match.
 _Avoid_: merge, lookup, VLOOKUP
 
+**Frame**:
+A polars dataframe or lazyframe that a result comes from. jake shows a
+dataframe's first 100 rows, and its Refinements are polars commands, such
+as `polars filter`, so they run on every row.
+_Avoid_: DataFrame view, preview
+
 **String Builder**:
 A panel below a result that holds text, in columns of nothing but strings,
 a list of strings, one string or a program's output, with steps in rows:
@@ -267,6 +298,13 @@ Tidy, Edit, Filter, Split and Read as. It shows the step on the first few
 values, and Apply writes a Refinement such as `str trim name` or
 `parse "{first} {last}"`.
 _Avoid_: string mode, text tools
+
+**Bash Rewrite**:
+The Nushell jake writes for an Entry that failed as bash, such as
+`ls ; pwd` for `ls && pwd`, on a card under the error. It is offered only
+when it parses, and runs only once the user puts it in the prompt and
+presses Enter.
+_Avoid_: translation, bash mode
 
 **Cell Inspector**:
 One cell of a drawn table opened under it: its cell path, type and whole

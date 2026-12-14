@@ -2,6 +2,7 @@
 //! output to the UI as blocks.
 
 use std::io::BufRead;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -25,15 +26,14 @@ use reedline::{
 use super::boot::{self, BootOptions};
 use super::commands::{add_table_text, opens_as_text, table_lines};
 use super::{
-    Bridge, EngineEvent, Finished, Prompt, Ready, Restored, Snapshot, Status, prompt, terminal,
-    wraps_nushell,
+    Bridge, Commandline, EngineEvent, Finished, Prompt, Ready, Restored, Snapshot, Status, prompt,
+    terminal, wraps_nushell,
 };
 use crate::ansi;
-use crate::format::{ColumnSet, Formatter, base_value};
+use crate::format::{ColumnSet, Formatter};
+use crate::frame;
 use crate::model::{Block, BlockId, Body, EntryId, TableRequest};
 
-/// History entries the UI keeps for Up and Down.
-const HISTORY_FOR_UI: i64 = 2000;
 /// Items a streaming table collects before it shows them.
 const BATCH_ITEMS: usize = 1000;
 /// The longest a streaming block waits before it shows what it has.
@@ -64,11 +64,12 @@ impl Session {
     /// Fails when the engine cannot be built; see [`boot::boot`].
     pub(crate) fn boot(
         options: BootOptions,
+        start_in: Option<&Path>,
         interrupt: Arc<AtomicBool>,
         bridge: Arc<Bridge>,
     ) -> Result<Self> {
         let mut stack = Stack::new();
-        let engine_state = boot::boot(&options, interrupt, bridge.clone(), &mut stack)?;
+        let engine_state = boot::boot(&options, start_in, interrupt, bridge.clone(), &mut stack)?;
         Ok(Self::new(engine_state, stack, bridge).start(options.use_history))
     }
 
@@ -117,23 +118,23 @@ impl Session {
         }
     }
 
-    /// Reads history and tells the UI the session is ready.
+    /// Tells the UI the session is ready, then reads history for it. The
+    /// UI can draw the prompt meanwhile, and the history arrives before
+    /// anything runs.
     fn start(mut self, use_history: bool) -> Self {
-        let history = if use_history {
-            self.hostname = sysinfo::System::host_name().ok();
-            self.open_history()
-        } else {
-            Vec::new()
-        };
         self.announce(|prompt, snapshot, cwd| {
             EngineEvent::Ready(Box::new(Ready {
                 prompt,
                 snapshot,
                 cwd,
-                history,
                 nu_version: boot::nu_version(),
             }))
         });
+        if use_history {
+            self.hostname = sysinfo::System::host_name().ok();
+            let history = self.open_history();
+            self.bridge.send(EngineEvent::History(history));
+        }
         self
     }
 
@@ -149,7 +150,7 @@ impl Session {
     /// Runs one Entry as typing it at the prompt does.
     #[cfg(test)]
     pub(crate) fn run_entry(&mut self, entry: EntryId, source: &str) {
-        self.evaluate(entry, source, true);
+        self.evaluate(entry, source, true, None);
     }
 
     /// Makes a kept Session the Session again and draws the prompt for it.
@@ -181,7 +182,16 @@ impl Session {
     /// * `source` - The pipeline text.
     /// * `history` - Whether it joins the history, which an Entry run again
     ///   in its place does not.
-    pub(super) fn evaluate(&mut self, entry: EntryId, source: &str, history: bool) {
+    /// * `handed` - The prompt's text and caret for `commandline`, when a
+    ///   keybinding runs `source` as a host command. `None` hands an empty
+    ///   line, as `nu` does for a line typed at its prompt.
+    pub(super) fn evaluate(
+        &mut self,
+        entry: EntryId,
+        source: &str,
+        history: bool,
+        handed: Option<&Commandline>,
+    ) {
         self.bridge.set_entry(entry);
         self.result = None;
         self.apply_trash();
@@ -196,6 +206,13 @@ impl Session {
         {
             self.report(&err);
         }
+        let empty = Commandline {
+            text: String::new(),
+            caret: 0,
+            accept: false,
+        };
+        let handed = handed.unwrap_or(&empty);
+        self.hand_commandline(handed);
 
         let started = Instant::now();
         self.engine_state.capture_repl_last_result = true;
@@ -243,6 +260,7 @@ impl Session {
         }
         self.engine_state.reset_signals();
         let prompt = self.prepare_prompt();
+        let commandline = self.take_commandline(handed);
 
         let exit_code = self
             .stack
@@ -262,9 +280,49 @@ impl Session {
             snapshot: self.snapshot(),
             result: self.result.take(),
             source: source_span,
+            commandline,
         };
         self.bridge.send(EngineEvent::Finished(Box::new(finished)));
         self.send_newer_prompt(&prompt);
+    }
+
+    /// Puts `handed` in the line `commandline` reads. `nu` hands a typed
+    /// line an empty one, since its line editor clears on Enter, and a host
+    /// command the prompt as it stands.
+    fn hand_commandline(&self, handed: &Commandline) {
+        // A lock poisoned by a command that panicked holding it is left as
+        // it is: nothing jake does here needs it.
+        if let Ok(mut repl) = self.engine_state.repl_state.lock() {
+            repl.buffer.clone_from(&handed.text);
+            repl.cursor_pos = handed.caret;
+            repl.selection = None;
+            repl.accept = false;
+        }
+    }
+
+    /// What `commandline edit` and its kin, run by the Entry or the hooks
+    /// that drew the next prompt, made of the line `handed` was. Empties
+    /// the line, as `nu` does before its next prompt.
+    ///
+    /// # Returns
+    ///
+    /// `None` when they left `handed` as it was.
+    fn take_commandline(&self, handed: &Commandline) -> Option<Commandline> {
+        let mut repl = self.engine_state.repl_state.lock().ok()?;
+        let changed = repl.buffer != handed.text
+            || repl.cursor_pos != handed.caret
+            || repl.selection.is_some()
+            || repl.accept;
+        let commandline = changed.then(|| Commandline {
+            text: std::mem::take(&mut repl.buffer),
+            caret: repl.cursor_pos,
+            accept: repl.accept,
+        });
+        repl.buffer.clear();
+        repl.cursor_pos = 0;
+        repl.selection = None;
+        repl.accept = false;
+        commandline
     }
 
     /// Sends the prompt again if a background job changed it since `sent`
@@ -320,15 +378,18 @@ impl Session {
                 if let Value::Error { error, .. } = value {
                     return Err(*error);
                 }
-                // The Block shows a custom value's base value, while `$ans`
-                // keeps the custom value, so `$ans | query db` still works.
-                let (shown, custom) = match base_value(&value)? {
-                    Some(base) => (Arc::new(base), Some(value)),
-                    None => (Arc::new(value), None),
-                };
+                // The Block shows a custom value's base value, or a
+                // dataframe's first rows, while `$ans` keeps the custom
+                // value, so `$ans | query db` still works.
+                let (shown, custom, frame) =
+                    match frame::shown(&self.engine_state, &mut self.stack, &value)? {
+                        Some((base, frame)) => (Arc::new(base), Some(value), frame),
+                        None => (Arc::new(value), None, None),
+                    };
                 let body = Formatter::new(&self.engine_state, &self.stack, metadata.as_ref())
                     .result(&shown);
                 if let Some(mut body) = body {
+                    frame::attach(&mut body, frame);
                     add_table_text(
                         &self.bridge,
                         &self.engine_state,
@@ -666,8 +727,8 @@ impl Session {
     }
 
     /// Opens the history file `nu` uses, so both share one history. Returns
-    /// its latest commands, oldest first.
-    fn open_history(&mut self) -> Vec<String> {
+    /// its commands, oldest first, up to the config's `max_size`.
+    fn open_history(&mut self) -> Vec<crate::history::Record> {
         let (Some(config), Some(path)) = (
             self.engine_state.history_config(),
             self.engine_state.history_path(),
@@ -691,14 +752,16 @@ impl Session {
             }
         };
         let mut query = SearchQuery::everything(SearchDirection::Backward, None);
-        query.limit = Some(HISTORY_FOR_UI);
-        let mut commands: Vec<String> = history
-            .search(query)
-            .map(|items| items.into_iter().map(|item| item.command_line).collect())
-            .unwrap_or_default();
-        commands.reverse();
+        query.limit = (config.max_size > 0).then_some(config.max_size);
+        let items = match history.search(query) {
+            Ok(items) => items,
+            Err(err) => {
+                log::error!("could not read the history file: {err}");
+                Vec::new()
+            }
+        };
         self.history = Some(history);
-        commands
+        crate::history::records(items.into_iter().rev())
     }
 
     /// Records `source` in history with when, where and on which machine it
@@ -920,6 +983,171 @@ pub(super) mod tests {
                 _ => None,
             })
             .expect("a Finished event")
+    }
+
+    #[test]
+    fn commandline_reads_an_empty_line_while_an_entry_runs() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "$env.SEEN = (commandline)");
+        events(&receiver);
+        session.run_entry(EntryId(2), "$env.SEEN");
+        let events = events(&receiver);
+
+        assert_eq!(finished(&events).status, Status::Done);
+        assert_eq!(
+            session
+                .stack
+                .get_env_var(&session.engine_state, "SEEN")
+                .and_then(|seen| seen.as_str().ok()),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn a_pre_execution_hook_reads_the_entry_it_runs_before() {
+        let (mut session, receiver) = session();
+        session.run_entry(
+            EntryId(1),
+            "$env.config.hooks.pre_execution = [{|| $env.SEEN = (commandline) }]",
+        );
+        events(&receiver);
+
+        session.run_entry(EntryId(2), "1 + 1");
+        events(&receiver);
+
+        assert_eq!(
+            session
+                .stack
+                .get_env_var(&session.engine_state, "SEEN")
+                .and_then(|seen| seen.as_str().ok()),
+            Some("1 + 1")
+        );
+    }
+
+    #[test]
+    fn a_host_command_reads_and_changes_the_prompts_line() {
+        let (mut session, receiver) = session();
+        let handed = Commandline {
+            text: "ls".into(),
+            caret: 2,
+            accept: false,
+        };
+
+        session.evaluate(
+            EntryId(1),
+            "$env.SEEN = (commandline); commandline edit --insert ' -a'",
+            false,
+            Some(&handed),
+        );
+        let events = events(&receiver);
+
+        assert_eq!(
+            finished(&events).commandline,
+            Some(Commandline {
+                text: "ls -a".into(),
+                caret: 5,
+                accept: false,
+            })
+        );
+        assert_eq!(
+            session
+                .stack
+                .get_env_var(&session.engine_state, "SEEN")
+                .and_then(|seen| seen.as_str().ok()),
+            Some("ls")
+        );
+    }
+
+    #[test]
+    fn a_host_command_that_leaves_the_line_changes_nothing_and_one_that_clears_it_does() {
+        let (mut session, receiver) = session();
+        let handed = Commandline {
+            text: "ls".into(),
+            caret: 1,
+            accept: false,
+        };
+        let mut run = |source: &str| {
+            session.evaluate(EntryId(1), source, false, Some(&handed));
+            finished(&events(&receiver)).commandline.clone()
+        };
+
+        let untouched = run("1 + 1");
+        let cleared = run("commandline edit --replace ''");
+
+        assert_eq!(untouched, None);
+        assert_eq!(
+            cleared,
+            Some(Commandline {
+                text: String::new(),
+                caret: 0,
+                accept: false,
+            })
+        );
+    }
+
+    #[test]
+    fn commandline_edit_leaves_its_line_for_the_next_prompt() {
+        let (mut session, receiver) = session();
+        let mut run = |source: &str| {
+            session.run_entry(EntryId(1), source);
+            finished(&events(&receiver)).commandline.clone()
+        };
+
+        let untouched = run("commandline | str length");
+        let inserted = run("commandline edit --insert 'ls | length'");
+        let moved = run("commandline edit --replace abc; commandline set-cursor 1");
+        let accepted = run("commandline edit --replace pwd --accept");
+
+        assert_eq!(untouched, None);
+        assert_eq!(
+            inserted,
+            Some(Commandline {
+                text: "ls | length".into(),
+                caret: 11,
+                accept: false,
+            })
+        );
+        assert_eq!(
+            moved,
+            Some(Commandline {
+                text: "abc".into(),
+                caret: 1,
+                accept: false,
+            })
+        );
+        assert_eq!(
+            accepted.map(|line| (line.text, line.accept)),
+            Some(("pwd".into(), true))
+        );
+    }
+
+    #[test]
+    fn a_session_starts_in_the_folder_it_is_given_when_there_is_one() {
+        let start = |start_in: Option<&Path>| {
+            let (sender, _receiver) = async_channel::unbounded();
+            let options = BootOptions {
+                load_user_config: false,
+                load_std_lib: false,
+                use_history: false,
+            };
+            let bridge = Arc::new(Bridge::new(sender));
+            let session = Session::boot(options, start_in, Arc::default(), bridge)
+                .expect("boot without user config");
+            let snapshot = session.snapshot();
+            snapshot
+                .engine_state
+                .cwd(Some(&snapshot.stack))
+                .expect("a working directory")
+                .as_std_path()
+                .to_path_buf()
+        };
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+
+        assert_eq!(start(Some(&folder)), folder);
+        // The process's own folder, which other tests may change meanwhile.
+        let missing = folder.join("no such folder");
+        assert_ne!(start(Some(&missing)), missing);
     }
 
     /// Port 1 refuses the connection, which comes after TLS is set up.
@@ -1271,8 +1499,8 @@ pub(super) mod tests {
         session.run_entry(EntryId(2), "$x * 10");
         let _ = events(&receiver);
 
-        session.evaluate(EntryId(1), "let x = 5", false);
-        session.evaluate(EntryId(2), "$x * 10", false);
+        session.evaluate(EntryId(1), "let x = 5", false, None);
+        session.evaluate(EntryId(2), "$x * 10", false, None);
 
         let events = events(&receiver);
         let texts: Vec<(EntryId, String)> = events

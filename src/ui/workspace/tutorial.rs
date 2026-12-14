@@ -1,12 +1,15 @@
-//! Opening the tutorial beside the window, and doing what its lessons ask
-//! here.
+//! Opening the tutorial beside the window, doing what its lessons ask here,
+//! and checking the results of Entries against its exercises.
 
 use anyhow::Context as _;
 use gpui::component::WindowExt as _;
 use gpui::component::notification::Notification;
-use gpui::{Context, Window};
+use gpui::{AppContext as _, Context, Window};
+use nu_protocol::{Span, Value};
 
 use super::Workspace;
+use crate::engine::Status;
+use crate::model::EntryId;
 use crate::refine::nu_quote;
 use crate::tutorial;
 use crate::ui::tutorial::TutorialEvent;
@@ -43,6 +46,55 @@ impl Workspace {
                 window.push_notification(Notification::error(err.to_string()), cx);
             }
         }
+    }
+
+    /// Marks the tutorial's open exercises solved whose answers give what an
+    /// Entry that went well gave. Each answer runs off the UI thread on a
+    /// copy of the Session the Entry ran on.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - The Entry that finished.
+    /// * `status` - How it finished.
+    /// * `cx` - The view's context.
+    pub(super) fn check_exercises(
+        &mut self,
+        entry: EntryId,
+        status: Status,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.tutorial.as_ref().and_then(|(_, view)| view.upgrade()) else {
+            return;
+        };
+        let Some(index) = self.position(entry).filter(|_| status == Status::Done) else {
+            return;
+        };
+        let (Some(result), Some(snapshot)) = (
+            self.result_value(index, cx),
+            self.entries[index].snapshot.clone(),
+        ) else {
+            return;
+        };
+        let (title, open) = view.read(cx).open_exercises();
+        if open.is_empty() {
+            return;
+        }
+        let checking = cx.background_spawn(async move {
+            open.into_iter()
+                .filter(|(_, answer)| {
+                    crate::copy::eval_value(&snapshot, Value::nothing(Span::unknown()), answer)
+                        .is_ok_and(|expected| expected == *result)
+                })
+                .map(|(number, _)| number)
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |_, cx| {
+            let solved = checking.await;
+            if !solved.is_empty() {
+                view.update(cx, |view, cx| view.solve(&title, &solved, cx));
+            }
+        })
+        .detach();
     }
 
     /// Writes the tutorial's practice files afresh, and moves the Session to

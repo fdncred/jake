@@ -13,12 +13,17 @@ Copying always gives you text.
 ![jake's window with a table and a bar chart in the Transcript](docs/images/window.png)
 
 New to jake or to Nushell? Pick **Help > Tutorial** and follow its lessons in
-a window beside jake, or [read them here](docs/tutorial.md).
+a window beside jake, or [read them here](docs/tutorial.md). It keeps your
+place, checks its exercises against what you run, and has lessons for
+people coming from bash and for large data. Type bash out of habit, and
+jake [writes the Nushell for it](docs/help-while-typing.md#bash).
 
 ## What it does
 
 - [Tables](docs/tables.md) are drawn as Cards or in Lines, or exactly as
-  `table` prints them. Hover a header for a profile of the column.
+  `table` prints them. Hover a header for a profile of the column. A dot
+  on the header of a column of text means its values read as numbers,
+  dates or another type, and its profile offers the conversion.
 - Right-click a cell or header, and jake
   [writes a `where`, `sort-by` or `select`](docs/tables.md#refining-a-result)
   into the prompt for you to run. A
@@ -28,6 +33,9 @@ a window beside jake, or [read them here](docs/tutorial.md).
   [conversion](docs/tables.md#converting-a-column) or an
   [edited cell](docs/tables.md#inspecting-a-cell) writes its code the same
   way.
+- A polars [dataframe](docs/tables.md#dataframes) shows its first 100 rows
+  with its size and column types, and the menus, the Pivot Builder and the
+  Join Builder write polars commands for it, so the work runs in polars.
 - The [String Builder](docs/tables.md#working-with-text) writes `str`,
   `split`, `parse` and `detect columns` steps for a column of text, a list
   of strings or a program's output, and shows each step on the first few
@@ -73,6 +81,13 @@ a window beside jake, or [read them here](docs/tutorial.md).
 - [Signature Help](docs/help-while-typing.md) shows the signature and
   examples of the command you are typing, and Command Search finds any
   command by name.
+- [History](docs/help-while-typing.md#history) works as in `nu`: Up brings
+  back the commands that start with what you typed, and a faint hint offers
+  the rest of one you ran before. ctrl-r searches all of history, in this
+  folder or everywhere.
+- [vi and helix](docs/settings-and-keys.md#vi-and-helix) editing follows
+  `$env.config.edit_mode`, with reedline's own keys, so the prompt edits as
+  it does in `nu`.
 - [Agents](docs/agents.md) such as Claude Code can run Nushell in jake through
   `jake mcp`. Their calls show as Entries, and anything that changes files
   waits for you on a card that shows what it would change.

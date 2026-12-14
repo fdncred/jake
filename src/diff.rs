@@ -386,6 +386,7 @@ pub fn compare_tables(old: &Table, new: &Table) -> TableComparison {
             // request, which would draw the Comparison as a chart.
             metadata: None,
             omitted: 0,
+            frame: None,
         },
         marks,
         counts,

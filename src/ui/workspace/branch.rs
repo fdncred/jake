@@ -4,11 +4,11 @@
 use std::time::Duration;
 
 use gpui::assets::IconName;
+use gpui::component::WindowExt as _;
 use gpui::component::notification::Notification;
-use gpui::component::{Root, WindowExt as _};
-use gpui::{AnyElement, AppContext as _, Context, IntoElement, Window, point, px};
+use gpui::{AnyElement, Context, IntoElement, Window};
 
-use super::{BlockView, Entry, EntryKind, EntryState, Started, Workspace};
+use super::{BlockView, Entry, EntryKind, EntryState, Workspace};
 use crate::engine;
 use crate::model::{EntryId, Line};
 use crate::ui::icon_button;
@@ -16,9 +16,6 @@ use crate::ui::icon_button;
 /// What a branch window's first Entry says.
 const BRANCHED: &str = "This window's Session started as the other window's was before this \
      ran. The two run apart from here, but files, stor and plugin processes are the same ones.";
-
-/// How far a branch's window opens from the window it branched from.
-const CASCADE: f32 = 32.;
 
 impl Workspace {
     /// The Branch button of a finished pipeline's header.
@@ -53,33 +50,11 @@ impl Workspace {
             return;
         };
         let (source, source_text) = (shown.source.clone(), shown.source_text.clone());
-        let started = match engine::spawn_branch(snapshot, self.boot.use_history) {
-            Ok((engine, events)) => Started {
-                engine,
-                events,
-                branched: true,
-            },
-            Err(err) => {
-                log::error!("could not start a branch: {err}");
-                window
-                    .push_notification(Notification::error(format!("Could not branch: {err}")), cx);
-                return;
-            }
-        };
-        let mut bounds = window.bounds();
-        bounds.origin += point(px(CASCADE), px(CASCADE));
-        let options = crate::ui::window_options(Some(bounds), true, cx);
-        let (settings, boot) = (self.settings.clone(), self.boot);
-        let opened = cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| {
-                let mut branch = Workspace::with_engine(settings, boot, started, window, cx);
-                branch.push_branch_note(source, source_text);
-                branch
-            });
-            cx.new(|cx| Root::new(view, window, cx))
-        });
-        if let Err(err) = opened {
-            log::error!("could not open a branch's window: {err:#}");
+        let started = engine::spawn_branch(snapshot, self.boot.use_history);
+        if let Err(err) = self.open_beside(started, window, cx, move |branch| {
+            branch.push_branch_note(source, source_text);
+        }) {
+            log::error!("could not branch: {err:#}");
             window.push_notification(Notification::error(format!("Could not branch: {err}")), cx);
         }
     }

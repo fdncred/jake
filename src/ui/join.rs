@@ -15,8 +15,9 @@ use nu_protocol::Value;
 
 use super::chips::{chip, chip_row};
 use super::{Look, MonoText as _};
+use crate::frame::Frame;
 use crate::join::{self, Join, Kind};
-use crate::pivot;
+use crate::{pivot, polars};
 
 /// What the builder asks of the workspace.
 #[derive(Clone, Debug)]
@@ -26,8 +27,8 @@ pub enum JoinEvent {
     /// The person applied it: run `prepare`, such as `let orders = (...)`,
     /// if any, then write the join after the first Entry's pipeline.
     Apply {
-        /// The join.
-        join: Join,
+        /// The code the join adds to the first Entry's pipeline.
+        code: String,
         /// An Entry to run first, which keeps the second table in a
         /// variable.
         prepare: Option<String>,
@@ -39,8 +40,10 @@ pub enum JoinEvent {
 pub struct JoinSide {
     /// Its pipeline, for the builder's labels.
     pub source: SharedString,
-    /// The list it holds.
+    /// The list it holds: a dataframe's first rows when it is one.
     pub value: Arc<Value>,
+    /// The polars dataframe it shows, if any.
+    pub frame: Option<Arc<Frame>>,
 }
 
 /// The two tables, and how the second is written in the join.
@@ -175,12 +178,30 @@ impl JoinView {
         })
     }
 
+    /// The code the join adds: polars commands when either table is a
+    /// dataframe, which Nushell's `join` can't take.
+    fn code(&self) -> Option<String> {
+        let join = self.join()?;
+        match (&self.request.left.frame, &self.request.right.frame) {
+            (None, None) => Some(join.code()),
+            (left, Some(_)) | (left @ Some(_), None) => polars::join(&join, left.is_some()),
+        }
+    }
+
+    /// The kinds of join it offers: polars has no right or anti join.
+    fn kinds(&self) -> impl Iterator<Item = Kind> + use<> {
+        let polars = self.request.left.frame.is_some() || self.request.right.frame.is_some();
+        Kind::ALL
+            .into_iter()
+            .filter(move |kind| !polars || !matches!(kind, Kind::Right | Kind::Anti))
+    }
+
     fn apply(&mut self, cx: &mut Context<Self>) {
-        let Some(join) = self.join() else {
+        let Some(code) = self.code() else {
             return;
         };
         cx.emit(JoinEvent::Apply {
-            join,
+            code,
             prepare: self.request.prepare.clone(),
         });
         cx.emit(JoinEvent::Close);
@@ -206,8 +227,7 @@ impl JoinView {
     }
 
     fn kind_chips(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        Kind::ALL
-            .into_iter()
+        self.kinds()
             .map(|kind| {
                 chip(
                     ("join-kind", kind as usize),
@@ -237,10 +257,19 @@ impl JoinView {
             (None, ..) => "Reading columns...".to_string(),
             (Some(_), None, _) => "Pick a key column on each side".to_string(),
             (Some(_), Some(_), None) => "Counting matches...".to_string(),
-            (Some(_), Some(_), Some((left_matched, right_matched))) => format!(
-                "{left_matched} of {left} rows on the left match, {right_matched} of {right} \
-                 on the right"
-            ),
+            (Some(_), Some(_), Some((left_matched, right_matched))) => {
+                // A dataframe's side counts only the rows its Block shows.
+                let of = |side: &JoinSide, rows: usize| match &side.frame {
+                    Some(frame) if frame.partial(rows) => format!("the first {rows}"),
+                    Some(_) | None => rows.to_string(),
+                };
+                format!(
+                    "{left_matched} of {} rows on the left match, {right_matched} of {} on the \
+                     right",
+                    of(&self.request.left, left),
+                    of(&self.request.right, right)
+                )
+            }
         }
     }
 }
@@ -249,7 +278,7 @@ impl Render for JoinView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
         let palette = &look.palette;
-        let code = self.join().map(|join| join.code());
+        let code = self.code();
         let label = |prefix: &str, source: &SharedString| {
             div()
                 .flex()

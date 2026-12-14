@@ -10,14 +10,14 @@ meanings, defined in [GLOSSARY.md](../GLOSSARY.md).
 
 ## Using jake
 
-- [Tutorial](tutorial.md): short lessons to follow in jake, which
-  **Help > Tutorial** opens in a window beside it.
+- [Tutorial](tutorial.md): short lessons to follow in jake, with
+  exercises, which **Help > Tutorial** opens in a window beside it.
 - [The window](the-window.md): the Transcript, Entries and Blocks, the Prompt
   Editor and the status bar.
 - [Tables](tables.md): Drawn and Text views, `table` flags, nested values,
   Value Checklists, pivots, joins, column conversions, the String Builder,
-  the Cell Inspector, Cell Origin, column profiles, data bars and
-  right-click refinements.
+  the Cell Inspector, Cell Origin, column profiles, data bars,
+  right-click refinements and dataframes.
 - [Charts](charts.md): `chart`, the Chart button and Switch axes.
 - [Markdown](markdown.md): text drawn formatted, with its source a click away.
 - [Programs in a terminal](terminals.md): `vim`, `htop`, `less` and progress

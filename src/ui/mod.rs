@@ -10,6 +10,7 @@ mod command_search;
 pub mod docking;
 mod editor;
 mod effects;
+mod history_search;
 mod inspector;
 mod join;
 mod loaded;

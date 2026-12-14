@@ -1,5 +1,10 @@
 //! The tutorial's window, which opens beside jake's. It shows one lesson at
-//! a time, and a click on a lesson's code puts it in jake's prompt.
+//! a time, and a click on a lesson's code puts it in jake's prompt. It opens
+//! at the lesson left last, and marks the lessons finished and exercises
+//! solved.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
 
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -19,7 +24,7 @@ use super::editor::highlight_lines;
 use super::{Look, MonoText as _};
 use crate::engine::Snapshot;
 use crate::model::{Line, TextStyle};
-use crate::tutorial::{self, Ending, Lesson, Part};
+use crate::tutorial::{self, Ending, Lesson, Part, Progress};
 
 /// How wide the window opens.
 const WIDTH: f32 = 500.;
@@ -45,8 +50,15 @@ pub struct TutorialView {
     snapshot: Option<Snapshot>,
     /// Whether jake is in the practice folder.
     practicing: bool,
-    /// The shown lesson's code, highlighted, in order.
+    /// The shown lesson's code and answers, highlighted, in order.
     code: Vec<Vec<Line>>,
+    /// How far the person has come.
+    progress: Progress,
+    /// Where `progress` is kept, if anywhere.
+    progress_file: Option<PathBuf>,
+    /// The shown lesson's exercises whose answers are in sight, by their
+    /// place among its parts.
+    answers_shown: HashSet<usize>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     /// Closes this window along with jake's.
@@ -63,9 +75,19 @@ impl TutorialView {
         cx: &mut Context<Self>,
     ) -> Self {
         let this = window.window_handle();
+        let lessons = tutorial::lessons();
+        let progress_file = Progress::path();
+        let progress = progress_file
+            .as_deref()
+            .map(Progress::read)
+            .unwrap_or_default();
+        let current = progress.start(&lessons);
         let mut view = Self {
-            lessons: tutorial::lessons(),
-            current: 0,
+            lessons,
+            current,
+            progress,
+            progress_file,
+            answers_shown: HashSet::new(),
             practicing: snapshot.as_ref().is_some_and(tutorial::is_practicing),
             snapshot,
             code: Vec::new(),
@@ -81,15 +103,66 @@ impl TutorialView {
                 }
             }),
         };
-        view.show(0, cx);
+        view.show(current, cx);
         view
     }
 
-    /// Turns to a lesson, from its top.
+    /// Turns to a lesson, from its top. The last lesson, with no Next to
+    /// turn past it, is finished once reached.
     fn show(&mut self, lesson: usize, cx: &mut Context<Self>) {
         self.current = lesson;
+        self.answers_shown.clear();
+        self.progress.open(&self.lessons[lesson]);
+        if lesson + 1 == self.lessons.len() {
+            self.progress.finish(&self.lessons[lesson]);
+        }
+        self.keep_progress();
         self.highlight();
         self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// Writes the progress to its file.
+    fn keep_progress(&mut self) {
+        if let Some(path) = &self.progress_file
+            && let Err(err) = self.progress.write(path)
+        {
+            log::warn!("{err:#}");
+        }
+    }
+
+    /// The shown lesson's exercises not yet solved.
+    ///
+    /// # Returns
+    ///
+    /// The lesson's title, and each exercise's number in it, from 1, with
+    /// its answer.
+    pub fn open_exercises(&self) -> (SharedString, Vec<(usize, SharedString)>) {
+        let lesson = &self.lessons[self.current];
+        let open = lesson
+            .answers()
+            .enumerate()
+            .map(|(index, answer)| (index + 1, answer.clone()))
+            .filter(|(number, _)| !self.progress.is_solved(lesson, *number))
+            .collect();
+        (lesson.title.clone(), open)
+    }
+
+    /// Marks exercises of a lesson solved.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - The lesson's title.
+    /// * `numbers` - The exercises' numbers in it, from 1.
+    /// * `cx` - The view's context.
+    pub fn solve(&mut self, title: &str, numbers: &[usize], cx: &mut Context<Self>) {
+        let Some(lesson) = self.lessons.iter().find(|lesson| lesson.title == title) else {
+            return;
+        };
+        for number in numbers {
+            self.progress.solve(lesson, *number);
+        }
+        self.keep_progress();
         cx.notify();
     }
 
@@ -111,20 +184,22 @@ impl TutorialView {
             .parts
             .iter()
             .filter_map(|part| match part {
-                Part::Try { source, .. } => Some(match &self.snapshot {
-                    Some(snapshot) => {
-                        let mut lines = highlight_lines(snapshot, source);
-                        // Only mistakes get a background. Here that is a
-                        // variable an earlier block will make.
-                        for span in lines.iter_mut().flatten() {
-                            if span.style.bg.is_some() {
-                                span.style = TextStyle::default();
+                Part::Try { source, .. } | Part::Exercise { answer: source } => {
+                    Some(match &self.snapshot {
+                        Some(snapshot) => {
+                            let mut lines = highlight_lines(snapshot, source);
+                            // Only mistakes get a background. Here that is a
+                            // variable an earlier block will make.
+                            for span in lines.iter_mut().flatten() {
+                                if span.style.bg.is_some() {
+                                    span.style = TextStyle::default();
+                                }
                             }
+                            lines
                         }
-                        lines
-                    }
-                    None => crate::ansi::parse(source),
-                }),
+                        None => crate::ansi::parse(source),
+                    })
+                }
                 Part::Prose(_) => None,
             })
             .collect();
@@ -133,7 +208,12 @@ impl TutorialView {
     /// The line over the lesson: which one it is, as a menu of them all, and
     /// the button that sets up the practice folder.
     fn render_header(&self, look: &Look, cx: &mut Context<Self>) -> impl IntoElement {
-        let titles: Vec<SharedString> = self.lessons.iter().map(|l| l.title.clone()).collect();
+        let titles: Vec<(SharedString, bool)> = self
+            .lessons
+            .iter()
+            .map(|lesson| (lesson.title.clone(), self.progress.is_finished(lesson)))
+            .collect();
+        let finished = self.progress.finished_of(&self.lessons);
         let current = self.current;
         let this = cx.weak_entity();
         div()
@@ -148,16 +228,24 @@ impl TutorialView {
                 Button::new("lessons")
                     .ghost()
                     .small()
-                    .label(format!("Lesson {} of {}", current + 1, titles.len()))
+                    .label(format!(
+                        "Lesson {} of {} · {finished} finished",
+                        current + 1,
+                        titles.len()
+                    ))
                     .dropdown_caret(true)
                     .tooltip("Go to another lesson")
                     .dropdown_menu(move |menu: PopupMenu, _, _| {
                         titles.iter().enumerate().fold(
                             menu.scrollable(true),
-                            |menu, (index, title)| {
+                            |menu, (index, (title, finished))| {
                                 let this = this.clone();
+                                let label = match finished {
+                                    true => format!("{}. {title} (finished)", index + 1),
+                                    false => format!("{}. {title}", index + 1),
+                                };
                                 menu.item(
-                                    PopupMenuItem::new(format!("{}. {title}", index + 1))
+                                    PopupMenuItem::new(label)
                                         .checked(index == current)
                                         .on_click(move |_, _, cx| {
                                             let _ = this.update(cx, |this, cx| {
@@ -202,10 +290,11 @@ impl TutorialView {
         })
     }
 
-    /// The lesson's heading, prose and code.
+    /// The lesson's heading, prose, code and exercises.
     fn render_lesson(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lesson = &self.lessons[self.current];
         let mut code = self.code.iter();
+        let mut exercises = 0;
         let title = div()
             .text_size(look.font_size * 1.5)
             .font_weight(FontWeight::BOLD)
@@ -228,6 +317,18 @@ impl TutorialView {
                     let lines = code.next().map(Vec::as_slice).unwrap_or_default();
                     Self::render_code(id, source, *ending, lines, look, cx)
                 }
+                Part::Exercise { answer } => {
+                    exercises += 1;
+                    let exercise = Exercise {
+                        id,
+                        part: index,
+                        answer,
+                        lines: code.next().map(Vec::as_slice).unwrap_or_default(),
+                        solved: self.progress.is_solved(lesson, exercises),
+                        shown: self.answers_shown.contains(&index),
+                    };
+                    Self::render_exercise(exercise, look, cx)
+                }
             }
         });
         std::iter::once(title).chain(parts).collect()
@@ -247,6 +348,7 @@ impl TutorialView {
         let tip = match ending {
             Ending::Enter | Ending::Waits => "Put this in jake's prompt, where Enter runs it",
             Ending::Unfinished => "Put this in jake's prompt, to carry on from there",
+            Ending::Fails => "Put this bash in jake's prompt, where Enter shows what Nushell says",
         };
         div()
             .id(("code", id))
@@ -265,6 +367,81 @@ impl TutorialView {
                 let (text, highlights) = super::text::styled_line(line, look);
                 div().child(StyledText::new(text).with_highlights(highlights))
             }))
+            .into_any_element()
+    }
+
+    /// An exercise: whether it is solved, and its answer, out of sight
+    /// until asked for.
+    fn render_exercise(exercise: Exercise, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let palette = &look.palette;
+        let Exercise {
+            id,
+            part,
+            answer,
+            lines,
+            solved,
+            shown,
+        } = exercise;
+        let (heading, note) = match solved {
+            true => ("Solved", "Your result matched the answer's."),
+            false => (
+                "Your turn",
+                "Run your pipeline in jake, and it checks the result against the answer's.",
+            ),
+        };
+        let toggle = Button::new(("answer", id))
+            .ghost()
+            .xsmall()
+            .label(match shown {
+                true => "Hide Answer",
+                false => "Show Answer",
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.answers_shown.remove(&part) {
+                    this.answers_shown.insert(part);
+                }
+                cx.notify();
+            }));
+        div()
+            .id(("exercise", id))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(match solved {
+                true => palette.success,
+                false => palette.border,
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(match solved {
+                                true => palette.success,
+                                false => palette.ink,
+                            })
+                            .child(heading),
+                    )
+                    .child(toggle),
+            )
+            .child(div().text_color(palette.muted).child(note))
+            .when(shown, |this| {
+                this.child(Self::render_code(
+                    id,
+                    answer,
+                    Ending::Enter,
+                    lines,
+                    look,
+                    cx,
+                ))
+            })
             .into_any_element()
     }
 
@@ -292,9 +469,26 @@ impl TutorialView {
                     .primary()
                     .small()
                     .label(format!("Next: {}", next.title))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(current + 1, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.progress.finish(&this.lessons[current]);
+                        this.show(current + 1, cx);
+                    }))
             }))
     }
+}
+
+/// What an exercise's card shows.
+struct Exercise<'a> {
+    /// Its element id, unique among the lesson's parts.
+    id: usize,
+    /// Its place among the lesson's parts.
+    part: usize,
+    answer: &'a SharedString,
+    /// The answer, highlighted.
+    lines: &'a [Line],
+    solved: bool,
+    /// Whether the answer is in sight.
+    shown: bool,
 }
 
 impl Render for TutorialView {

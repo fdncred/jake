@@ -13,6 +13,7 @@ use nu_protocol::{Config, Span, Value, VarId};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::engine::Snapshot;
+use crate::frame::FrameKind;
 use crate::refine::{member, nu_quote, nu_string};
 
 /// A group of Sources in the panel.
@@ -335,16 +336,6 @@ fn stor() -> Vec<Source> {
         .unwrap_or_default()
 }
 
-/// What a polars value is, by the name its plugin gives its type: only
-/// dataframes and lazyframes hold rows.
-fn frame_kind(type_name: &str) -> Option<&'static str> {
-    match type_name {
-        "polars_dataframe" => Some("dataframe"),
-        "polars_lazyframe" => Some("lazyframe"),
-        _ => None,
-    }
-}
-
 /// The dataframes the Session's variables hold, by name, with their
 /// columns when polars may be asked or was before.
 fn frames(
@@ -357,7 +348,9 @@ fn frames(
         .vars
         .iter()
         .filter_map(|(id, value)| match value {
-            Value::Custom { val, .. } => Some((*id, (frame_kind(&val.type_name())?, value))),
+            Value::Custom { val, .. } => {
+                Some((*id, (FrameKind::of(&val.type_name())?.label(), value)))
+            }
             _ => None,
         })
         .collect();

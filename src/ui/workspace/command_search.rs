@@ -52,24 +52,34 @@ impl Workspace {
     /// Command Search over a dimmed window, which a click outside closes.
     pub(super) fn render_command_search(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.command_search.as_ref()?;
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
-                .items_start()
-                .pt(px(72.))
-                .bg(hsla(0., 0., 0., 0.3))
-                // Nothing behind it takes the mouse, so a scroll in the list
-                // scrolls only the list, not the Transcript under it.
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| this.close_command_search(window, cx)),
-                )
-                .child(open.view.clone())
-                .into_any_element(),
-        )
+        Some(over_window(open.view.clone(), cx, |this, window, cx| {
+            this.close_command_search(window, cx)
+        }))
     }
+}
+
+/// `popup` near the top of a dimmed window, where a click outside it calls
+/// `close`.
+pub(super) fn over_window(
+    popup: impl IntoElement,
+    cx: &mut Context<Workspace>,
+    close: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_center()
+        .items_start()
+        .pt(px(72.))
+        .bg(hsla(0., 0., 0., 0.3))
+        // Nothing behind it takes the mouse, so a scroll in the list
+        // scrolls only the list, not the Transcript under it.
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| close(this, window, cx)),
+        )
+        .child(popup)
+        .into_any_element()
 }

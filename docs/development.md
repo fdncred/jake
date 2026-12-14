@@ -23,6 +23,15 @@ A release build on Windows is a GUI program, so it opens no console window.
 The console programs it starts share one hidden console instead of each
 opening a window. A debug build keeps its console, for logs.
 
+`cargo bench --bench large_data` times what a large result costs before it is
+drawn: formatting 100,000 and 1,000,000 rows of five columns into cells, the
+same with color closures for filesizes, dates and text, and profiling one
+column.
+Run it alone, with no `RUSTFLAGS`, before and after a change to
+`src/format.rs` or `src/profile.rs`. `cargo test` rebuilds `target/debug/jake`
+without the snapshot feature, so build it again with `--features snapshot`
+before a snapshot run.
+
 `crates/jake-term` is the pseudo-terminal and screen emulator behind Terminal
 Blocks. It knows nothing about GPUI or Nushell, and has its own tests.
 

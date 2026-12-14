@@ -1,6 +1,7 @@
 //! The main view: toolbar, transcript, prompt editor and status bar, and the
 //! loop that turns engine events into Entries.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,7 +29,7 @@ use nu_protocol::Value;
 use super::actions::{self, CONTEXT, Choose};
 use super::ask::{AskEvent, AskView};
 use super::chart::{ChartEvent, ChartView};
-use super::editor::{PromptEditor, PromptEvent, highlight_lines};
+use super::editor::{ModalState, PromptEditor, PromptEvent, highlight_lines};
 use super::effects::EffectsView;
 use super::inspector::{StageStrip, StripEvent, StripMode};
 use super::join::JoinView;
@@ -42,8 +43,10 @@ use super::{Look, MonoFonts, MonoText as _, TableLines, icon_button};
 use crate::chart::{ChartRequest, ResultView, ViewChoice};
 use crate::copy::{self, Conversion};
 use crate::engine::{
-    self, BootOptions, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot, Status,
+    self, BootOptions, Commandline, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot,
+    Status,
 };
+use crate::frame::Frame;
 use crate::live::Trigger;
 use crate::model::{
     Block, BlockId, Body, EntryId, ExploreRequest, Line, Span, Table, TableRequest, TextStyle,
@@ -56,12 +59,15 @@ use crate::stages::{self, Output, Pipeline};
 use crate::trace::TraceRequest;
 
 mod agents;
+mod bash;
 mod branch;
 mod command_search;
 mod compare;
 mod effects_panel;
+mod history_search;
 mod join;
 mod live;
+mod new_window;
 mod notebook;
 mod rewind;
 mod save_png;
@@ -117,6 +123,15 @@ impl BlockView {
             Self::Terminal(_) | Self::Ask(_) | Self::Note(_) => None,
         }
     }
+
+    /// The polars frame the Block's rows come from, if any.
+    fn frame(&self, cx: &App) -> Option<Arc<Frame>> {
+        match self {
+            Self::Table(view) => view.read(cx).frame().cloned(),
+            Self::Chart(view) => view.read(cx).table().read(cx).frame().cloned(),
+            Self::Text(_) | Self::Terminal(_) | Self::Ask(_) | Self::Note(_) => None,
+        }
+    }
 }
 
 /// Where an Entry stands.
@@ -169,11 +184,23 @@ enum EntryKind {
 }
 
 /// An engine thread a workspace takes over.
+/// A keybinding's host command, which has no Entry until it prints
+/// something, as `nu` shows a host command only by what it prints.
+struct HostCommand {
+    /// The command, which its Entry shows.
+    source: String,
+    /// The prompt's text and caret it ran with.
+    handed: Commandline,
+    /// The prompt and Session it ran from, for its Entry.
+    prompt: Prompt,
+    snapshot: Option<Snapshot>,
+}
+
 struct Started {
     engine: EngineHandle,
     events: async_channel::Receiver<EngineEvent>,
-    /// Whether it runs a branch of another window's Session.
-    branched: bool,
+    /// Whether another window came first. See [`Workspace::secondary`].
+    secondary: bool,
 }
 
 /// One submitted pipeline and its output.
@@ -249,6 +276,9 @@ struct Entry {
     /// Whether its Stage strip was open when it last ran again, so it opens
     /// or stays closed as it was, whatever the setting says.
     stages_open: Option<bool>,
+    /// The Nushell for its source, highlighted, when it failed as bash that
+    /// Nushell writes another way.
+    bash: Option<(SharedString, Vec<Line>)>,
 }
 
 /// The Block that shows what one Stage of an Entry passed on.
@@ -296,6 +326,7 @@ impl Entry {
             view_choice: None,
             text_wanted: None,
             stages_open: None,
+            bash: None,
         }
     }
 
@@ -314,6 +345,7 @@ impl Entry {
             .is_some_and(|engine_state| stages::changer(engine_state, source).is_some());
         self.prompt = prompt;
         self.snapshot = snapshot;
+        self.bash = None;
         self.state = EntryState::Running(Instant::now());
     }
 
@@ -389,6 +421,8 @@ pub struct Workspace {
     nu_version: SharedString,
     phase: Phase,
     next_entry: u64,
+    /// Host commands queued or running, by the id their Entry would have.
+    host_commands: HashMap<EntryId, HostCommand>,
     selected_table: Option<Entity<TableView>>,
     ticker: Option<Task<()>>,
     /// The terminal grid the viewport holds, as (columns, rows).
@@ -426,14 +460,17 @@ pub struct Workspace {
     tutorial: Option<(gpui::AnyWindowHandle, gpui::WeakEntity<TutorialView>)>,
     /// The open Command Search.
     command_search: Option<command_search::OpenSearch>,
+    /// The open History Search.
+    history_search: Option<history_search::OpenHistorySearch>,
     /// The menus, drawn in the title bar where the OS has no menu bar of
     /// its own to put them in.
     #[cfg(not(target_os = "macos"))]
     menu_bar: Entity<gpui::component::menu::AppMenuBar>,
-    /// Whether the Session started from another window's snapshot. Its
-    /// engine leaves text written straight to the process's stdout to the
-    /// first window's, even after a restart.
-    branched: bool,
+    /// Whether another window came first, as a branch's or a new window's
+    /// does. It leaves text written straight to the process's stdout, even
+    /// after a restart, and agents to the first window, and `exit` closes
+    /// only it.
+    secondary: bool,
     /// Agents' calls waiting or running here.
     agents: agents::Agents,
     /// Forwards agents' calls, in the window they go to.
@@ -463,11 +500,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> std::io::Result<Self> {
-        let (engine, events) = engine::spawn(boot, true)?;
+        let (engine, events) = engine::spawn(boot, true, None)?;
         let started = Started {
             engine,
             events,
-            branched: false,
+            secondary: false,
         };
         Ok(Self::with_engine(settings, boot, started, window, cx))
     }
@@ -483,22 +520,34 @@ impl Workspace {
         let Started {
             engine,
             events,
-            branched,
+            secondary,
         } = started;
         let editor = cx.new(|cx| PromptEditor::new(window, cx));
         let list = ListState::new(0, ListAlignment::Top, px(1200.));
         list.set_follow_mode(FollowMode::Tail);
         let subscriptions = vec![
-            cx.subscribe(&editor, |this, _, event: &PromptEvent, cx| match event {
-                PromptEvent::Submit(source) => {
-                    if !this.submit_agent_edit(source, cx) {
-                        this.run(source.clone(), cx);
+            cx.subscribe_in(
+                &editor,
+                window,
+                |this, _, event: &PromptEvent, window, cx| match event {
+                    PromptEvent::Submit(source) => {
+                        if !this.submit_agent_edit(source, cx) {
+                            this.run(source.clone(), cx);
+                        }
                     }
-                }
-                PromptEvent::Changed => this.schedule_analysis(cx),
-                PromptEvent::Focused => this.editing_has_caret(false),
-                PromptEvent::Cancel => {}
-            }),
+                    PromptEvent::Changed => this.schedule_analysis(cx),
+                    PromptEvent::Focused => this.editing_has_caret(false),
+                    PromptEvent::ModeChanged => cx.notify(),
+                    PromptEvent::Cancel => {}
+                    PromptEvent::HostCommand {
+                        command,
+                        commandline,
+                    } => this.run_host_command(command, commandline.clone(), cx),
+                    PromptEvent::KeymapError(message) => {
+                        window.push_notification(Notification::error(message.clone()), cx);
+                    }
+                },
+            ),
             cx.observe_window_appearance(window, |this, window, cx| {
                 if this.settings.theme == ThemeChoice::System {
                     this.apply_look(window, cx);
@@ -519,6 +568,7 @@ impl Workspace {
             nu_version: SharedString::default(),
             phase: Phase::Booting,
             next_entry: 1,
+            host_commands: HashMap::new(),
             selected_table: None,
             ticker: None,
             grid: (0, 0),
@@ -538,9 +588,10 @@ impl Workspace {
             side: side_panels::Side::new(window, cx),
             tutorial: None,
             command_search: None,
+            history_search: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: gpui::component::menu::AppMenuBar::new(cx),
-            branched,
+            secondary,
             agents: agents::Agents::default(),
             _agent_events: Task::ready(()),
             _settings_watch: Self::watch_settings_file(window, cx),
@@ -548,7 +599,7 @@ impl Workspace {
         };
         workspace._events = workspace.pump(events, window, cx);
         workspace.apply_look(window, cx);
-        if !branched {
+        if !secondary {
             workspace.host_agents(window, cx);
         }
         workspace
@@ -579,6 +630,9 @@ impl Workspace {
     fn on_event(&mut self, event: EngineEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             EngineEvent::Ready(ready) => self.on_ready(*ready, cx),
+            EngineEvent::History(records) => self
+                .editor
+                .update(cx, |editor, _| editor.load_history(records)),
             EngineEvent::Restored(restored) => self.on_restored(*restored, cx),
             EngineEvent::Block {
                 entry,
@@ -646,20 +700,29 @@ impl Workspace {
             } => self.add_ask(entry, block, *question, reply, window, cx),
             EngineEvent::Finished(finished) => {
                 let (entry, status) = (finished.entry, finished.status);
+                let host = self.host_commands.remove(&entry);
                 self.close_asks(entry, window, cx);
-                self.on_finished(*finished, cx);
+                self.on_finished(*finished, host.as_ref().map(|host| &host.handed), cx);
+                if host.is_some() {
+                    self.editor
+                        .update(cx, |editor, cx| editor.release_held_keys(cx));
+                }
                 self.refresh_panels(cx);
-                // Sent from here, where the Session it finished on is known
-                // and nothing is idle in between.
-                self.after_rerun(entry, status, cx);
-                self.after_agent_entry(entry, cx);
+                // A keybinding's command is no rerun, agent call or answer.
+                if host.is_none() {
+                    // Sent from here, where the Session it finished on is
+                    // known and nothing is idle in between.
+                    self.after_rerun(entry, status, cx);
+                    self.after_agent_entry(entry, cx);
+                    self.check_exercises(entry, status, cx);
+                }
             }
             EngineEvent::Prompt(prompt) => {
                 self.prompt = *prompt;
             }
             EngineEvent::Clear => self.clear_transcript(window, cx),
-            // `exit` in a branch closes its window and leaves the rest.
-            EngineEvent::Quit(_) if self.branched => window.remove_window(),
+            // `exit` in a second window closes it and leaves the rest.
+            EngineEvent::Quit(_) if self.secondary => window.remove_window(),
             EngineEvent::Quit(code) => crate::ui::writes::after(cx, move |cx| {
                 cx.quit();
                 std::process::exit(code);
@@ -679,13 +742,32 @@ impl Workspace {
         self.phase = Phase::Idle;
         self.set_snapshot(ready.snapshot, cx);
         self.refresh_panels(cx);
-        let history = ready.history;
-        self.editor
-            .update(cx, |editor, _| editor.set_history(history));
         self.next_agent_call(cx);
     }
 
-    fn on_finished(&mut self, finished: Finished, cx: &mut Context<Self>) {
+    /// Brings an Entry, and the prompt, up to date with how it finished.
+    ///
+    /// # Arguments
+    ///
+    /// * `finished` - How it finished.
+    /// * `handed` - The prompt's line a keybinding's host command ran with.
+    ///   The line it leaves goes in the prompt only if the prompt still
+    ///   holds that, so typing while the command waited isn't lost.
+    /// * `cx` - The view's context.
+    fn on_finished(
+        &mut self,
+        finished: Finished,
+        handed: Option<&Commandline>,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.update(cx, |editor, _| {
+            editor.finish_history(finished.entry, finished.exit_code)
+        });
+        if let Some(commandline) = finished.commandline.clone()
+            && handed.is_none_or(|handed| self.editor.read(cx).text(cx) == handed.text)
+        {
+            self.take_commandline(commandline, cx);
+        }
         if let Some(index) = self.position(finished.entry) {
             // The engine runs one Entry at a time, so the Session it last
             // sent is the one this Entry ran on, which may be newer than
@@ -699,6 +781,9 @@ impl Workspace {
             self.entries[index].result = finished.result;
             self.entries[index].source_span = finished.source.clone();
             self.entries[index].ran_in = Some(finished.snapshot.clone());
+            if finished.status == Status::Failed {
+                self.offer_nushell(index, &finished.snapshot);
+            }
             let entry = &self.entries[index];
             // A program that had a terminal would get none when run again.
             // An Entry with no result, such as `cd`, is watched only when it
@@ -780,10 +865,14 @@ impl Workspace {
         }
     }
 
+    /// Whether an Entry, or a key's host command, which may have none, is
+    /// running.
     fn running(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| matches!(entry.state, EntryState::Running(_)))
+        !self.host_commands.is_empty()
+            || self
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.state, EntryState::Running(_)))
     }
 
     fn position(&self, id: EntryId) -> Option<usize> {
@@ -899,6 +988,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A host command's Entry appears with the first Block that shows
+        // something. Hooks that only print terminal escapes, such as a
+        // title, leave text with nothing in it.
+        if self.host_commands.contains_key(&entry) {
+            if self.position(entry).is_none() && shows_nothing(&block.body) {
+                return;
+            }
+            self.start_ticker(cx);
+        }
         let index = self.entry_index(entry);
         let Block { id, body, value } = block;
         let view = match body {
@@ -952,6 +1050,21 @@ impl Workspace {
     /// `clear`.
     fn entry_index(&mut self, entry: EntryId) -> usize {
         if let Some(index) = self.position(entry) {
+            return index;
+        }
+        if let Some(host) = self.host_commands.get(&entry) {
+            // Entries a host command waited behind are shown already, so it
+            // goes in at its place by id.
+            let index = self.entries.partition_point(|shown| shown.id < entry);
+            let mut shown = Entry::new(
+                entry,
+                Vec::new(),
+                host.source.clone().into(),
+                EntryState::Running(Instant::now()),
+            );
+            shown.start(host.prompt.clone(), host.snapshot.clone());
+            self.entries.insert(index, shown);
+            self.list.splice(index..index, 1);
             return index;
         }
         self.entries.insert(
@@ -1205,16 +1318,20 @@ impl Workspace {
         Some(ViewChoice::new(asked, shown))
     }
 
-    /// The value of the Block that shows an Entry's result.
+    /// The value an Entry's result is, as its last Stage passed it on: a
+    /// polars frame itself rather than the rows its Block shows.
     fn result_value(&self, index: usize, cx: &App) -> Option<Arc<Value>> {
         let entry = &self.entries[index];
         let result = entry.result?;
-        entry
+        let view = entry
             .blocks
             .iter()
             .chain(&entry.alternates)
-            .find(|view| view_id(view, cx) == Some(result))
-            .and_then(|view| view.value(cx))
+            .find(|view| view_id(view, cx) == Some(result))?;
+        match view.frame(cx) {
+            Some(frame) => Some(Arc::new(frame.value.clone())),
+            None => view.value(cx),
+        }
     }
 
     /// Opens or closes an Entry's Stage strip.
@@ -1532,19 +1649,42 @@ impl Workspace {
     }
 
     /// Puts an Entry's pipeline, with `refinement` added, in the Prompt
-    /// Editor. It adds to what the editor holds when that already builds on
-    /// the same pipeline.
+    /// Editor. A refinement of a polars frame's rows is written as polars
+    /// commands, when polars has them.
     fn refine(
         &mut self,
         entry: EntryId,
         block: BlockId,
         refinement: &Refinement,
+        frame: Option<&Frame>,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.position(entry) else {
+        let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };
-        let Some(snapshot) = self.snapshot.as_ref() else {
+        let code = match frame {
+            Some(frame) => crate::polars::code(refinement, frame, &snapshot.engine_state),
+            None => refinement.code(&snapshot.engine_state).map(Some),
+        };
+        let code = match code {
+            Ok(Some(code)) => code,
+            Ok(None) => {
+                log::error!("polars has no command for {}", refinement.label());
+                return;
+            }
+            Err(err) => {
+                log::error!("writing the refinement failed: {err}");
+                return;
+            }
+        };
+        self.add_step(entry, block, &code, cx);
+    }
+
+    /// Puts an Entry's pipeline, up to what `block` shows, with `code`
+    /// added, in the Prompt Editor. It adds to what the editor holds when
+    /// that already builds on the same pipeline.
+    fn add_step(&mut self, entry: EntryId, block: BlockId, code: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.position(entry) else {
             return;
         };
         let refinable = self.refinable_block(index, cx);
@@ -1554,15 +1694,8 @@ impl Workspace {
             Some(_) | None if refinable == Some(block) => None,
             Some(_) | None => return,
         };
-        let code = match refinement.code(&snapshot.engine_state) {
-            Ok(code) => code,
-            Err(err) => {
-                log::error!("writing the refinement failed: {err}");
-                return;
-            }
-        };
         let base = refine::base(&entry.source_text, entry.pipeline.as_deref(), through);
-        let text = refine::compose(&self.editor.read(cx).text(cx), base, &code);
+        let text = refine::compose(&self.editor.read(cx).text(cx), base, code);
         self.editor
             .update(cx, |editor, cx| editor.request_text(text, cx));
     }
@@ -1620,7 +1753,11 @@ impl Workspace {
                 TableEvent::ShowText => this.show_text(entry, view.read(cx).id(), cx),
                 TableEvent::ShowChart => this.show_chart(entry, view.read(cx).id(), cx),
                 TableEvent::Refine(refinement) => {
-                    this.refine(entry, view.read(cx).id(), refinement, cx)
+                    let (id, frame) = {
+                        let view = view.read(cx);
+                        (view.id(), view.frame().cloned())
+                    };
+                    this.refine(entry, id, refinement, frame.as_deref(), cx)
                 }
                 TableEvent::TraceRow(row) => this.trace_row(entry, &view, *row, cx),
                 TableEvent::Origin(span) => this.show_origin(entry, view.read(cx).id(), *span, cx),
@@ -1657,7 +1794,7 @@ impl Workspace {
             let id = view.read(cx).id();
             match event {
                 TextEvent::ShowDrawn => this.show_drawn(entry, id, cx),
-                TextEvent::Refine(refinement) => this.refine(entry, id, refinement, cx),
+                TextEvent::Refine(refinement) => this.refine(entry, id, refinement, None, cx),
             }
         })
         .detach();
@@ -1902,6 +2039,22 @@ impl Workspace {
         });
     }
 
+    /// Puts the line `commandline edit` left in the Prompt Editor, or runs
+    /// it when `--accept` asked, as `nu` does at its next prompt.
+    fn take_commandline(&mut self, commandline: Commandline, cx: &mut Context<Self>) {
+        let Commandline {
+            text,
+            caret,
+            accept,
+        } = commandline;
+        if accept {
+            self.run(text, cx);
+            return;
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.request_text_at(text, caret, cx));
+    }
+
     /// Whether nushell has started and nothing is running.
     pub fn idle(&self) -> bool {
         matches!(self.phase, Phase::Idle) && !self.running()
@@ -1921,15 +2074,36 @@ impl Workspace {
         if source.trim().is_empty() {
             return None;
         }
+        let id = self.push_entry(&source, false);
         // Every Entry, typed or started from a menu, is history, as the
         // engine's history file records it.
+        let cwd = self.cwd.clone();
         self.editor
-            .update(cx, |editor, _| editor.push_history(&source));
-        let id = self.push_entry(&source, false);
+            .update(cx, |editor, _| editor.push_history(id, &source, &cwd));
         self.engine.eval(id, source);
         self.start_ticker(cx);
         cx.notify();
         Some(id)
+    }
+
+    /// Runs a keybinding's `executehostcommand`, as `nu` runs one: kept out
+    /// of history, with the prompt's text and caret in `commandline`. Its
+    /// Entry appears only if it prints something or fails.
+    fn run_host_command(&mut self, command: &str, handed: Commandline, cx: &mut Context<Self>) {
+        let id = EntryId(self.next_entry);
+        self.next_entry += 1;
+        self.engine
+            .eval_host_command(id, command.to_string(), handed.clone());
+        self.host_commands.insert(
+            id,
+            HostCommand {
+                source: command.to_string(),
+                handed,
+                prompt: self.prompt.clone(),
+                snapshot: self.snapshot.clone(),
+            },
+        );
+        cx.notify();
     }
 
     /// Adds an Entry with no Blocks yet at the end of the Transcript.
@@ -2039,11 +2213,17 @@ impl Workspace {
         self.joining = None;
         self.drop_reruns(window, cx);
         self.abandon_agent_calls();
+        self.host_commands.clear();
         self.engine.interrupt();
         self.engine.shutdown();
-        match engine::spawn(boot, !self.branched) {
+        match engine::spawn(boot, !self.secondary, None) {
             Ok((engine, events)) => {
                 self.engine = engine;
+                self.editor.update(cx, |editor, cx| {
+                    editor.start_session();
+                    // A host command that was running never finishes.
+                    editor.release_held_keys(cx);
+                });
                 self.boot = boot;
                 self._events = self.pump(events, window, cx);
                 self.phase = Phase::Booting;
@@ -2349,10 +2529,39 @@ impl Workspace {
         })
     }
 
+    /// The polars frame Export saves whole: the last value's, unless cells
+    /// are selected.
+    fn target_frame(&self, cx: &App) -> Option<Arc<Frame>> {
+        if let Some(table) = &self.selected_table
+            && table.read(cx).selection().is_some()
+        {
+            return None;
+        }
+        self.entries.iter().rev().find_map(|entry| {
+            entry
+                .shown_blocks(cx)
+                .rev()
+                .find(|block| block.value(cx).is_some())
+                .map(|block| block.frame(cx))
+        })?
+    }
+
     fn copy_as(&mut self, conversion: Conversion, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(value), Some(snapshot)) = (self.target_value(cx), self.snapshot.clone()) else {
             window.push_notification(Notification::warning("There is no result to copy yet"), cx);
             return;
+        };
+        // Copy As copies a dataframe's rows as its Block shows them.
+        let copied = match self
+            .target_frame(cx)
+            .filter(|frame| frame.partial(crate::frame::PREVIEW_ROWS))
+        {
+            Some(_) => format!(
+                "Copied the first {} rows as {}",
+                crate::frame::PREVIEW_ROWS,
+                conversion.label()
+            ),
+            None => format!("Copied as {}", conversion.label()),
         };
         let text = cx.background_spawn(async move { copy::convert(&snapshot, value, conversion) });
         cx.spawn_in(window, async move |_, cx| {
@@ -2360,10 +2569,7 @@ impl Workspace {
             let _ = cx.update(|window, cx| match result {
                 Ok(text) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    window.push_notification(
-                        Notification::success(format!("Copied as {}", conversion.label())),
-                        cx,
-                    );
+                    window.push_notification(Notification::success(copied), cx);
                 }
                 Err(err) => window.push_notification(Notification::error(err.to_string()), cx),
             });
@@ -2399,8 +2605,12 @@ impl Workspace {
             );
             return;
         };
+        // A polars frame is saved whole by polars, not as the rows shown.
+        let frame = self.target_frame(cx);
         let suggested = if self.picture_is_chart(cx) {
             "result.png"
+        } else if frame.is_some() {
+            "result.parquet"
         } else if copy::is_tabular(&value) {
             "result.csv"
         } else {
@@ -2419,7 +2629,11 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| this.save_png_to(path, window, cx));
                 return;
             }
-            let pipeline = format!("save --force {}", crate::refine::nu_quote(&path));
+            let quoted = crate::refine::nu_quote(&path);
+            let (value, pipeline) = match frame {
+                Some(frame) => (frame.value.clone(), format!("polars save {quoted}")),
+                None => (value, format!("save --force {quoted}")),
+            };
             let saved = cx
                 .background_spawn(async move { copy::run_pipeline(&snapshot, value, &pipeline) })
                 .await;
@@ -2606,6 +2820,7 @@ impl Workspace {
         let join_button = self.join_button(entry.id, cx);
         let live_bar = self.live_bar(entry.id, cx);
         let rewound_strip = self.rewound_strip(entry, cx);
+        let bash_card = self.bash_card(entry, cx);
         let stage_output = entry.stage_output.as_ref();
         let blocks: Vec<AnyElement> = entry
             .shown_blocks(cx)
@@ -2743,7 +2958,8 @@ impl Workspace {
                     .children(entry.effects.clone())
                     .children(entry.trace.clone())
                     .children(entry.join.clone())
-                    .children(blocks),
+                    .children(blocks)
+                    .children(bash_card),
             )
             .into_any_element()
     }
@@ -2943,7 +3159,10 @@ impl Workspace {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(self.render_lines(
                                     "prompt-indicator",
-                                    &[indicator(&self.prompt)],
+                                    &[current_indicator(
+                                        &self.prompt,
+                                        self.editor.read(cx).modal_state(),
+                                    )],
                                     &look,
                                 )),
                         )
@@ -3073,13 +3292,26 @@ fn app_title(look: &Look) -> AnyElement {
 
 /// The prompt indicator, or `> ` before the session has drawn one.
 fn indicator(prompt: &Prompt) -> Line {
-    if prompt.indicator.iter().all(|span| span.text.is_empty()) {
+    current_indicator(prompt, None)
+}
+
+/// The indicator before the Prompt Editor, which follows the state of the
+/// vi or helix keymap when the config turns one on, or `> ` before the
+/// session has drawn one.
+fn current_indicator(prompt: &Prompt, modal: Option<ModalState>) -> Line {
+    let line = match modal {
+        None => &prompt.indicator,
+        Some(ModalState::Insert) => &prompt.modal.insert,
+        Some(ModalState::Normal) => &prompt.modal.normal,
+        Some(ModalState::Visual) => &prompt.modal.visual,
+    };
+    if line.iter().all(|span| span.text.is_empty()) {
         vec![Span {
             text: "> ".into(),
             style: TextStyle::default(),
         }]
     } else {
-        prompt.indicator.clone()
+        line.clone()
     }
 }
 
@@ -3130,6 +3362,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(|_: &actions::CloseWindow, window, _| window.remove_window())
+            .on_action(
+                cx.listener(|this, _: &actions::NewWindow, window, cx| this.new_window(window, cx)),
+            )
             .on_action(|_: &actions::Minimize, window, _| window.minimize_window())
             .on_action(|_: &actions::Zoom, window, _| window.zoom_window())
             .on_action(cx.listener(|this, _: &actions::About, window, cx| {
@@ -3186,6 +3421,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &actions::ToggleLoaded, window, cx| {
                 this.toggle_panel(SidePane::Loaded, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &actions::SearchHistory, window, cx| {
+                this.toggle_history_search(window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &actions::SearchCommands, window, cx| {
@@ -3365,6 +3603,7 @@ impl Render for Workspace {
             )
             .child(self.render_status(cx))
             .children(self.render_command_search(cx))
+            .children(self.render_history_search(cx))
     }
 }
 
@@ -3393,6 +3632,18 @@ fn view_id(view: &BlockView, cx: &App) -> Option<BlockId> {
     }
 }
 
+/// Whether `body` is text with nothing to read in it, which an Entry of
+/// its own would show as an empty space.
+fn shows_nothing(body: &Body) -> bool {
+    match body {
+        Body::Text(lines) => lines
+            .iter()
+            .all(|line| line.iter().all(|span| span.text.trim().is_empty())),
+        Body::Table(_) | Body::Markdown(_) | Body::Error(_) | Body::Terminal(_) | Body::Note(_) => {
+            false
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3407,6 +3658,59 @@ mod tests {
     #[test]
     fn indicator_falls_back_to_an_angle() {
         assert_eq!(plain_text(&[indicator(&Prompt::default())]), "> ");
+        let normal = current_indicator(&Prompt::default(), Some(ModalState::Normal));
+        assert_eq!(plain_text(&[normal]), "> ");
+    }
+
+    #[test]
+    fn the_indicator_follows_the_keymap_state() {
+        let line = |text: &str| {
+            vec![Span {
+                text: text.into(),
+                style: TextStyle::default(),
+            }]
+        };
+        let prompt = Prompt {
+            indicator: line("> "),
+            modal: crate::engine::ModalIndicators {
+                insert: line("I "),
+                normal: line("N "),
+                visual: line("V "),
+            },
+            ..Prompt::default()
+        };
+
+        let shown = |modal| plain_text(&[current_indicator(&prompt, modal)]);
+
+        assert_eq!(shown(None), "> ");
+        assert_eq!(shown(Some(ModalState::Insert)), "I ");
+        assert_eq!(shown(Some(ModalState::Normal)), "N ");
+        assert_eq!(shown(Some(ModalState::Visual)), "V ");
+    }
+
+    #[test]
+    fn only_text_with_something_to_read_shows_something() {
+        let text = |lines: &[&[&str]]| {
+            Body::Text(
+                lines
+                    .iter()
+                    .map(|spans| {
+                        spans
+                            .iter()
+                            .map(|text| Span {
+                                text: (*text).into(),
+                                style: TextStyle::default(),
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            )
+        };
+
+        assert!(shows_nothing(&text(&[])));
+        assert!(shows_nothing(&text(&[&[], &[" ", "\t"]])));
+        assert!(!shows_nothing(&text(&[&[" "], &["sudo ls"]])));
+        assert!(!shows_nothing(&Body::Note("empty list".into())));
     }
 
     #[test]

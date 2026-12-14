@@ -35,8 +35,15 @@ pub fn parse(text: &str) -> Vec<Line> {
 }
 
 /// Removes ANSI escapes, keeping the text and its newlines.
-pub fn strip(text: &str) -> String {
-    crate::model::plain_text(&parse(text))
+///
+/// Text with no control character, the escape among them, has nothing to
+/// remove and comes back as it is, without being parsed or copied: the
+/// common case for a table's cells.
+pub fn strip(text: String) -> String {
+    if !text.chars().any(char::is_control) {
+        return text;
+    }
+    crate::model::plain_text(&parse(&text))
 }
 
 /// Collects styled spans while `vte` walks the text.
@@ -204,21 +211,32 @@ mod tests {
     }
 
     #[test]
+    fn text_without_controls_strips_to_itself_as_parsing_would() {
+        for text in ["plain", "café au lait", "a, b; c", "", "日本語 テキスト"] {
+            assert_eq!(crate::model::plain_text(&parse(text)), text);
+            assert_eq!(strip(text.to_string()), text);
+        }
+        // Escapes and other controls still go through the parser.
+        assert_eq!(strip("\u{1b}[31mred\u{1b}[0m".to_string()), "red");
+        assert_eq!(strip("ding\u{7}".to_string()), "ding");
+    }
+
+    #[test]
     fn splits_lines_without_a_trailing_empty_one() {
-        assert_eq!(strip("a\nb\n"), "a\nb");
+        assert_eq!(strip("a\nb\n".to_string()), "a\nb");
         assert_eq!(parse("a\nb\n").len(), 2);
         assert_eq!(parse("a\n\nb").len(), 3);
     }
 
     #[test]
     fn expands_tabs_to_stops() {
-        assert_eq!(strip("ab\tc"), "ab      c");
+        assert_eq!(strip("ab\tc".to_string()), "ab      c");
     }
 
     #[test]
     fn carriage_return_redraws_the_line() {
-        assert_eq!(strip("10%\r55%\r100%\ndone"), "100%\ndone");
-        assert_eq!(strip("crlf\r\nnext"), "crlf\nnext");
+        assert_eq!(strip("10%\r55%\r100%\ndone".to_string()), "100%\ndone");
+        assert_eq!(strip("crlf\r\nnext".to_string()), "crlf\nnext");
     }
 
     #[test]

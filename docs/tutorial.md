@@ -56,6 +56,11 @@ everything you run is the **Transcript**.
 Every block in these lessons works this way. You can also type them
 yourself, which is the better way to learn them.
 
+Some lessons end with an exercise. Write a pipeline in jake that does what
+it asks, and when its result matches the answer's, the exercise turns
+green. **Show Answer** shows one way to do it. The tutorial remembers the
+lesson you were on and the ones you finished, and its menu marks them.
+
 More in [The window](the-window.md).
 
 ## Pipelines
@@ -82,8 +87,90 @@ You can keep adding commands. `length` counts the rows that reach it.
 ls | where size > 500b | length
 ```
 
-Press Up in an empty prompt to bring back what you ran before. cmd-k clears
-the Transcript when it gets long.
+**Exercise.** Show the names of the three smallest files here, smallest
+first, and nothing else.
+
+<details>
+<summary>Answer</summary>
+
+```nu exercise
+ls | where type == file | sort-by size | first 3 | get name
+```
+
+</details>
+
+Press Up in an empty prompt to bring back what you ran before. Type the
+start of a command first, such as `ls`, and Up brings back only the ones that
+start that way. As you type, the rest of a command you ran before shows
+faintly after the caret, and Right takes it. ctrl-r searches everything you
+have run. cmd-k clears the Transcript when it gets long.
+
+## Coming from bash
+
+Much of what you know from bash works here. Pipes and `;` do what they do
+there, programs such as `git` and `grep` run as they always have, and
+`cd -` goes back. Some things are written another way. Run this as bash
+would have it:
+
+```nu fails
+ls && pwd
+```
+
+Nushell has no `&&`, and the error says so. Under it, jake writes the line
+as Nushell, `ls ; pwd`. **Put in Prompt** puts that in the prompt for you
+to run. Only the last command's result shows, and a command that fails
+stops the line, as `&&` would.
+
+The environment is a record named `$env`, so `$PWD` is `$env.PWD`:
+
+```nu fails
+echo $PWD
+```
+
+`export` sets a field of `$env`, and `$(command)` is just parentheses:
+
+```nu fails
+export GREETING=hello
+```
+
+```nu
+$env.GREETING = 'hello'
+$"($env.GREETING) from (pwd | path basename)"
+```
+
+A string with `$` in front fills in each part in parentheses. A loop works
+the same way, with braces where bash has `do` and `done`:
+
+```nu fails
+for f in *.csv; do echo $f; done
+```
+
+jake writes it as `for f in (ls *.csv | get name) { print $f }`. A loop
+keeps none of its values, so `print` shows each one as it goes. `2>` is `err>` in
+Nushell, and `2>&1 |` is `o+e>|`.
+
+The biggest change is that commands such as `ls` give a table, not text.
+Where bash would cut columns out of what `ls -l` prints, you ask for the
+rows you want:
+
+```nu
+ls | where type == file | sort-by size | last 3
+```
+
+**Exercise.** In bash you would count what is here with `ls | wc -l`. Count it
+the Nushell way.
+
+<details>
+<summary>Answer</summary>
+
+```nu exercise
+ls | length
+```
+
+</details>
+
+Nushell's book has a page that lists bash's ways next to Nushell's:
+[Coming from bash](https://www.nushell.sh/book/coming_from_bash.html).
 
 ## Opening data
 
@@ -199,6 +286,17 @@ jake writes these from clicks too. In the result above, try each of these:
 
 Each one puts a pipeline in the prompt for you to read, change and run. It's
 a good way to learn how Nushell says something.
+
+**Exercise.** List the items of the orders that were returned, and nothing else.
+
+<details>
+<summary>Answer</summary>
+
+```nu exercise
+open orders.nuon | where status == returned | get item
+```
+
+</details>
 
 More in [Tables](tables.md#refining-a-result).
 
@@ -368,6 +466,18 @@ open orders.nuon
   and press Enter.
 - Hover over the `price` header for its profile, with the lowest and highest
   values and how the rest spread.
+
+**Exercise.** Make a table of each category and the highest price in it,
+with the columns `category` and `highest`, sorted by category.
+
+<details>
+<summary>Answer</summary>
+
+```nu exercise
+open orders.nuon | group-by category --to-table | insert highest {|group| $group.items | get price | math max } | select category highest | sort-by category
+```
+
+</details>
 
 More in [Pivots and frequencies](tables.md#pivots-and-frequencies).
 
@@ -558,6 +668,123 @@ Press cmd-shift-b for the Sources Panel. It lists `reviews.db` and the new
 column to write the query that selects it.
 
 More in [The Sources Panel](sources-panel.md).
+
+## Big files
+
+This makes a file of 100,000 orders to practice on:
+
+```nu
+let rows = 1..100000 | each {|i| {id: $i, customer: $"customer ($i mod 500)", total: (($i mod 997) * 1.5)} }
+$rows | save --force big.csv
+```
+
+`open` reads a CSV file a row at a time, as the pipeline asks for them, so a
+filter never holds the whole file. `timeit` runs a block and says how long
+it took:
+
+```nu
+timeit { open big.csv | into float total | where total > 1000 | length }
+```
+
+`first` stops reading once it has its rows, which makes it a quick look at
+the start of a file of any size:
+
+```nu
+open big.csv | first 5
+```
+
+Memory goes to what you keep. A variable holds every row, each value on its
+own. On an M1 Max, Nushell took about 75 MB to hold these 100,000 rows, and
+525 MB for a million. Filter rows and `select` columns before you keep a
+table, and let commands such as `math sum` work on the stream:
+
+```nu
+open big.csv | into float total | get total | math sum
+```
+
+jake formats every row of a result it shows, so ask for a count or a few
+rows rather than a million. If your config colors values with closures in
+`color_config`, jake runs a closure once for each value it hasn't colored
+yet, so text that repeats costs little and times or sizes that never
+repeat cost a run each. On an M1 Max, a million-row result took 0.3 s to
+show with plain colors and 1.5 s with four color closures.
+
+**Exercise.** What is the highest total in `big.csv`?
+
+<details>
+<summary>Answer</summary>
+
+```nu exercise
+open big.csv | into float total | get total | math max
+```
+
+</details>
+
+## Dataframes
+
+The polars plugin keeps a table in columns and works on them on every core.
+It pulls ahead as files grow. On an M1 Max, the filter from the last lesson
+took 0.69 s over a million rows in Nushell and 0.07 s in polars.
+
+Polars is a plugin, installed apart from Nushell. If `polars open` below has
+no such command, install it with `cargo install nu_plugin_polars`, run
+`plugin add` with the path it prints, and restart jake. The plugin has to
+come from the same Nushell version as jake.
+
+This makes the practice file again, in case you skipped the last lesson:
+
+```nu
+let rows = 1..100000 | each {|i| {id: $i, customer: $"customer ($i mod 500)", total: (($i mod 997) * 1.5)} }
+$rows | save --force big.csv
+```
+
+`polars open` reads nothing yet. It gives a lazyframe, a plan of what to
+read, and jake shows the plan:
+
+```nu
+polars open big.csv
+```
+
+**Collect**, under it, writes `polars collect`, which runs the plan. Steps
+you add before it join the plan, so polars reads only what they need:
+
+```nu
+polars open big.csv | polars filter ((polars col total) > 1000) | polars collect
+```
+
+Polars works out each column's type as it reads, so `total` is already a
+number. A dataframe shows its first 100 rows, and the footer says how many
+it has. Keep one in a variable:
+
+```nu
+let orders = polars open big.csv --eager
+$orders
+```
+
+Right-click a header of it, and the menus write polars commands, such as
+`polars sort-by`. The Pivot Builder writes `polars group-by`, so this adds
+up each customer's orders in polars:
+
+```nu
+$orders | polars group-by customer | polars agg [(polars col total | polars sum)] | polars sort-by customer | polars collect
+```
+
+`polars into-nu` turns rows back into a Nushell table, for the commands
+polars doesn't have. Bring back only the rows you need:
+
+```nu
+$orders | polars first 3 | polars into-nu
+```
+
+`polars save` writes a file in the format its name gives. Parquet keeps the
+column types, and here it is about a sixteenth the size of the CSV file:
+
+```nu
+$orders | polars save big.parquet
+ls big.*
+```
+
+**File > Export Result As** saves a dataframe result whole the same way.
 
 ## Comparing results
 
