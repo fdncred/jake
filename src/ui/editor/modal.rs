@@ -812,6 +812,19 @@ mod tests {
             reedline_key(&shifted),
             Some((KeyCode::Char('A'), KeyModifiers::SHIFT))
         );
+        // A Mac's option key types a character of its own with the key.
+        let option = |text: &'static str, typed: &str| Keystroke {
+            key_char: Some(typed.into()),
+            ..Keystroke::parse(text).expect("a keystroke")
+        };
+        assert_eq!(
+            reedline_key(&option("alt-s", "ß")),
+            Some((KeyCode::Char('s'), KeyModifiers::ALT))
+        );
+        assert_eq!(
+            reedline_key(&option("alt-.", "≥")),
+            Some((KeyCode::Char('.'), KeyModifiers::ALT))
+        );
     }
 
     /// Reads one key with the editor's menu open or closed.

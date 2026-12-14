@@ -703,6 +703,10 @@ impl Workspace {
                 let host = self.host_commands.remove(&entry);
                 self.close_asks(entry, window, cx);
                 self.on_finished(*finished, host.as_ref().map(|host| &host.handed), cx);
+                if host.is_some() {
+                    self.editor
+                        .update(cx, |editor, cx| editor.release_held_keys(cx));
+                }
                 self.refresh_panels(cx);
                 // A keybinding's command is no rerun, agent call or answer.
                 if host.is_none() {
@@ -861,10 +865,14 @@ impl Workspace {
         }
     }
 
+    /// Whether an Entry, or a key's host command, which may have none, is
+    /// running.
     fn running(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| matches!(entry.state, EntryState::Running(_)))
+        !self.host_commands.is_empty()
+            || self
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.state, EntryState::Running(_)))
     }
 
     fn position(&self, id: EntryId) -> Option<usize> {
@@ -2205,12 +2213,17 @@ impl Workspace {
         self.joining = None;
         self.drop_reruns(window, cx);
         self.abandon_agent_calls();
+        self.host_commands.clear();
         self.engine.interrupt();
         self.engine.shutdown();
         match engine::spawn(boot, !self.secondary, None) {
             Ok((engine, events)) => {
                 self.engine = engine;
-                self.editor.update(cx, |editor, _| editor.start_session());
+                self.editor.update(cx, |editor, cx| {
+                    editor.start_session();
+                    // A host command that was running never finishes.
+                    editor.release_held_keys(cx);
+                });
                 self.boot = boot;
                 self._events = self.pump(events, window, cx);
                 self.phase = Phase::Booting;
@@ -3673,6 +3686,31 @@ mod tests {
         assert_eq!(shown(Some(ModalState::Insert)), "I ");
         assert_eq!(shown(Some(ModalState::Normal)), "N ");
         assert_eq!(shown(Some(ModalState::Visual)), "V ");
+    }
+
+    #[test]
+    fn only_text_with_something_to_read_shows_something() {
+        let text = |lines: &[&[&str]]| {
+            Body::Text(
+                lines
+                    .iter()
+                    .map(|spans| {
+                        spans
+                            .iter()
+                            .map(|text| Span {
+                                text: (*text).into(),
+                                style: TextStyle::default(),
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            )
+        };
+
+        assert!(shows_nothing(&text(&[])));
+        assert!(shows_nothing(&text(&[&[], &[" ", "\t"]])));
+        assert!(!shows_nothing(&text(&[&[" "], &["sudo ls"]])));
+        assert!(!shows_nothing(&Body::Note("empty list".into())));
     }
 
     #[test]

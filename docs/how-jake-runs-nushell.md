@@ -71,6 +71,21 @@ line with `commandline edit`, or moves its caret with `commandline
 set-cursor`, the Prompt Editor starts with that line and caret.
 `commandline edit --accept` runs it as a new Entry.
 
+## Running a key's host command
+
+A keybinding whose event is `executehostcommand` runs its command the way
+`nu` does. The command runs on the Session like an Entry, with the
+`pre_execution` and `pre_prompt` hooks and `$ans` and `CMD_DURATION_MS` set
+after it. History doesn't record it. While it runs, `commandline` reads
+the prompt's line and caret, not an empty line. The line and caret it
+leaves go back into the prompt, unless the prompt changed while it ran.
+
+Keys you press while it runs wait until it finishes, then type into the
+line it left, as `nu` reads them only after the command. jake's own
+shortcuts, such as ctrl-c to interrupt it, act at once. The command gets an
+Entry only when it prints something or fails. See
+[Your keybindings](settings-and-keys.md#your-keybindings).
+
 ## Commands jake replaces
 
 Some Nushell commands assume a terminal. jake swaps in its own versions of

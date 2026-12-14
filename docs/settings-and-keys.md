@@ -202,7 +202,9 @@ A binding's events run as they do in `nu`:
   `commandline set-cursor` change them, so a key can put `sudo ` in front of
   the line. The command isn't added to history. It shows in the Transcript
   only when it prints something or fails. Events after it in a `multiple`
-  don't run.
+  don't run. Keys you press while it runs wait for it, so typing right
+  after the key adds to the line it leaves. See
+  [Running a key's host command](how-jake-runs-nushell.md#running-a-keys-host-command).
 - `menu` opens the completion menu for `completion_menu` and
   `ide_completion_menu`, History Search for `history_menu`, and Search
   Commands for `help_menu`. `menunext` and `menuprevious` move through the

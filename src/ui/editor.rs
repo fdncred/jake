@@ -24,9 +24,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, AppContext as _, AvailableSpace, Context, Empty, Entity,
     EntityInputHandler as _, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, KeystrokeEvent, MouseButton,
-    ParentElement, Render, SharedString, Styled, Subscription, Task, UnderlineStyle, Window,
-    anchored, canvas, div, point, px, size,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, KeystrokeEvent,
+    MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Task, UnderlineStyle,
+    Window, anchored, canvas, div, point, px, size,
 };
 use lsp_types::{
     CompletionContext, CompletionResponse, InlineCompletionContext, InlineCompletionItem,
@@ -131,6 +131,12 @@ pub struct PromptEditor {
     /// Whether the keymap took the key being dispatched before any binding
     /// saw it.
     intercepted: bool,
+    /// The keys typed since a keybinding asked for a host command, which
+    /// `nu` reads only after the command, or `None` when none runs.
+    held: Option<Vec<Keystroke>>,
+    /// Whether the held keys are typed again at the next draw, after the
+    /// line the command left goes in.
+    releasing: bool,
     completing: Option<Task<()>>,
     /// Set to stop the Probe the last completion started for columns.
     probing: Arc<AtomicBool>,
@@ -226,6 +232,8 @@ impl PromptEditor {
             keymap_config: None,
             keymap_error: None,
             intercepted: false,
+            held: None,
+            releasing: false,
             completing: None,
             probing: Arc::new(AtomicBool::new(false)),
             scrub: None,
@@ -395,6 +403,13 @@ impl PromptEditor {
     /// run before now.
     pub fn start_session(&mut self) {
         self.history.borrow_mut().start_session();
+    }
+
+    /// Types the keys held while a keybinding's host command ran, once the
+    /// line it left is in the prompt.
+    pub fn release_held_keys(&mut self, cx: &mut Context<Self>) {
+        self.releasing = true;
+        cx.notify();
     }
 
     /// The history, for History Search.
@@ -811,14 +826,24 @@ impl PromptEditor {
     /// while an input method composes text.
     fn intercept(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.intercepted = false;
+        let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
+        if focused
+            && let Some(held) = &mut self.held
+            && !jakes_shortcut(event, cx)
+        {
+            held.push(event.keystroke.clone());
+            self.intercepted = true;
+            cx.stop_propagation();
+            return;
+        }
         let Some((code, modifiers)) = modal::reedline_key(&event.keystroke) else {
             return;
         };
-        if !self
-            .modal
-            .as_ref()
-            .is_some_and(|modal| modal.configured(code, modifiers))
-            || !self.state.read(cx).focus_handle(cx).is_focused(window)
+        if !focused
+            || !self
+                .modal
+                .as_ref()
+                .is_some_and(|modal| modal.configured(code, modifiers))
             || jakes_shortcut(event, cx)
         {
             return;
@@ -980,6 +1005,7 @@ impl PromptEditor {
                     caret: state.cursor(),
                     accept: false,
                 };
+                self.held.get_or_insert_default();
                 cx.emit(PromptEvent::HostCommand {
                     command,
                     commandline,
@@ -1287,6 +1313,19 @@ impl Render for PromptEditor {
             self.state
                 .update(cx, |state, cx| state.set_selected_range(caret..caret, cx));
             self.focus(window, cx);
+        }
+        // Deferred, so each key goes through the keymap and the text field
+        // as if typed now. A key that asks for another host command holds
+        // the ones after it again.
+        if std::mem::take(&mut self.releasing)
+            && let Some(keys) = self.held.take()
+            && !keys.is_empty()
+        {
+            window.defer(cx, move |window, cx| {
+                for key in keys {
+                    window.dispatch_keystroke(key, cx);
+                }
+            });
         }
         self.menu_open.set(self.menu.is_some());
         let look = cx.global::<Look>().clone();
