@@ -207,8 +207,10 @@ A binding's events run as they do in `nu`:
   [Running a key's host command](how-jake-runs-nushell.md#running-a-keys-host-command).
 - `menu` opens the completion menu for `completion_menu` and
   `ide_completion_menu`, History Search for `history_menu`, and Search
-  Commands for `help_menu`. `menunext` and `menuprevious` move through the
-  open menu.
+  Commands for `help_menu`. A menu of yours with a `source` closure lists
+  what the closure returns in the completion menu; see
+  [Menus with a source](#menus-with-a-source). `menunext` and
+  `menuprevious` move through the open menu.
 - `searchhistory` opens History Search. `clearscreen` and `clearscrollback`
   clear the Transcript.
 
@@ -217,10 +219,42 @@ to `source` your config picks up a binding you just edited. If nushell can't
 read a binding, a notification says what is wrong, and the Prompt Editor
 uses nushell's default keys until you fix it.
 
-Two things don't work yet. A menu from `$env.config.menus` with a `source`
-closure, such as a commands or variables menu, doesn't open. A binding with
-`event: null`, which removes a default key in `nu`, leaves that key as it
-was.
+A binding with `event: null`, which removes a default key in `nu`, doesn't
+work yet. The key keeps its default.
+
+#### Menus with a source
+
+A menu in `$env.config.menus` with a `source` closure opens when a key's
+`menu` event names it. jake runs the closure and lists what it returns in
+the completion menu, with each item's description. It reads the closure as
+`nu` does:
+
+- A parameter named `buffer` gets the line up to the caret. The second
+  parameter of `|buffer, position|` gets the caret.
+- The closure returns a list, one value, or `{completions: [...]}`. An item
+  is a string, or a record of `value` with any of `description`,
+  `display_override`, `span: {start, end}` and `append_whitespace`.
+- `input_mode` decides what an item without a span replaces. `cursor_prefix`,
+  which `only_buffer_difference: false` means, replaces the line up to the
+  caret. `diff`, which `only_buffer_difference: true` means, puts the item in
+  at the caret. `full_buffer` replaces the whole line. `output_mode` widens
+  that as it does in `nu`.
+- A columnar or ide menu takes a lone item at once and types the prefix its
+  items share. A list or description menu waits for you to pick.
+- The closure reads the line as the events before the `menu` event left it.
+  With `[{send: menu name: vars_menu} {edit: insertchar value: ' '}]`, it
+  doesn't see the space, and the space follows the item you take.
+
+Some things differ from `nu`:
+
+- Typing closes the menu, as it closes the completion menu, so the closure
+  doesn't run again to narrow the list. Type what to look for first, then
+  press the key. A `diff` menu opened on an empty line lists everything.
+- `token` and `place`, the other inputs nushell hands a source by name, get
+  nothing.
+- `!` row selectors, the menu's `style` and `marker`, and a source that runs
+  an interactive program such as `fzf` or `input list` aren't supported. A
+  closure that fails is logged, and no menu opens.
 
 While a Terminal Block has focus, keys go to its program instead. See
 [Programs in a terminal](terminals.md#while-it-runs).

@@ -86,6 +86,13 @@ pub(super) enum Request {
     /// Run a keybinding's `executehostcommand`, with the prompt's text and
     /// caret as `commandline` reads them.
     HostCommand(String),
+    /// Open the config's menu `name`, whose `source` closure gives its
+    /// items for the line as the events before it in the key left it.
+    SourceMenu {
+        name: String,
+        text: String,
+        caret: usize,
+    },
     /// Search history, as `history_menu` does in `nu`.
     SearchHistory,
     /// Search commands, as `help_menu` does in `nu`.
@@ -135,14 +142,14 @@ impl EditMode for Mirror {
 
 /// Events that jake's own keys do in their own way, interrupting and
 /// quitting, or that jake has nothing for: an external editor, and menus
-/// other than nushell's own. A key that the keymap turns into one of these
-/// is left for jake's binding.
-fn passes_through(event: &ReedlineEvent) -> bool {
+/// other than nushell's own and the config's with a `source`. A key that
+/// the keymap turns into one of these is left for jake's binding.
+fn passes_through(event: &ReedlineEvent, keymap: &Keymap) -> bool {
     match event {
         ReedlineEvent::CtrlC | ReedlineEvent::CtrlD | ReedlineEvent::OpenEditor => true,
-        ReedlineEvent::Menu(name) => menu_request(name).is_none(),
+        ReedlineEvent::Menu(name) => !keymap.sources(name) && menu_request(name).is_none(),
         ReedlineEvent::Multiple(events) | ReedlineEvent::UntilFound(events) => {
-            !events.is_empty() && events.iter().all(passes_through)
+            !events.is_empty() && events.iter().all(|event| passes_through(event, keymap))
         }
         ReedlineEvent::None
         | ReedlineEvent::HistoryHintComplete
@@ -302,7 +309,7 @@ impl Modal {
         self.load(buffer);
         let event = self.parser.parse_event(raw);
         self.mirror();
-        if passes_through(&event) || (inserting && event == ReedlineEvent::None) {
+        if passes_through(&event, &self.keymap) || (inserting && event == ReedlineEvent::None) {
             return Outcome::default();
         }
         let mut requests = Vec::new();
@@ -446,13 +453,17 @@ impl Modal {
             ReedlineEvent::Right => self.edit(EditCommand::MoveRight { select: false }),
             ReedlineEvent::ToStart => self.edit(EditCommand::MoveToStart { select: false }),
             ReedlineEvent::ToEnd => self.edit(EditCommand::MoveToEnd { select: false }),
-            ReedlineEvent::Menu(name) => match menu_request(&name) {
-                // Another menu doesn't open over an open one, as in
-                // reedline, so an `until` goes on to `menunext`.
-                Some(_) if context.menu_open => false,
-                Some(request) => ask(out, request),
-                None => false,
-            },
+            // Another menu doesn't open over an open one, as in reedline, so
+            // an `until` goes on to `menunext`.
+            ReedlineEvent::Menu(_) if context.menu_open => false,
+            // The config's own menu of a name comes before nushell's.
+            ReedlineEvent::Menu(name) if self.keymap.sources(&name) => {
+                let Buffer { text, caret, .. } = self.buffer();
+                ask(out, Request::SourceMenu { name, text, caret })
+            }
+            ReedlineEvent::Menu(name) => {
+                menu_request(&name).is_some_and(|request| ask(out, request))
+            }
             ReedlineEvent::ExecuteHostCommand(command) => ask(out, Request::HostCommand(command)),
             ReedlineEvent::ClearScreen | ReedlineEvent::ClearScrollback => {
                 ask(out, Request::ClearTranscript)
@@ -611,7 +622,9 @@ fn ask(out: &mut Vec<Request>, request: Request) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::keymap::testing::{binding, host_command, keymap};
+    use super::super::keymap::testing::{
+        binding, host_command, keymap, keymap_with_menus, sourced_menu,
+    };
     use super::*;
     use nu_protocol::{EditBindings, Value, record};
 
@@ -884,6 +897,79 @@ mod tests {
         assert_eq!(closed.requests, vec![Request::Complete]);
         assert_eq!(open.requests, vec![Request::MenuNext]);
         assert!(closed.consumed && open.consumed);
+    }
+
+    #[test]
+    fn a_menu_with_a_source_opens_and_an_unknown_menu_is_left_for_jake() {
+        let menu = |key: &str, name: &str| {
+            let event = Value::test_record(record! {
+                "send" => Value::test_string("menu"),
+                "name" => Value::test_string(name),
+            });
+            binding("control", key, "emacs", event)
+        };
+        let bindings = vec![
+            menu("char_t", "commands_menu"),
+            menu("char_g", "no_such_menu"),
+        ];
+        let menus = vec![sourced_menu("commands_menu")];
+        let mut modal = Modal::new(keymap_with_menus(EditBindings::Emacs, bindings, menus));
+        let line = buffer("str", 3);
+        let ctrl = |c| (KeyCode::Char(c), KeyModifiers::CONTROL);
+
+        let closed = key_with(&mut modal, &line, ctrl('t'), false);
+        let open = key_with(&mut modal, &line, ctrl('t'), true);
+        let unknown = key_with(&mut modal, &line, ctrl('g'), false);
+
+        assert_eq!(
+            closed.requests,
+            vec![Request::SourceMenu {
+                name: "commands_menu".to_string(),
+                text: "str".to_string(),
+                caret: 3,
+            }]
+        );
+        assert!(closed.consumed);
+        // Another menu doesn't open over an open one.
+        assert!(open.requests.is_empty());
+        assert_eq!(unknown, Outcome::default());
+    }
+
+    #[test]
+    fn a_source_menu_reads_the_line_before_the_edits_after_it() {
+        let event = Value::test_list(vec![
+            Value::test_record(record! {
+                "send" => Value::test_string("menu"),
+                "name" => Value::test_string("vars_menu"),
+            }),
+            Value::test_record(record! {
+                "edit" => Value::test_string("insertchar"),
+                "value" => Value::test_string(" "),
+            }),
+        ]);
+        let bindings = vec![binding("control", "char_y", "emacs", event)];
+        let menus = vec![sourced_menu("vars_menu")];
+        let mut modal = Modal::new(keymap_with_menus(EditBindings::Emacs, bindings, menus));
+
+        let outcome = key_with(
+            &mut modal,
+            &buffer("$x", 2),
+            (KeyCode::Char('y'), KeyModifiers::CONTROL),
+            false,
+        );
+
+        assert_eq!(
+            outcome.requests,
+            vec![Request::SourceMenu {
+                name: "vars_menu".to_string(),
+                text: "$x".to_string(),
+                caret: 2,
+            }]
+        );
+        assert_eq!(
+            outcome.buffer.map(|line| line.text),
+            Some("$x ".to_string())
+        );
     }
 
     #[test]

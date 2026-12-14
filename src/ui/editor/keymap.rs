@@ -1,6 +1,7 @@
 //! The keys `$env.config.edit_mode` and `$env.config.keybindings` give the
-//! Prompt Editor. nu-cli builds the tables, as it does for `nu`'s line
-//! editor, so every event a keybinding can send reads the same way here.
+//! Prompt Editor, and the menus in `$env.config.menus` they can open. nu-cli
+//! builds the tables, as it does for `nu`'s line editor, so every event a
+//! keybinding can send reads the same way here.
 
 use std::collections::HashSet;
 
@@ -11,6 +12,7 @@ use nu_protocol::{Config, ShellError};
 use reedline::{EditMode, Emacs, Helix, Keybindings, Vi};
 
 use super::modal::{Kind, ModalState};
+use super::source_menu::sourced_names;
 
 /// One `edit_mode`'s keybinding tables, and which keys in them the config
 /// binds differently from nushell's own defaults.
@@ -19,6 +21,8 @@ pub(super) struct Keymap {
     /// The keys the config adds or rebinds, one set per state in
     /// [`ModalState`] order. Emacs has one state, so its three are the same.
     changed: [HashSet<Key>; 3],
+    /// The names of the config's menus with a `source` closure.
+    sourced: HashSet<String>,
 }
 
 /// A key and the modifiers held with it, as reedline's tables key them.
@@ -36,7 +40,11 @@ impl Keymap {
         let defaults = create_keybindings(&nushells_own(config))?;
         let (mine, theirs) = (states(&tables), states(&defaults));
         let changed = std::array::from_fn(|state| changed_keys(mine[state], theirs[state]));
-        Ok(Self { tables, changed })
+        Ok(Self {
+            tables,
+            changed,
+            sourced: sourced_names(config),
+        })
     }
 
     /// nushell's own keymap for `config`'s `edit_mode`, for when the
@@ -47,6 +55,7 @@ impl Keymap {
         Self::new(&nushells_own(config)).unwrap_or_else(|_| Self {
             tables: KeybindingsMode::Emacs(reedline::default_emacs_keybindings()),
             changed: Default::default(),
+            sourced: HashSet::new(),
         })
     }
 
@@ -110,11 +119,17 @@ impl Keymap {
         self.changed[state as usize].contains(&(modifiers, key_code))
     }
 
-    /// Whether `other` has the same tables, so a parser built from it reads
-    /// every key the same way.
+    /// Whether the config has a menu named `name` with a `source` closure.
+    pub(super) fn sources(&self, name: &str) -> bool {
+        self.sourced.contains(name)
+    }
+
+    /// Whether `other` has the same tables and menus, so a parser built
+    /// from it reads every key the same way.
     pub(super) fn same_as(&self, other: &Self) -> bool {
         let (mine, theirs) = (states(&self.tables), states(&other.tables));
         self.kind() == other.kind()
+            && self.sourced == other.sourced
             && mine
                 .iter()
                 .zip(theirs)
@@ -183,7 +198,8 @@ fn changed_keys(mine: &Keybindings, theirs: &Keybindings) -> HashSet<Key> {
 pub(super) mod testing {
     use std::rc::Rc;
 
-    use nu_protocol::{Config, EditBindings, ParsedKeybinding, Value, record};
+    use nu_protocol::engine::Closure;
+    use nu_protocol::{BlockId, Config, EditBindings, ParsedKeybinding, ParsedMenu, Value, record};
 
     use super::Keymap;
 
@@ -216,18 +232,46 @@ pub(super) mod testing {
         edit_mode: EditBindings,
         bindings: Vec<ParsedKeybinding>,
     ) -> Rc<Keymap> {
+        keymap_with_menus(edit_mode, bindings, Vec::new())
+    }
+
+    /// The keymap for `edit_mode` with `bindings` and `menus` after
+    /// nushell's own.
+    pub(in crate::ui::editor) fn keymap_with_menus(
+        edit_mode: EditBindings,
+        bindings: Vec<ParsedKeybinding>,
+        menus: Vec<ParsedMenu>,
+    ) -> Rc<Keymap> {
         let mut config = Config {
             edit_mode,
             ..Config::default()
         };
         config.keybindings.extend(bindings);
+        config.menus.extend(menus);
         Rc::new(Keymap::new(&config).expect("the keybindings read"))
+    }
+
+    /// An ide menu named `name` with a `source` closure, which is never run.
+    pub(in crate::ui::editor) fn sourced_menu(name: &str) -> ParsedMenu {
+        ParsedMenu {
+            name: Value::test_string(name),
+            marker: Value::test_string(""),
+            only_buffer_difference: Some(Value::test_bool(false)),
+            input_mode: None,
+            output_mode: None,
+            style: Value::test_record(record! {}),
+            r#type: Value::test_record(record! { "layout" => Value::test_string("ide") }),
+            source: Some(Closure {
+                block_id: BlockId::new(0),
+                captures: Vec::new(),
+            }),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{binding, host_command};
+    use super::testing::{binding, host_command, sourced_menu};
     use super::*;
     use nu_protocol::{EditBindings, Value, record};
 
@@ -291,6 +335,18 @@ mod tests {
 
         assert!(keymap.same_as(&Keymap::new(&config).expect("the defaults read")));
         assert!(!keymap.same_as(&Keymap::new(&rebound).expect("the keybindings read")));
+    }
+
+    #[test]
+    fn a_menu_with_a_source_changes_the_keymap() {
+        let mut with_menu = Config::default();
+        with_menu.menus.push(sourced_menu("mine"));
+
+        let keymap = Keymap::new(&with_menu).expect("the keybindings read");
+
+        assert!(keymap.sources("mine"));
+        assert!(!keymap.sources("completion_menu"));
+        assert!(!keymap.same_as(&Keymap::new(&Config::default()).expect("the defaults read")));
     }
 
     #[test]

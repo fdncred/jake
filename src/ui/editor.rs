@@ -41,6 +41,7 @@ use reedline::{Highlighter as _, Suggestion, ValidationResult, Validator as _};
 mod keymap;
 mod modal;
 mod scrub;
+mod source_menu;
 
 pub use modal::ModalState;
 
@@ -1011,6 +1012,9 @@ impl PromptEditor {
                     commandline,
                 });
             }
+            modal::Request::SourceMenu { name, text, caret } => {
+                self.complete_from_source(&name, text, caret, window, cx);
+            }
             modal::Request::SearchHistory => window.dispatch_action(Box::new(SearchHistory), cx),
             modal::Request::SearchCommands => {
                 window.dispatch_action(Box::new(SearchCommands), cx);
@@ -1082,6 +1086,66 @@ impl PromptEditor {
         }));
     }
 
+    /// Runs the `source` of the config's menu `name` off the UI thread and
+    /// shows what it gives in the completion menu, unless the text changes
+    /// first.
+    ///
+    /// # Arguments
+    ///
+    /// * `seen`, `caret` - The line and caret the source reads: as the key's
+    ///   events before the menu left them. The editor holds what all of
+    ///   them left.
+    fn complete_from_source(
+        &mut self,
+        name: &str,
+        seen: String,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.snapshot.borrow().clone() else {
+            return;
+        };
+        let config = snapshot.stack.get_config(&snapshot.engine_state);
+        let menu = match source_menu::SourceMenu::find(&config, name) {
+            Ok(Some(menu)) => menu,
+            Ok(None) => return,
+            Err(err) => {
+                log::error!("$env.config.menus: {name}: {err}");
+                return;
+            }
+        };
+        let now = self.state.read(cx).value().to_string();
+        let carried_to = now.clone();
+        let quick = menu.quick();
+        let fetch = cx.background_spawn(async move {
+            let items = menu.suggestions(&snapshot, &seen, caret);
+            source_menu::carry(items, &seen, caret, &carried_to)
+        });
+        self.completing = Some(cx.spawn_in(window, async move |this, cx| {
+            let items = fetch.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Typing since leaves each item's span on another line.
+                if this.state.read(cx).value() != now.as_str() {
+                    return;
+                }
+                match quick {
+                    true => this.show_completions(items, window, cx),
+                    false => this.show_menu(items, cx),
+                }
+            });
+        }));
+    }
+
+    /// Opens the completion menu on `items` as they are, even just one, as
+    /// nushell's list and description menus do.
+    fn show_menu(&mut self, items: Vec<Suggestion>, cx: &mut Context<Self>) {
+        if !items.is_empty() {
+            self.menu = Some(CompletionMenu { items, selected: 0 });
+        }
+        cx.notify();
+    }
+
     fn show_completions(
         &mut self,
         mut items: Vec<Suggestion>,
@@ -1110,14 +1174,21 @@ impl PromptEditor {
         cx.notify();
     }
 
-    /// Replaces the suggestion's span with its value.
+    /// Replaces the suggestion's span with its value. A caret past the span,
+    /// where a key's edits after its menu left it, stays after the text that
+    /// follows the span; otherwise it goes after the value.
     fn apply(&mut self, item: &Suggestion, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.state.read(cx).value().to_string();
+        let state = self.state.read(cx);
+        let (text, cursor) = (state.value().to_string(), state.cursor());
         let start = item.span.start.min(text.len());
         let end = item.span.end.clamp(start, text.len());
         let space = if item.append_whitespace { " " } else { "" };
         let new_text = format!("{}{}{space}{}", &text[..start], item.value, &text[end..]);
-        let caret = start + item.value.len() + space.len();
+        let inserted = item.value.len() + space.len();
+        let caret = match cursor > end {
+            true => cursor - (end - start) + inserted,
+            false => start + inserted,
+        };
         self.set_text(&new_text, window, cx);
         self.state
             .update(cx, |state, cx| state.set_selected_range(caret..caret, cx));
