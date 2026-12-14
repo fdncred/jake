@@ -114,8 +114,9 @@ pub struct PromptEditor {
     probing: Arc<AtomicBool>,
     /// The literal being scrubbed, while alt-dragging one.
     scrub: Option<scrub::Scrub>,
-    /// Text asked for where no window was at hand, put in at the next draw.
-    requested: Option<String>,
+    /// Text asked for where no window was at hand, and the byte offset of
+    /// its caret, put in at the next draw.
+    requested: Option<(String, usize)>,
     /// Signature Help and the first parse error for the text and caret.
     help: Option<Help>,
     /// The text and caret `help` was worked out for, and whether help was
@@ -360,7 +361,16 @@ impl PromptEditor {
     /// Replaces the text and takes the keyboard at the next draw, for
     /// callers without the window, such as a table's menu.
     pub fn request_text(&mut self, text: String, cx: &mut Context<Self>) {
-        self.requested = Some(text);
+        let end = text.len();
+        self.request_text_at(text, end, cx);
+    }
+
+    /// [`Self::request_text`] with the caret at `caret`, a byte offset into
+    /// `text`, as `commandline set-cursor` leaves it. An offset past the end
+    /// or inside a character moves back to the nearest character boundary.
+    pub fn request_text_at(&mut self, text: String, caret: usize, cx: &mut Context<Self>) {
+        let caret = text.floor_char_boundary(caret);
+        self.requested = Some((text, caret));
         cx.notify();
     }
 
@@ -1129,8 +1139,10 @@ fn common_prefix(items: &[Suggestion], text: &str) -> Option<String> {
 
 impl Render for PromptEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(text) = self.requested.take() {
+        if let Some((text, caret)) = self.requested.take() {
             self.set_text(&text, window, cx);
+            self.state
+                .update(cx, |state, cx| state.set_selected_range(caret..caret, cx));
             self.focus(window, cx);
         }
         self.menu_open.set(self.menu.is_some());

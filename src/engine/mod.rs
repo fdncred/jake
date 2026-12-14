@@ -132,6 +132,21 @@ pub struct Finished {
     /// span can be traced back to the code that made it; `None` when it
     /// didn't parse.
     pub source: Option<std::ops::Range<usize>>,
+    /// What `commandline edit` and its kin left for the next prompt, or
+    /// `None` when nothing changed the line.
+    pub commandline: Option<Commandline>,
+}
+
+/// The line `commandline` commands leave for the next prompt, as `nu`
+/// puts it in its line editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commandline {
+    /// The text.
+    pub text: String,
+    /// Where the caret goes, as a byte offset into `text`.
+    pub caret: usize,
+    /// Whether to run it at once, as `commandline edit --accept` asks.
+    pub accept: bool,
 }
 
 /// The session finished starting.

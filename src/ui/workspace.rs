@@ -42,7 +42,8 @@ use super::{Look, MonoFonts, MonoText as _, TableLines, icon_button};
 use crate::chart::{ChartRequest, ResultView, ViewChoice};
 use crate::copy::{self, Conversion};
 use crate::engine::{
-    self, BootOptions, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot, Status,
+    self, BootOptions, Commandline, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot,
+    Status,
 };
 use crate::frame::Frame;
 use crate::live::Trigger;
@@ -713,6 +714,9 @@ impl Workspace {
         self.editor.update(cx, |editor, _| {
             editor.finish_history(finished.entry, finished.exit_code)
         });
+        if let Some(commandline) = finished.commandline.clone() {
+            self.take_commandline(commandline, cx);
+        }
         if let Some(index) = self.position(finished.entry) {
             // The engine runs one Entry at a time, so the Session it last
             // sent is the one this Entry ran on, which may be newer than
@@ -1954,6 +1958,22 @@ impl Workspace {
             editor.set_text(text, window, cx);
             editor.focus(window, cx);
         });
+    }
+
+    /// Puts the line `commandline edit` left in the Prompt Editor, or runs
+    /// it when `--accept` asked, as `nu` does at its next prompt.
+    fn take_commandline(&mut self, commandline: Commandline, cx: &mut Context<Self>) {
+        let Commandline {
+            text,
+            caret,
+            accept,
+        } = commandline;
+        if accept {
+            self.run(text, cx);
+            return;
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.request_text_at(text, caret, cx));
     }
 
     /// Whether nushell has started and nothing is running.

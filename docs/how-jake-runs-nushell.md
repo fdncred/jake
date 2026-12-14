@@ -64,6 +64,12 @@ changes, runs the `env_change` and `pre_prompt` hooks, and draws the next
 prompt. A parse error, or an error while running, comes back as Nushell's
 own report.
 
+While it runs, `commandline` reads an empty line, as in `nu`, whose line
+editor empties when you press Enter. When the Entry or a hook fills that
+line with `commandline edit`, or moves its caret with `commandline
+set-cursor`, the Prompt Editor starts with that line and caret.
+`commandline edit --accept` runs it as a new Entry.
+
 ## Commands jake replaces
 
 Some Nushell commands assume a terminal. jake swaps in its own versions of

@@ -26,8 +26,8 @@ use reedline::{
 use super::boot::{self, BootOptions};
 use super::commands::{add_table_text, opens_as_text, table_lines};
 use super::{
-    Bridge, EngineEvent, Finished, Prompt, Ready, Restored, Snapshot, Status, prompt, terminal,
-    wraps_nushell,
+    Bridge, Commandline, EngineEvent, Finished, Prompt, Ready, Restored, Snapshot, Status, prompt,
+    terminal, wraps_nushell,
 };
 use crate::ansi;
 use crate::format::{ColumnSet, Formatter};
@@ -197,6 +197,7 @@ impl Session {
         {
             self.report(&err);
         }
+        self.empty_commandline();
 
         let started = Instant::now();
         self.engine_state.capture_repl_last_result = true;
@@ -244,6 +245,7 @@ impl Session {
         }
         self.engine_state.reset_signals();
         let prompt = self.prepare_prompt();
+        let commandline = self.take_commandline();
 
         let exit_code = self
             .stack
@@ -263,9 +265,46 @@ impl Session {
             snapshot: self.snapshot(),
             result: self.result.take(),
             source: source_span,
+            commandline,
         };
         self.bridge.send(EngineEvent::Finished(Box::new(finished)));
         self.send_newer_prompt(&prompt);
+    }
+
+    /// Empties the line `commandline` reads, as `nu` finds it while running
+    /// a typed line: its line editor clears on Enter.
+    fn empty_commandline(&self) {
+        // A lock poisoned by a command that panicked holding it is left as
+        // it is: nothing jake does here needs it.
+        if let Ok(mut repl) = self.engine_state.repl_state.lock() {
+            repl.buffer.clear();
+            repl.cursor_pos = 0;
+            repl.selection = None;
+            repl.accept = false;
+        }
+    }
+
+    /// What `commandline edit` and its kin, run by the Entry or the hooks
+    /// that drew the next prompt, put in the line
+    /// [`Self::empty_commandline`] emptied, which this empties again.
+    ///
+    /// # Returns
+    ///
+    /// `None` when they left it empty, with the caret at its start.
+    fn take_commandline(&self) -> Option<Commandline> {
+        let mut repl = self.engine_state.repl_state.lock().ok()?;
+        let changed = !repl.buffer.is_empty()
+            || repl.cursor_pos != 0
+            || repl.selection.is_some()
+            || repl.accept;
+        let commandline = changed.then(|| Commandline {
+            text: std::mem::take(&mut repl.buffer),
+            caret: repl.cursor_pos,
+            accept: repl.accept,
+        });
+        drop(repl);
+        self.empty_commandline();
+        commandline
     }
 
     /// Sends the prompt again if a background job changed it since `sent`
@@ -926,6 +965,61 @@ pub(super) mod tests {
                 _ => None,
             })
             .expect("a Finished event")
+    }
+
+    #[test]
+    fn commandline_reads_an_empty_line_while_an_entry_runs() {
+        let (mut session, receiver) = session();
+
+        session.run_entry(EntryId(1), "$env.SEEN = (commandline)");
+        events(&receiver);
+        session.run_entry(EntryId(2), "$env.SEEN");
+        let events = events(&receiver);
+
+        assert_eq!(finished(&events).status, Status::Done);
+        assert_eq!(
+            session
+                .stack
+                .get_env_var(&session.engine_state, "SEEN")
+                .and_then(|seen| seen.as_str().ok()),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn commandline_edit_leaves_its_line_for_the_next_prompt() {
+        let (mut session, receiver) = session();
+        let mut run = |source: &str| {
+            session.run_entry(EntryId(1), source);
+            finished(&events(&receiver)).commandline.clone()
+        };
+
+        let untouched = run("commandline | str length");
+        let inserted = run("commandline edit --insert 'ls | length'");
+        let moved = run("commandline edit --replace abc; commandline set-cursor 1");
+        let accepted = run("commandline edit --replace pwd --accept");
+
+        assert_eq!(untouched, None);
+        assert_eq!(
+            inserted,
+            Some(Commandline {
+                text: "ls | length".into(),
+                caret: 11,
+                accept: false,
+            })
+        );
+        assert_eq!(
+            moved,
+            Some(Commandline {
+                text: "abc".into(),
+                caret: 1,
+                accept: false,
+            })
+        );
+        assert_eq!(
+            accepted.map(|line| (line.text, line.accept)),
+            Some(("pwd".into(), true))
+        );
     }
 
     #[test]

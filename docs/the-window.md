@@ -133,7 +133,8 @@ pointer doesn't catch a scroll of the Transcript.
 
 The Prompt Editor draws your `$env.config.prompt`: the left and right
 prompts and the indicator, as `nu` draws them. A background job's
-`commandline set-prompt` repaints it, as in `nu`.
+`commandline set-prompt` repaints it, as in `nu`, and a line that
+`commandline edit` leaves is in the editor when the Entry finishes.
 
 Below the prompt is a multi-line editor with Nushell's highlighting. Enter
 runs the pipeline. When the pipeline is unfinished, with a bracket or quote
