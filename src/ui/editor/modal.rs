@@ -167,6 +167,7 @@ fn passes_through(event: &ReedlineEvent) -> bool {
         | ReedlineEvent::FirstHistory
         | ReedlineEvent::LeaveHistory
         | ReedlineEvent::MenuAccept
+        | ReedlineEvent::MenuCancel
         | ReedlineEvent::MenuNext
         | ReedlineEvent::MenuPrevious
         | ReedlineEvent::MenuUp
@@ -405,6 +406,9 @@ impl Modal {
                 context.menu_open && ask(out, Request::MenuPrevious)
             }
             ReedlineEvent::MenuAccept => context.menu_open && ask(out, Request::MenuAccept),
+            // jake's menu leaves the line as it was until an item is taken,
+            // so closing it is all reedline's cancel has left to do.
+            ReedlineEvent::MenuCancel => context.menu_open && ask(out, Request::Escape),
             ReedlineEvent::Repaint => true,
             ReedlineEvent::None
             | ReedlineEvent::HistoryHintComplete
