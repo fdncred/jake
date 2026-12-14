@@ -248,8 +248,11 @@ the completion menu, with each item's description. It reads the closure as
 Some things differ from `nu`:
 
 - Typing closes the menu, as it closes the completion menu, so the closure
-  doesn't run again to narrow the list. Type what to look for first, then
-  press the key. A `diff` menu opened on an empty line lists everything.
+  doesn't run again to narrow the list. With a `cursor_prefix` menu, type
+  what to look for first, then press the key. A `diff` menu puts the item
+  you take in at the caret, after anything you typed, as `nu` does when you
+  take one before typing. Open it on an empty line or after a space, and
+  pick from everything it lists.
 - `token` and `place`, the other inputs nushell hands a source by name, get
   nothing.
 - `!` row selectors, the menu's `style` and `marker`, and a source that runs
