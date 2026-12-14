@@ -417,6 +417,9 @@ Parquet, CSV, Arrow, NDJSON or Avro, from the name's extension. It suggests
 `result.parquet`. Copy As copies the rows shown, and says so when
 those are only the first 100. A Block keeps its dataframe in the plugin's
 memory while its Entry is in the Transcript, so Export can save every row.
+Deleting the Entry, or clearing the Transcript with cmd-k, frees it, unless
+a variable such as `let df = ...` holds it too. `polars store-ls` lists the
+dataframes the plugin still holds.
 
 jake runs the polars plugin added with `plugin add`, and sends it the
 config as its own Nushell has it. A plugin built from a Nushell whose
