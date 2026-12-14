@@ -145,8 +145,8 @@ the same way, with braces where bash has `do` and `done`:
 for f in *.csv; do echo $f; done
 ```
 
-jake writes it as `for f in (glob *.csv) { print $f }`. A loop keeps none
-of its values, so `print` shows each one as it goes. `2>` is `err>` in
+jake writes it as `for f in (ls *.csv | get name) { print $f }`. A loop
+keeps none of its values, so `print` shows each one as it goes. `2>` is `err>` in
 Nushell, and `2>&1 |` is `o+e>|`.
 
 The biggest change is that commands such as `ls` give a table, not text.

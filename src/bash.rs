@@ -239,7 +239,9 @@ fn loop_or_test(statement: &str) -> Option<String> {
 }
 
 /// `for NAME in WORDS; do BODY; done` as `for NAME in LIST { BODY }`. Words
-/// become a list, one glob `(glob ...)`, and `$(cmd)` the command's output.
+/// become a list, one glob the names `ls` matches, which like bash's are
+/// relative, sorted and leave out hidden files, and `$(cmd)` the command's
+/// output.
 /// `echo` in the body becomes `print`, since a loop keeps none of its
 /// values.
 fn for_loop(statement: &str) -> Option<String> {
@@ -250,7 +252,7 @@ fn for_loop(statement: &str) -> Option<String> {
     let list = if let Some(inner) = words.strip_prefix("$(").and_then(|w| w.strip_suffix(')')) {
         format!("({inner})")
     } else if !words.contains(' ') && words.contains(['*', '?']) {
-        format!("(glob {words})")
+        format!("(ls {words} | get name)")
     } else {
         let items: Vec<String> = words
             .split_whitespace()
@@ -363,7 +365,7 @@ mod tests {
     fn loops_and_tests_on_one_line() {
         assert_eq!(
             nu("for f in *.md; do echo $f; done").as_deref(),
-            Some("for f in (glob *.md) { print $f }")
+            Some("for f in (ls *.md | get name) { print $f }")
         );
         assert_eq!(
             nu("for n in one two; do echo $n; done").as_deref(),

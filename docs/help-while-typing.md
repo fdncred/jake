@@ -62,7 +62,7 @@ run. jake writes these:
 | `echo $HOME`, `${HOME}`, `$?` | `echo $env.HOME`, `$env.HOME`, `$env.LAST_EXIT_CODE` |
 | `echo $(date)` | `echo (date)` |
 | `export NAME=value`, `NAME=value` | `$env.NAME = 'value'` |
-| `for f in *.md; do echo $f; done` | `for f in (glob *.md) { print $f }` |
+| `for f in *.md; do echo $f; done` | `for f in (ls *.md \| get name) { print $f }` |
 | `if [ -f x ]; then a; else b; fi` | `if (('x' \| path type) == file) { a } else { b }` |
 
 A redirected command that Nushell has a command of its own for, such as
