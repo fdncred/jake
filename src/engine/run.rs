@@ -987,6 +987,27 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_pre_execution_hook_reads_the_entry_it_runs_before() {
+        let (mut session, receiver) = session();
+        session.run_entry(
+            EntryId(1),
+            "$env.config.hooks.pre_execution = [{|| $env.SEEN = (commandline) }]",
+        );
+        events(&receiver);
+
+        session.run_entry(EntryId(2), "1 + 1");
+        events(&receiver);
+
+        assert_eq!(
+            session
+                .stack
+                .get_env_var(&session.engine_state, "SEEN")
+                .and_then(|seen| seen.as_str().ok()),
+            Some("1 + 1")
+        );
+    }
+
+    #[test]
     fn commandline_edit_leaves_its_line_for_the_next_prompt() {
         let (mut session, receiver) = session();
         let mut run = |source: &str| {
