@@ -118,8 +118,10 @@ impl ClosureColors {
 /// the map holds fewer than [`MOST_KEPT`].
 ///
 /// `Borrow` lets a text be looked up as `&str` and stored as `Box<str>`,
-/// so a color already kept costs no allocation. A poisoned lock, left by a
-/// thread that panicked, only costs the closure a run.
+/// so a color already kept costs no allocation. Once the map is full, a
+/// value it doesn't hold skips the write lock, so a column of values that
+/// never repeat doesn't keep the other threads waiting. A poisoned lock,
+/// left by a thread that panicked, only costs the closure a run.
 fn kept<K, Q>(
     map: &RwLock<HashMap<K, Style>>,
     key: &Q,
@@ -130,11 +132,16 @@ where
     K: Borrow<Q> + Eq + Hash,
     Q: Eq + Hash + ?Sized,
 {
-    if let Some(style) = map.read().ok().and_then(|map| map.get(key).copied()) {
-        return style;
-    }
+    let full = match map.read() {
+        Ok(map) => match map.get(key) {
+            Some(style) => return *style,
+            None => map.len() >= MOST_KEPT,
+        },
+        Err(_) => true,
+    };
     let style = compute();
-    if let Ok(mut map) = map.write()
+    if !full
+        && let Ok(mut map) = map.write()
         && map.len() < MOST_KEPT
     {
         map.insert(owned(), style);
