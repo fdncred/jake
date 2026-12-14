@@ -22,11 +22,13 @@ const SIZES: [usize; 2] = [100_000, 1_000_000];
 /// Rows for the session whose colors are closures, which run once a cell.
 const CLOSURE_ROWS: usize = 100_000;
 
-/// Colors filesizes and dates with closures, as many configs do. The date's
-/// reads the clock, as a "how old is it" color must.
+/// Colors filesizes, dates and text with closures, as many configs do. The
+/// date's reads the clock, as a "how old is it" color must, and the text's
+/// colors a hex code with itself, with a regex for each cell.
 const CLOSURE_STYLES: &str = r#"
 $env.config.color_config.filesize = {|e| if $e == 0b { 'black' } else if $e < 1mb { 'blue' } else { 'cyan' } }
 $env.config.color_config.datetime = {|| (date now) - $in | if $in < 1hr { 'red' } else if $in < 1day { 'yellow' } else { 'green' } }
+$env.config.color_config.string = {|| if $in =~ '^#[a-fA-F\d]{6}' { $in } else if $in =~ '^#[a-fA-F\d]{3}' { $in } else { 'default' } }
 "#;
 
 /// `rows` orders with an int, a string, a float, a filesize and a date, as

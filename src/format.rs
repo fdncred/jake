@@ -17,6 +17,9 @@ use nu_protocol::{
 // `par_iter` on slices, for formatting rows on every core.
 use rayon::prelude::*;
 
+mod closure_colors;
+
+use self::closure_colors::ClosureColors;
 use crate::ansi;
 use crate::model::{
     Align, Body, Cell, Column, Row, Table, TableKind, TableRequest, TextStyle, ValueKind, numeric,
@@ -39,6 +42,7 @@ pub struct Formatter<'a> {
     /// looks up the system locale, for every filesize it formats.
     filesizes: FilesizeFormatter,
     styles: StyleComputer<'a>,
+    closure_colors: ClosureColors,
     ls_colors: Option<LsColors>,
     cwd: PathBuf,
     path_columns: Vec<String>,
@@ -75,6 +79,7 @@ impl<'a> Formatter<'a> {
             .unwrap_or_default();
         Self {
             filesizes: config.filesize.formatter(),
+            closure_colors: ClosureColors::new(&config),
             config,
             styles: StyleComputer::from_config(engine_state, stack),
             ls_colors,
@@ -405,16 +410,17 @@ impl<'a> Formatter<'a> {
     }
 
     /// The color of a value: `LS_COLORS` for a path in a path column, else
-    /// `color_config` by type.
+    /// `color_config` by type, with a closure's colors kept for values that
+    /// repeat.
     fn value_style(&self, value: &Value, column: Option<&str>) -> TextStyle {
         if let (Some(column), Value::String { val, .. }) = (column, value)
             && let Some(style) = self.path_style(column, val)
         {
             return style;
         }
-        let style = self.styles.style_primitive(value);
-        style
-            .color_style
+        self.closure_colors
+            .style(value, &self.styles)
+            .or_else(|| self.styles.style_primitive(value).color_style)
             .map(|style| TextStyle::from_nu(&style))
             .unwrap_or_default()
     }
@@ -666,6 +672,37 @@ mod tests {
                 })]),
             }),
         })])
+    }
+
+    #[test]
+    fn a_closure_color_kept_for_a_repeated_value_is_the_closures_own() {
+        use nu_engine::eval_block;
+        use nu_protocol::PipelineData;
+        use nu_protocol::debugger::WithoutDebug;
+        use nu_protocol::engine::StateWorkingSet;
+
+        let mut engine_state = nu_cmd_lang::create_default_context();
+        let mut stack = Stack::new();
+        let source = "$env.config.color_config.string = \
+            {|| if $in == 'warm' { 'red' } else { 'blue' } }";
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = nu_parser::parse(&mut working_set, None, source.as_bytes(), false);
+        engine_state
+            .merge_delta(working_set.render())
+            .expect("the color merges");
+        eval_block::<WithoutDebug>(&engine_state, &mut stack, &block, PipelineData::empty())
+            .expect("the color is set");
+        let formatter = Formatter::new(&engine_state, &stack, None);
+        let style = |text: &str| formatter.value_style(&Value::test_string(text), None);
+
+        let (warm, cool, warm_again) = (style("warm"), style("cool"), style("warm"));
+
+        assert_eq!(warm, TextStyle::from_nu(&nu_ansi_term::Color::Red.normal()));
+        assert_eq!(
+            cool,
+            TextStyle::from_nu(&nu_ansi_term::Color::Blue.normal())
+        );
+        assert_eq!(warm_again, warm);
     }
 
     fn table_of(body: Option<Body>) -> Table {

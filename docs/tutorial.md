@@ -704,8 +704,10 @@ open big.csv | into float total | get total | math sum
 
 jake formats every row of a result it shows, so ask for a count or a few
 rows rather than a million. If your config colors values with closures in
-`color_config`, each cell shown runs one. On an M1 Max, a million-row result
-took 0.3 s to show with plain colors and 6.9 s with four color closures.
+`color_config`, jake runs a closure once for each value it hasn't colored
+yet, so text that repeats costs little and times or sizes that never
+repeat cost a run each. On an M1 Max, a million-row result took 0.3 s to
+show with plain colors and 1.5 s with four color closures.
 
 **Exercise.** What is the highest total in `big.csv`?
 

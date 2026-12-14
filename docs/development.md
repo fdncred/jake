@@ -25,7 +25,8 @@ opening a window. A debug build keeps its console, for logs.
 
 `cargo bench --bench large_data` times what a large result costs before it is
 drawn: formatting 100,000 and 1,000,000 rows of five columns into cells, the
-same with color closures for filesizes and dates, and profiling one column.
+same with color closures for filesizes, dates and text, and profiling one
+column.
 Run it alone, with no `RUSTFLAGS`, before and after a change to
 `src/format.rs` or `src/profile.rs`. `cargo test` rebuilds `target/debug/jake`
 without the snapshot feature, so build it again with `--features snapshot`
