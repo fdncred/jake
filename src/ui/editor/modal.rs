@@ -1,41 +1,35 @@
-//! vi and helix editing for the Prompt Editor, as `$env.config.edit_mode`
-//! asks for them. reedline's own parser reads the keys and reedline's line
-//! editor carries out the edits, so motions, counts, operators, text objects
-//! and the cut buffer behave exactly as they do in `nu`. The Prompt Editor
+//! The Prompt Editor's keys as `$env.config.edit_mode` and
+//! `$env.config.keybindings` ask for them. reedline's own parser reads the
+//! keys and reedline's line editor carries out the edits, so vi and helix
+//! motions, counts, operators, text objects, the cut buffer and every
+//! keybinding's event behave exactly as they do in `nu`. The Prompt Editor
 //! keeps the text; this module only says what a key does to it.
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use gpui::Keystroke;
-use nu_protocol::EditBindings;
 use reedline::{
-    EditCommand, EditMode, Helix, PromptEditMode, PromptHelixMode, PromptViMode, Reedline,
-    ReedlineEvent, ReedlineRawEvent, Vi,
+    EditCommand, EditMode, PromptEditMode, PromptHelixMode, PromptViMode, Reedline, ReedlineEvent,
+    ReedlineRawEvent,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-/// Which modal keymap the config asks for.
+use super::keymap::Keymap;
+
+/// Which keymap the config asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
+    /// The editor's own keys, and the keys the config binds.
+    Emacs,
     Vi,
     Helix,
 }
 
-impl Kind {
-    /// The modal keymap `edit_mode` names, or `None` for emacs, which the
-    /// editor's own keys already are.
-    pub(super) fn of(edit_mode: &EditBindings) -> Option<Self> {
-        match edit_mode {
-            EditBindings::Vi => Some(Self::Vi),
-            EditBindings::Helix => Some(Self::Helix),
-            EditBindings::Emacs => None,
-        }
-    }
-}
-
-/// The state a modal keymap is in, which picks the prompt's indicator.
+/// The state a keymap is in, which picks the prompt's indicator. Emacs is
+/// always inserting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModalState {
     /// Typing inserts text.
@@ -67,7 +61,7 @@ pub(super) struct Context {
 }
 
 /// What a key asks of the editor beyond changing its text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Request {
     /// Run the pipeline, or start a new line when it is unfinished.
     Submit,
@@ -89,6 +83,15 @@ pub(super) enum Request {
     AcceptHint {
         whole: bool,
     },
+    /// Run a keybinding's `executehostcommand`, with the prompt's text and
+    /// caret as `commandline` reads them.
+    HostCommand(String),
+    /// Search history, as `history_menu` does in `nu`.
+    SearchHistory,
+    /// Search commands, as `help_menu` does in `nu`.
+    SearchCommands,
+    /// Clear the Transcript, as clearing the screen does in `nu`.
+    ClearTranscript,
 }
 
 /// What a key did.
@@ -101,9 +104,9 @@ pub(super) struct Outcome {
     pub requests: Vec<Request>,
 }
 
-/// A modal keymap and the line editor that carries out its edits.
+/// A keymap and the line editor that carries out its edits.
 pub(super) struct Modal {
-    kind: Kind,
+    keymap: Rc<Keymap>,
     parser: Box<dyn EditMode>,
     /// Carries out edits and keeps the cut buffer. It never draws.
     line: Reedline,
@@ -130,18 +133,14 @@ impl EditMode for Mirror {
     }
 }
 
-/// Events that jake's own keys do in their own way: interrupting, clearing,
-/// searching history. A key that the keymap turns into one of these is left
-/// for jake's binding.
+/// Events that jake's own keys do in their own way, interrupting and
+/// quitting, or that jake has nothing for: an external editor, and menus
+/// other than nushell's own. A key that the keymap turns into one of these
+/// is left for jake's binding.
 fn passes_through(event: &ReedlineEvent) -> bool {
     match event {
-        ReedlineEvent::CtrlC
-        | ReedlineEvent::CtrlD
-        | ReedlineEvent::ClearScreen
-        | ReedlineEvent::ClearScrollback
-        | ReedlineEvent::SearchHistory
-        | ReedlineEvent::OpenEditor => true,
-        ReedlineEvent::Menu(name) => name != "completion_menu" && name != "ide_completion_menu",
+        ReedlineEvent::CtrlC | ReedlineEvent::CtrlD | ReedlineEvent::OpenEditor => true,
+        ReedlineEvent::Menu(name) => menu_request(name).is_none(),
         ReedlineEvent::Multiple(events) | ReedlineEvent::UntilFound(events) => {
             !events.is_empty() && events.iter().all(passes_through)
         }
@@ -177,18 +176,33 @@ fn passes_through(event: &ReedlineEvent) -> bool {
         | ReedlineEvent::MenuPageNext
         | ReedlineEvent::MenuPagePrevious
         | ReedlineEvent::ExecuteHostCommand(_)
-        | ReedlineEvent::SwitchMode(_) => false,
+        | ReedlineEvent::SwitchMode(_)
+        | ReedlineEvent::ClearScreen
+        | ReedlineEvent::ClearScrollback
+        | ReedlineEvent::SearchHistory => false,
+    }
+}
+
+/// What jake does for one of nushell's own menus: its completion menu for
+/// the completion menus, history search for `history_menu`, and command
+/// search for `help_menu`.
+fn menu_request(name: &str) -> Option<Request> {
+    match name {
+        "completion_menu" | "ide_completion_menu" => Some(Request::Complete),
+        "history_menu" => Some(Request::SearchHistory),
+        "help_menu" => Some(Request::SearchCommands),
+        _ => None,
     }
 }
 
 impl Modal {
-    /// A keymap of `kind` in the state a new prompt starts in.
-    pub(super) fn new(kind: Kind) -> Self {
-        let parser = parser(kind);
+    /// `keymap` in the state a new prompt starts in.
+    pub(super) fn new(keymap: Rc<Keymap>) -> Self {
+        let parser = keymap.parser();
         let mirrored = Arc::new(Mutex::new(parser.edit_mode()));
         let line = Reedline::create().with_edit_mode(Box::new(Mirror(mirrored.clone())));
         Self {
-            kind,
+            keymap,
             parser,
             line,
             mirrored,
@@ -198,7 +212,12 @@ impl Modal {
 
     /// Which keymap it is.
     pub(super) fn kind(&self) -> Kind {
-        self.kind
+        self.keymap.kind()
+    }
+
+    /// The tables it reads keys with.
+    pub(super) fn keymap(&self) -> &Keymap {
+        &self.keymap
     }
 
     /// The state it is in.
@@ -219,7 +238,7 @@ impl Modal {
     /// Goes back to the state a new prompt starts in, keeping the cut
     /// buffer, as `nu` does after each pipeline.
     pub(super) fn reset(&mut self) {
-        self.parser = parser(self.kind);
+        self.parser = self.keymap.parser();
         self.mirror();
     }
 
@@ -227,12 +246,28 @@ impl Modal {
         *self.mirrored.lock().unwrap_or_else(PoisonError::into_inner) = self.parser.edit_mode();
     }
 
-    /// Whether the keymap reads a key. In insert state only Esc and keys
-    /// with ctrl or alt are the keymap's; the editor types the rest itself.
+    /// Whether the config binds a key differently from nushell's defaults
+    /// in the state the keymap is in, so it goes to the keymap before
+    /// jake's own keys.
+    pub(super) fn configured(&self, code: KeyCode, modifiers: KeyModifiers) -> bool {
+        self.keymap.changed(self.state(), code, modifiers)
+    }
+
+    /// Whether the keymap reads a key: one the config binds, and in vi and
+    /// helix any key outside insert state. In insert state only Esc and
+    /// keys with ctrl or alt are vi's and helix's; the editor types the
+    /// rest itself, and in emacs it does everything the config doesn't
+    /// bind.
     pub(super) fn wants(&self, code: KeyCode, modifiers: KeyModifiers) -> bool {
-        self.state() != ModalState::Insert
-            || code == KeyCode::Esc
-            || modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        self.configured(code, modifiers)
+            || match self.kind() {
+                Kind::Emacs => false,
+                Kind::Vi | Kind::Helix => {
+                    self.state() != ModalState::Insert
+                        || code == KeyCode::Esc
+                        || modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                }
+            }
     }
 
     /// Reads a key.
@@ -305,17 +340,32 @@ impl Modal {
                 EditCommand::InsertString(buffer.text.clone()),
             ]);
         }
-        self.line.run_edit_commands(&[EditCommand::MoveToPosition {
-            position: buffer.caret,
-            select: false,
-        }]);
+        // In emacs the editor's own selection is the line editor's, for a
+        // binding such as `cutselection`. vi and helix keep theirs.
+        let anchor = match (&buffer.selection, self.kind()) {
+            (Some(selection), Kind::Emacs) if selection.start == buffer.caret => selection.end,
+            (Some(selection), Kind::Emacs) => selection.start,
+            (Some(_) | None, Kind::Emacs | Kind::Vi | Kind::Helix) => buffer.caret,
+        };
+        self.line.run_edit_commands(&[
+            EditCommand::MoveToPosition {
+                position: anchor,
+                select: false,
+            },
+            EditCommand::MoveToPosition {
+                position: buffer.caret,
+                select: anchor != buffer.caret,
+            },
+        ]);
     }
 
     /// What the line editor holds now.
     fn buffer(&self) -> Buffer {
-        let selection = match self.state() {
-            ModalState::Visual => self.line.current_selection().map(|(start, end)| start..end),
-            ModalState::Insert | ModalState::Normal => None,
+        let selection = match (self.state(), self.kind()) {
+            (ModalState::Visual, _) | (_, Kind::Emacs) => {
+                self.line.current_selection().map(|(start, end)| start..end)
+            }
+            (ModalState::Insert | ModalState::Normal, Kind::Vi | Kind::Helix) => None,
         };
         Buffer {
             text: self.line.current_buffer_contents().to_string(),
@@ -361,6 +411,11 @@ impl Modal {
                 let mut applied = false;
                 for event in events {
                     applied |= self.run(event, context, out);
+                    // A host command ends the line in reedline, so nothing
+                    // after it runs.
+                    if matches!(out.last(), Some(Request::HostCommand(_))) {
+                        break;
+                    }
                 }
                 applied
             }
@@ -391,10 +446,18 @@ impl Modal {
             ReedlineEvent::Right => self.edit(EditCommand::MoveRight { select: false }),
             ReedlineEvent::ToStart => self.edit(EditCommand::MoveToStart { select: false }),
             ReedlineEvent::ToEnd => self.edit(EditCommand::MoveToEnd { select: false }),
-            ReedlineEvent::Menu(name) => {
-                (name == "completion_menu" || name == "ide_completion_menu")
-                    && ask(out, Request::Complete)
+            ReedlineEvent::Menu(name) => match menu_request(&name) {
+                // Another menu doesn't open over an open one, as in
+                // reedline, so an `until` goes on to `menunext`.
+                Some(_) if context.menu_open => false,
+                Some(request) => ask(out, request),
+                None => false,
+            },
+            ReedlineEvent::ExecuteHostCommand(command) => ask(out, Request::HostCommand(command)),
+            ReedlineEvent::ClearScreen | ReedlineEvent::ClearScrollback => {
+                ask(out, Request::ClearTranscript)
             }
+            ReedlineEvent::SearchHistory => ask(out, Request::SearchHistory),
             ReedlineEvent::MenuNext
             | ReedlineEvent::MenuDown
             | ReedlineEvent::MenuRight
@@ -415,14 +478,10 @@ impl Modal {
             | ReedlineEvent::HistoryHintWordComplete
             | ReedlineEvent::CtrlD
             | ReedlineEvent::CtrlC
-            | ReedlineEvent::ClearScreen
-            | ReedlineEvent::ClearScrollback
             | ReedlineEvent::Mouse { .. }
             | ReedlineEvent::Resize(..)
             | ReedlineEvent::FirstHistory
             | ReedlineEvent::LeaveHistory
-            | ReedlineEvent::SearchHistory
-            | ReedlineEvent::ExecuteHostCommand(_)
             | ReedlineEvent::OpenEditor => false,
         }
     }
@@ -514,6 +573,7 @@ pub(super) fn reedline_key(keystroke: &Keystroke) -> Option<(KeyCode, KeyModifie
         "pageup" => KeyCode::PageUp,
         "pagedown" => KeyCode::PageDown,
         "space" => KeyCode::Char(' '),
+        key if function_key(key).is_some() => KeyCode::F(function_key(key)?),
         key => {
             // With ctrl or alt the key's own letter names it: alt-s types
             // `ß` on a Mac, but reedline binds `alt-s`.
@@ -535,23 +595,25 @@ pub(super) fn reedline_key(keystroke: &Keystroke) -> Option<(KeyCode, KeyModifie
     Some((code, modifiers))
 }
 
+/// The number of a function key GPUI names, such as 5 for `f5`.
+fn function_key(key: &str) -> Option<u8> {
+    key.strip_prefix('f')?
+        .parse()
+        .ok()
+        .filter(|number| (1..=35).contains(number))
+}
+
 /// Asks the editor for `request`, which always applies.
 fn ask(out: &mut Vec<Request>, request: Request) -> bool {
     out.push(request);
     true
 }
 
-/// A new parser of `kind`, with reedline's default keys.
-fn parser(kind: Kind) -> Box<dyn EditMode> {
-    match kind {
-        Kind::Vi => Box::<Vi>::default(),
-        Kind::Helix => Box::<Helix>::default(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::keymap::testing::{binding, host_command, keymap};
     use super::*;
+    use nu_protocol::{EditBindings, Value, record};
 
     /// Presses `keys`, each a character or `<esc>`, from `buffer`, the way
     /// the editor would, and returns the text, caret and what was asked.
@@ -598,7 +660,7 @@ mod tests {
 
     #[test]
     fn insert_state_leaves_typing_to_the_editor() {
-        let mut modal = Modal::new(Kind::Vi);
+        let mut modal = Modal::new(keymap(EditBindings::Vi, Vec::new()));
         let mut text = buffer("", 0);
 
         press(&mut modal, &mut text, "ls");
@@ -609,7 +671,7 @@ mod tests {
 
     #[test]
     fn escape_steps_back_onto_the_last_character() {
-        let mut modal = Modal::new(Kind::Vi);
+        let mut modal = Modal::new(keymap(EditBindings::Vi, Vec::new()));
         let mut text = buffer("ls -la", 6);
 
         press(&mut modal, &mut text, "<esc>");
@@ -620,7 +682,7 @@ mod tests {
 
     #[test]
     fn normal_state_motions_and_operators_edit_as_vi_does() {
-        let mut modal = Modal::new(Kind::Vi);
+        let mut modal = Modal::new(keymap(EditBindings::Vi, Vec::new()));
         let mut text = buffer("open orders.nuon | first 3", 26);
 
         press(&mut modal, &mut text, "<esc>0dw");
@@ -636,7 +698,7 @@ mod tests {
 
     #[test]
     fn the_cut_buffer_outlives_a_reload() {
-        let mut modal = Modal::new(Kind::Vi);
+        let mut modal = Modal::new(keymap(EditBindings::Vi, Vec::new()));
         let mut text = buffer("ls", 2);
         press(&mut modal, &mut text, "<esc>0dw");
         assert_eq!(text.text, "");
@@ -650,7 +712,7 @@ mod tests {
 
     #[test]
     fn undo_and_submit_are_the_editors() {
-        let mut modal = Modal::new(Kind::Vi);
+        let mut modal = Modal::new(keymap(EditBindings::Vi, Vec::new()));
         let mut text = buffer("ls", 2);
 
         let requests = press(&mut modal, &mut text, "<esc>u");
@@ -668,7 +730,7 @@ mod tests {
 
     #[test]
     fn k_walks_history_from_the_first_line_only() {
-        let mut modal = Modal::new(Kind::Vi);
+        let mut modal = Modal::new(keymap(EditBindings::Vi, Vec::new()));
         let mut text = buffer("ls\n| length", 11);
         press(&mut modal, &mut text, "<esc>");
 
@@ -681,7 +743,7 @@ mod tests {
 
     #[test]
     fn visual_state_selects_what_the_motion_covers() {
-        let mut modal = Modal::new(Kind::Vi);
+        let mut modal = Modal::new(keymap(EditBindings::Vi, Vec::new()));
         let mut text = buffer("abc def", 7);
         press(&mut modal, &mut text, "<esc>0vl");
 
@@ -695,7 +757,7 @@ mod tests {
 
     #[test]
     fn ctrl_c_is_left_for_jake() {
-        let mut modal = Modal::new(Kind::Vi);
+        let mut modal = Modal::new(keymap(EditBindings::Vi, Vec::new()));
         let text = buffer("ls", 2);
 
         let outcome = modal.key(
@@ -710,7 +772,7 @@ mod tests {
 
     #[test]
     fn reset_returns_to_insert_state() {
-        let mut modal = Modal::new(Kind::Vi);
+        let mut modal = Modal::new(keymap(EditBindings::Vi, Vec::new()));
         let mut text = buffer("ls", 2);
         press(&mut modal, &mut text, "<esc>");
 
@@ -740,7 +802,8 @@ mod tests {
         );
         assert_eq!(key("space"), Some((KeyCode::Char(' '), KeyModifiers::NONE)));
         assert_eq!(key("cmd-z"), None);
-        assert_eq!(key("f5"), None);
+        assert_eq!(key("f5"), Some((KeyCode::F(5), KeyModifiers::NONE)));
+        assert_eq!(key("f"), Some((KeyCode::Char('f'), KeyModifiers::NONE)));
         let shifted = Keystroke {
             key_char: Some("A".into()),
             ..Keystroke::parse("shift-a").expect("a keystroke")
@@ -751,16 +814,149 @@ mod tests {
         );
     }
 
+    /// Reads one key with the editor's menu open or closed.
+    fn key_with(
+        modal: &mut Modal,
+        buffer: &Buffer,
+        key: (KeyCode, KeyModifiers),
+        menu_open: bool,
+    ) -> Outcome {
+        let context = Context {
+            menu_open,
+            hint: false,
+        };
+        modal.key(key.0, key.1, buffer, context)
+    }
+
     #[test]
-    fn edit_mode_picks_the_keymap() {
-        assert_eq!(Kind::of(&EditBindings::Vi), Some(Kind::Vi));
-        assert_eq!(Kind::of(&EditBindings::Helix), Some(Kind::Helix));
-        assert_eq!(Kind::of(&EditBindings::Emacs), None);
+    fn emacs_leaves_keys_the_config_does_not_bind_to_the_editor() {
+        let mut modal = Modal::new(keymap(EditBindings::Emacs, Vec::new()));
+
+        assert!(!modal.wants(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert!(!modal.wants(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(modal.state(), ModalState::Insert);
+        assert_eq!(
+            key_with(
+                &mut modal,
+                &buffer("ls", 2),
+                (KeyCode::Esc, KeyModifiers::NONE),
+                false
+            ),
+            Outcome::default()
+        );
+    }
+
+    #[test]
+    fn an_until_goes_on_to_menunext_while_a_menu_is_open() {
+        let tab = binding(
+            "none",
+            "tab",
+            "emacs",
+            Value::test_record(record! {
+                "until" => Value::test_list(vec![
+                    Value::test_record(record! {
+                        "send" => Value::test_string("menu"),
+                        "name" => Value::test_string("ide_completion_menu"),
+                    }),
+                    Value::test_record(record! { "send" => Value::test_string("menunext") }),
+                ]),
+            }),
+        );
+        let mut modal = Modal::new(keymap(EditBindings::Emacs, vec![tab]));
+        let line = buffer("ls", 2);
+
+        let closed = key_with(&mut modal, &line, (KeyCode::Tab, KeyModifiers::NONE), false);
+        let open = key_with(&mut modal, &line, (KeyCode::Tab, KeyModifiers::NONE), true);
+
+        assert_eq!(closed.requests, vec![Request::Complete]);
+        assert_eq!(open.requests, vec![Request::MenuNext]);
+        assert!(closed.consumed && open.consumed);
+    }
+
+    #[test]
+    fn a_host_command_runs_after_the_edits_before_it_and_ends_the_key() {
+        let sudo = binding(
+            "alt",
+            "char_s",
+            "emacs",
+            Value::test_list(vec![
+                Value::test_record(record! { "edit" => Value::test_string("movetostart") }),
+                host_command("commandline edit --insert 'sudo '"),
+                Value::test_record(record! {
+                    "edit" => Value::test_string("insertchar"),
+                    "value" => Value::test_string("x"),
+                }),
+            ]),
+        );
+        let mut modal = Modal::new(keymap(EditBindings::Emacs, vec![sudo]));
+
+        let outcome = key_with(
+            &mut modal,
+            &buffer("ls", 2),
+            (KeyCode::Char('s'), KeyModifiers::ALT),
+            false,
+        );
+
+        assert_eq!(outcome.buffer, Some(buffer("ls", 0)));
+        assert_eq!(
+            outcome.requests,
+            vec![Request::HostCommand(
+                "commandline edit --insert 'sudo '".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn emacs_cuts_the_editors_selection_for_the_configs_key() {
+        let cut = binding(
+            "control_shift",
+            "char_x",
+            "emacs",
+            Value::test_record(record! { "edit" => Value::test_string("cutselection") }),
+        );
+        let mut modal = Modal::new(keymap(EditBindings::Emacs, vec![cut]));
+        let selected = Buffer {
+            text: "ls -l".into(),
+            caret: 2,
+            selection: Some(0..2),
+        };
+
+        let outcome = key_with(
+            &mut modal,
+            &selected,
+            (
+                KeyCode::Char('x'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            ),
+            false,
+        );
+
+        assert_eq!(outcome.buffer, Some(buffer(" -l", 0)));
+    }
+
+    #[test]
+    fn a_vi_binding_from_the_config_runs_in_normal_state() {
+        let reload = binding("none", "f5", "vi_normal", host_command("source"));
+        let mut modal = Modal::new(keymap(EditBindings::Vi, vec![reload]));
+        let mut text = buffer("ls", 2);
+        press(&mut modal, &mut text, "<esc>");
+
+        let outcome = key_with(
+            &mut modal,
+            &text,
+            (KeyCode::F(5), KeyModifiers::NONE),
+            false,
+        );
+
+        assert_eq!(
+            outcome.requests,
+            vec![Request::HostCommand("source".into())]
+        );
     }
 
     #[test]
     fn helix_starts_in_insert_and_escapes_to_normal() {
-        let mut modal = Modal::new(Kind::Helix);
+        let mut modal = Modal::new(keymap(EditBindings::Helix, Vec::new()));
         let mut text = buffer("ls", 2);
 
         press(&mut modal, &mut text, "<esc>");

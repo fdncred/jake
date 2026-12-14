@@ -150,7 +150,7 @@ impl Session {
     /// Runs one Entry as typing it at the prompt does.
     #[cfg(test)]
     pub(crate) fn run_entry(&mut self, entry: EntryId, source: &str) {
-        self.evaluate(entry, source, true);
+        self.evaluate(entry, source, true, None);
     }
 
     /// Makes a kept Session the Session again and draws the prompt for it.
@@ -182,7 +182,16 @@ impl Session {
     /// * `source` - The pipeline text.
     /// * `history` - Whether it joins the history, which an Entry run again
     ///   in its place does not.
-    pub(super) fn evaluate(&mut self, entry: EntryId, source: &str, history: bool) {
+    /// * `handed` - The prompt's text and caret for `commandline`, when a
+    ///   keybinding runs `source` as a host command. `None` hands an empty
+    ///   line, as `nu` does for a line typed at its prompt.
+    pub(super) fn evaluate(
+        &mut self,
+        entry: EntryId,
+        source: &str,
+        history: bool,
+        handed: Option<&Commandline>,
+    ) {
         self.bridge.set_entry(entry);
         self.result = None;
         self.apply_trash();
@@ -197,7 +206,13 @@ impl Session {
         {
             self.report(&err);
         }
-        self.empty_commandline();
+        let empty = Commandline {
+            text: String::new(),
+            caret: 0,
+            accept: false,
+        };
+        let handed = handed.unwrap_or(&empty);
+        self.hand_commandline(handed);
 
         let started = Instant::now();
         self.engine_state.capture_repl_last_result = true;
@@ -245,7 +260,7 @@ impl Session {
         }
         self.engine_state.reset_signals();
         let prompt = self.prepare_prompt();
-        let commandline = self.take_commandline();
+        let commandline = self.take_commandline(handed);
 
         let exit_code = self
             .stack
@@ -271,30 +286,31 @@ impl Session {
         self.send_newer_prompt(&prompt);
     }
 
-    /// Empties the line `commandline` reads, as `nu` finds it while running
-    /// a typed line: its line editor clears on Enter.
-    fn empty_commandline(&self) {
+    /// Puts `handed` in the line `commandline` reads. `nu` hands a typed
+    /// line an empty one, since its line editor clears on Enter, and a host
+    /// command the prompt as it stands.
+    fn hand_commandline(&self, handed: &Commandline) {
         // A lock poisoned by a command that panicked holding it is left as
         // it is: nothing jake does here needs it.
         if let Ok(mut repl) = self.engine_state.repl_state.lock() {
-            repl.buffer.clear();
-            repl.cursor_pos = 0;
+            repl.buffer.clone_from(&handed.text);
+            repl.cursor_pos = handed.caret;
             repl.selection = None;
             repl.accept = false;
         }
     }
 
     /// What `commandline edit` and its kin, run by the Entry or the hooks
-    /// that drew the next prompt, put in the line
-    /// [`Self::empty_commandline`] emptied, which this empties again.
+    /// that drew the next prompt, made of the line `handed` was. Empties
+    /// the line, as `nu` does before its next prompt.
     ///
     /// # Returns
     ///
-    /// `None` when they left it empty, with the caret at its start.
-    fn take_commandline(&self) -> Option<Commandline> {
+    /// `None` when they left `handed` as it was.
+    fn take_commandline(&self, handed: &Commandline) -> Option<Commandline> {
         let mut repl = self.engine_state.repl_state.lock().ok()?;
-        let changed = !repl.buffer.is_empty()
-            || repl.cursor_pos != 0
+        let changed = repl.buffer != handed.text
+            || repl.cursor_pos != handed.caret
             || repl.selection.is_some()
             || repl.accept;
         let commandline = changed.then(|| Commandline {
@@ -302,8 +318,10 @@ impl Session {
             caret: repl.cursor_pos,
             accept: repl.accept,
         });
-        drop(repl);
-        self.empty_commandline();
+        repl.buffer.clear();
+        repl.cursor_pos = 0;
+        repl.selection = None;
+        repl.accept = false;
         commandline
     }
 
@@ -1008,6 +1026,67 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_host_command_reads_and_changes_the_prompts_line() {
+        let (mut session, receiver) = session();
+        let handed = Commandline {
+            text: "ls".into(),
+            caret: 2,
+            accept: false,
+        };
+
+        session.evaluate(
+            EntryId(1),
+            "$env.SEEN = (commandline); commandline edit --insert ' -a'",
+            false,
+            Some(&handed),
+        );
+        let events = events(&receiver);
+
+        assert_eq!(
+            finished(&events).commandline,
+            Some(Commandline {
+                text: "ls -a".into(),
+                caret: 5,
+                accept: false,
+            })
+        );
+        assert_eq!(
+            session
+                .stack
+                .get_env_var(&session.engine_state, "SEEN")
+                .and_then(|seen| seen.as_str().ok()),
+            Some("ls")
+        );
+    }
+
+    #[test]
+    fn a_host_command_that_leaves_the_line_changes_nothing_and_one_that_clears_it_does() {
+        let (mut session, receiver) = session();
+        let handed = Commandline {
+            text: "ls".into(),
+            caret: 1,
+            accept: false,
+        };
+        let mut run = |source: &str| {
+            session.evaluate(EntryId(1), source, false, Some(&handed));
+            finished(&events(&receiver)).commandline.clone()
+        };
+
+        let untouched = run("1 + 1");
+        let cleared = run("commandline edit --replace ''");
+
+        assert_eq!(untouched, None);
+        assert_eq!(
+            cleared,
+            Some(Commandline {
+                text: String::new(),
+                caret: 0,
+                accept: false,
+            })
+        );
+    }
+
+    #[test]
     fn commandline_edit_leaves_its_line_for_the_next_prompt() {
         let (mut session, receiver) = session();
         let mut run = |source: &str| {
@@ -1420,8 +1499,8 @@ pub(super) mod tests {
         session.run_entry(EntryId(2), "$x * 10");
         let _ = events(&receiver);
 
-        session.evaluate(EntryId(1), "let x = 5", false);
-        session.evaluate(EntryId(2), "$x * 10", false);
+        session.evaluate(EntryId(1), "let x = 5", false, None);
+        session.evaluate(EntryId(2), "$x * 10", false, None);
 
         let events = events(&receiver);
         let texts: Vec<(EntryId, String)> = events

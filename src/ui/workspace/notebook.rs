@@ -424,7 +424,11 @@ impl Workspace {
                 PromptEvent::Changed => this.remeasure(entry),
                 PromptEvent::Focused => this.editing_has_caret(true),
                 PromptEvent::Cancel => this.stop_editing(window, cx),
-                PromptEvent::ModeChanged => {}
+                // An Entry edited in place keeps the plain keys, so no
+                // keybinding of the config's runs here.
+                PromptEvent::ModeChanged
+                | PromptEvent::HostCommand { .. }
+                | PromptEvent::KeymapError(_) => {}
             },
         );
         // The list drops what scrolls out of sight, and the keyboard with

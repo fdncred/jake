@@ -1,6 +1,7 @@
 //! The main view: toolbar, transcript, prompt editor and status bar, and the
 //! loop that turns engine events into Entries.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -183,6 +184,18 @@ enum EntryKind {
 }
 
 /// An engine thread a workspace takes over.
+/// A keybinding's host command, which has no Entry until it prints
+/// something, as `nu` shows a host command only by what it prints.
+struct HostCommand {
+    /// The command, which its Entry shows.
+    source: String,
+    /// The prompt's text and caret it ran with.
+    handed: Commandline,
+    /// The prompt and Session it ran from, for its Entry.
+    prompt: Prompt,
+    snapshot: Option<Snapshot>,
+}
+
 struct Started {
     engine: EngineHandle,
     events: async_channel::Receiver<EngineEvent>,
@@ -408,6 +421,8 @@ pub struct Workspace {
     nu_version: SharedString,
     phase: Phase,
     next_entry: u64,
+    /// Host commands queued or running, by the id their Entry would have.
+    host_commands: HashMap<EntryId, HostCommand>,
     selected_table: Option<Entity<TableView>>,
     ticker: Option<Task<()>>,
     /// The terminal grid the viewport holds, as (columns, rows).
@@ -511,17 +526,28 @@ impl Workspace {
         let list = ListState::new(0, ListAlignment::Top, px(1200.));
         list.set_follow_mode(FollowMode::Tail);
         let subscriptions = vec![
-            cx.subscribe(&editor, |this, _, event: &PromptEvent, cx| match event {
-                PromptEvent::Submit(source) => {
-                    if !this.submit_agent_edit(source, cx) {
-                        this.run(source.clone(), cx);
+            cx.subscribe_in(
+                &editor,
+                window,
+                |this, _, event: &PromptEvent, window, cx| match event {
+                    PromptEvent::Submit(source) => {
+                        if !this.submit_agent_edit(source, cx) {
+                            this.run(source.clone(), cx);
+                        }
                     }
-                }
-                PromptEvent::Changed => this.schedule_analysis(cx),
-                PromptEvent::Focused => this.editing_has_caret(false),
-                PromptEvent::ModeChanged => cx.notify(),
-                PromptEvent::Cancel => {}
-            }),
+                    PromptEvent::Changed => this.schedule_analysis(cx),
+                    PromptEvent::Focused => this.editing_has_caret(false),
+                    PromptEvent::ModeChanged => cx.notify(),
+                    PromptEvent::Cancel => {}
+                    PromptEvent::HostCommand {
+                        command,
+                        commandline,
+                    } => this.run_host_command(command, commandline.clone(), cx),
+                    PromptEvent::KeymapError(message) => {
+                        window.push_notification(Notification::error(message.clone()), cx);
+                    }
+                },
+            ),
             cx.observe_window_appearance(window, |this, window, cx| {
                 if this.settings.theme == ThemeChoice::System {
                     this.apply_look(window, cx);
@@ -542,6 +568,7 @@ impl Workspace {
             nu_version: SharedString::default(),
             phase: Phase::Booting,
             next_entry: 1,
+            host_commands: HashMap::new(),
             selected_table: None,
             ticker: None,
             grid: (0, 0),
@@ -673,14 +700,18 @@ impl Workspace {
             } => self.add_ask(entry, block, *question, reply, window, cx),
             EngineEvent::Finished(finished) => {
                 let (entry, status) = (finished.entry, finished.status);
+                let host = self.host_commands.remove(&entry);
                 self.close_asks(entry, window, cx);
-                self.on_finished(*finished, cx);
+                self.on_finished(*finished, host.as_ref().map(|host| &host.handed), cx);
                 self.refresh_panels(cx);
-                // Sent from here, where the Session it finished on is known
-                // and nothing is idle in between.
-                self.after_rerun(entry, status, cx);
-                self.after_agent_entry(entry, cx);
-                self.check_exercises(entry, status, cx);
+                // A keybinding's command is no rerun, agent call or answer.
+                if host.is_none() {
+                    // Sent from here, where the Session it finished on is
+                    // known and nothing is idle in between.
+                    self.after_rerun(entry, status, cx);
+                    self.after_agent_entry(entry, cx);
+                    self.check_exercises(entry, status, cx);
+                }
             }
             EngineEvent::Prompt(prompt) => {
                 self.prompt = *prompt;
@@ -710,11 +741,27 @@ impl Workspace {
         self.next_agent_call(cx);
     }
 
-    fn on_finished(&mut self, finished: Finished, cx: &mut Context<Self>) {
+    /// Brings an Entry, and the prompt, up to date with how it finished.
+    ///
+    /// # Arguments
+    ///
+    /// * `finished` - How it finished.
+    /// * `handed` - The prompt's line a keybinding's host command ran with.
+    ///   The line it leaves goes in the prompt only if the prompt still
+    ///   holds that, so typing while the command waited isn't lost.
+    /// * `cx` - The view's context.
+    fn on_finished(
+        &mut self,
+        finished: Finished,
+        handed: Option<&Commandline>,
+        cx: &mut Context<Self>,
+    ) {
         self.editor.update(cx, |editor, _| {
             editor.finish_history(finished.entry, finished.exit_code)
         });
-        if let Some(commandline) = finished.commandline.clone() {
+        if let Some(commandline) = finished.commandline.clone()
+            && handed.is_none_or(|handed| self.editor.read(cx).text(cx) == handed.text)
+        {
             self.take_commandline(commandline, cx);
         }
         if let Some(index) = self.position(finished.entry) {
@@ -933,6 +980,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A host command's Entry appears with the first Block that shows
+        // something. Hooks that only print terminal escapes, such as a
+        // title, leave text with nothing in it.
+        if self.host_commands.contains_key(&entry) {
+            if self.position(entry).is_none() && shows_nothing(&block.body) {
+                return;
+            }
+            self.start_ticker(cx);
+        }
         let index = self.entry_index(entry);
         let Block { id, body, value } = block;
         let view = match body {
@@ -986,6 +1042,21 @@ impl Workspace {
     /// `clear`.
     fn entry_index(&mut self, entry: EntryId) -> usize {
         if let Some(index) = self.position(entry) {
+            return index;
+        }
+        if let Some(host) = self.host_commands.get(&entry) {
+            // Entries a host command waited behind are shown already, so it
+            // goes in at its place by id.
+            let index = self.entries.partition_point(|shown| shown.id < entry);
+            let mut shown = Entry::new(
+                entry,
+                Vec::new(),
+                host.source.clone().into(),
+                EntryState::Running(Instant::now()),
+            );
+            shown.start(host.prompt.clone(), host.snapshot.clone());
+            self.entries.insert(index, shown);
+            self.list.splice(index..index, 1);
             return index;
         }
         self.entries.insert(
@@ -2005,6 +2076,26 @@ impl Workspace {
         self.start_ticker(cx);
         cx.notify();
         Some(id)
+    }
+
+    /// Runs a keybinding's `executehostcommand`, as `nu` runs one: kept out
+    /// of history, with the prompt's text and caret in `commandline`. Its
+    /// Entry appears only if it prints something or fails.
+    fn run_host_command(&mut self, command: &str, handed: Commandline, cx: &mut Context<Self>) {
+        let id = EntryId(self.next_entry);
+        self.next_entry += 1;
+        self.engine
+            .eval_host_command(id, command.to_string(), handed.clone());
+        self.host_commands.insert(
+            id,
+            HostCommand {
+                source: command.to_string(),
+                handed,
+                prompt: self.prompt.clone(),
+                snapshot: self.snapshot.clone(),
+            },
+        );
+        cx.notify();
     }
 
     /// Adds an Entry with no Blocks yet at the end of the Transcript.
@@ -3528,6 +3619,18 @@ fn view_id(view: &BlockView, cx: &App) -> Option<BlockId> {
     }
 }
 
+/// Whether `body` is text with nothing to read in it, which an Entry of
+/// its own would show as an empty space.
+fn shows_nothing(body: &Body) -> bool {
+    match body {
+        Body::Text(lines) => lines
+            .iter()
+            .all(|line| line.iter().all(|span| span.text.trim().is_empty())),
+        Body::Table(_) | Body::Markdown(_) | Body::Error(_) | Body::Terminal(_) | Body::Note(_) => {
+            false
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -42,11 +42,15 @@ pub(crate) const ENGINE_STACK_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Debug)]
 pub(crate) enum Request {
     /// Run one pipeline: a submitted one, kept as history, or an Entry's
-    /// run again, which is not.
+    /// run again or a keybinding's host command, which are not.
     Eval {
         entry: EntryId,
         source: String,
         history: bool,
+        /// The prompt's text and caret for `commandline`, for a host
+        /// command; `None` for a pipeline run from the prompt, which
+        /// `commandline` reads as empty.
+        commandline: Option<Commandline>,
     },
     /// Make a Session kept from before the Session again.
     Restore(Snapshot),
@@ -137,8 +141,9 @@ pub struct Finished {
     pub commandline: Option<Commandline>,
 }
 
-/// The line `commandline` commands leave for the next prompt, as `nu`
-/// puts it in its line editor.
+/// The prompt's line as `commandline` reads it while a keybinding's host
+/// command runs, and as `commandline` commands leave it for the next
+/// prompt, which `nu` puts in its line editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commandline {
     /// The text.
@@ -441,6 +446,7 @@ impl EngineHandle {
             entry,
             source: source.into(),
             history: true,
+            commandline: None,
         });
     }
 
@@ -457,6 +463,26 @@ impl EngineHandle {
             entry,
             source: source.into(),
             history: false,
+            commandline: None,
+        });
+    }
+
+    /// Queues a keybinding's `executehostcommand`, which runs as `nu` runs
+    /// one: like a pipeline, but kept out of history, and with the prompt's
+    /// text and caret in `commandline`.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - The id the UI gave the command, whose Entry it adds only
+    ///   if the command prints something.
+    /// * `command` - The command.
+    /// * `commandline` - The prompt's text and caret.
+    pub fn eval_host_command(&self, entry: EntryId, command: String, commandline: Commandline) {
+        let _ = self.requests.send(Request::Eval {
+            entry,
+            source: command,
+            history: false,
+            commandline: Some(commandline),
         });
     }
 
@@ -628,7 +654,8 @@ fn start_thread(
                         entry,
                         source,
                         history,
-                    } => session.evaluate(entry, &source, history),
+                        commandline,
+                    } => session.evaluate(entry, &source, history, commandline.as_ref()),
                     Request::Restore(snapshot) => session.restore(&snapshot),
                     Request::Shutdown => break,
                 }

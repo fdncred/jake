@@ -22,10 +22,11 @@ use gpui::component::Sizable as _;
 use gpui::component::input::Editor;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, AppContext as _, AvailableSpace, Context, Empty, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Task,
-    UnderlineStyle, Window, anchored, canvas, div, point, px, size,
+    Anchor, AnyElement, AppContext as _, AvailableSpace, Context, Empty, Entity,
+    EntityInputHandler as _, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, KeystrokeEvent, MouseButton,
+    ParentElement, Render, SharedString, Styled, Subscription, Task, UnderlineStyle, Window,
+    anchored, canvas, div, point, px, size,
 };
 use lsp_types::{
     CompletionContext, CompletionResponse, InlineCompletionContext, InlineCompletionItem,
@@ -34,16 +35,18 @@ use lsp_types::{
 use nu_cli::{CompletionEngine, NuHighlighter, NuValidator};
 use nu_engine::ClosureEvalOnce;
 use nu_protocol::engine::{Closure, Stack};
-use nu_protocol::{PipelineData, Value, record};
+use nu_protocol::{Config, PipelineData, Value, record};
 use reedline::{Highlighter as _, Suggestion, ValidationResult, Validator as _};
 
+mod keymap;
 mod modal;
 mod scrub;
 
 pub use modal::ModalState;
 
+use super::actions::{ClearTranscript, SearchCommands, SearchHistory};
 use super::{Look, MonoText as _};
-use crate::engine::Snapshot;
+use crate::engine::{Commandline, Snapshot};
 use crate::help::{Help, SignatureHelp};
 use crate::history::{self, History, Record};
 use crate::model::{EntryId, Line, Span, TextStyle};
@@ -72,6 +75,17 @@ pub enum PromptEvent {
     /// The vi or helix keymap went into another state, or the config
     /// turned one on or off, which changes the prompt's indicator.
     ModeChanged,
+    /// A keybinding sent `executehostcommand`.
+    HostCommand {
+        /// The command.
+        command: String,
+        /// The prompt's text and caret, which `commandline` reads while the
+        /// command runs.
+        commandline: Commandline,
+    },
+    /// `$env.config.keybindings` couldn't be read, so nushell's own keys
+    /// are in use. The message says why.
+    KeymapError(String),
 }
 
 /// The open completion menu.
@@ -107,8 +121,16 @@ pub struct PromptEditor {
     /// Whether the completion menu is open, when no hint is wanted.
     menu_open: Rc<Cell<bool>>,
     menu: Option<CompletionMenu>,
-    /// The vi or helix keymap, when the config asks for one.
+    /// The keymap the config asks for, with its keybindings. `None` while
+    /// editing an Entry in place, which keeps the plain keys.
     modal: Option<modal::Modal>,
+    /// The config the keymap was last built for.
+    keymap_config: Option<Arc<Config>>,
+    /// The keybinding error last reported, so each is reported once.
+    keymap_error: Option<String>,
+    /// Whether the keymap took the key being dispatched before any binding
+    /// saw it.
+    intercepted: bool,
     completing: Option<Task<()>>,
     /// Set to stop the Probe the last completion started for columns.
     probing: Arc<AtomicBool>,
@@ -179,10 +201,17 @@ impl PromptEditor {
             state.lsp_mut().completion_provider = Some(hints);
             state
         });
+        let editor = cx.weak_entity();
         let subscriptions = vec![
             cx.subscribe_in(&state, window, Self::on_input_event),
             // Typing and moving the caret both notify the state.
             cx.observe(&state, |this, _, cx| this.update_help(cx)),
+            // Every window's keys come here first; the editor takes only the
+            // ones the config binds while it has the keyboard.
+            cx.intercept_keystrokes(move |event, window, cx| {
+                // Gone with its window, whose keys no longer matter to it.
+                let _ = editor.update(cx, |editor, cx| editor.intercept(event, window, cx));
+            }),
         ];
         Self {
             state,
@@ -194,6 +223,9 @@ impl PromptEditor {
             menu_open,
             menu: None,
             modal: None,
+            keymap_config: None,
+            keymap_error: None,
+            intercepted: false,
             completing: None,
             probing: Arc::new(AtomicBool::new(false)),
             scrub: None,
@@ -240,18 +272,50 @@ impl PromptEditor {
     pub fn set_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         // An Entry edited in place keeps the plain keys, so Esc still gives
         // the edit up.
-        let kind = match self.in_place {
-            true => None,
-            false => modal::Kind::of(&snapshot.stack.get_config(&snapshot.engine_state).edit_mode),
-        };
-        if self.modal.as_ref().map(modal::Modal::kind) != kind {
-            self.modal = kind.map(modal::Modal::new);
-            cx.emit(PromptEvent::ModeChanged);
+        if !self.in_place {
+            self.update_keymap(snapshot.stack.get_config(&snapshot.engine_state), cx);
         }
         *self.snapshot.borrow_mut() = Some(snapshot);
         // A new definition can change what the text means.
         self.helped = None;
         self.rehighlight(cx);
+    }
+
+    /// Builds the keymap `config` asks for, unless it asks for the keys the
+    /// keymap has, which then keeps its state and cut buffer. A keybinding
+    /// that can't be read is reported once, and nushell's own keys stand in.
+    fn update_keymap(&mut self, config: Arc<Config>, cx: &mut Context<Self>) {
+        if self
+            .keymap_config
+            .as_ref()
+            .is_some_and(|built| Arc::ptr_eq(built, &config))
+        {
+            return;
+        }
+        let keymap = match keymap::Keymap::new(&config) {
+            Ok(keymap) => {
+                self.keymap_error = None;
+                keymap
+            }
+            Err(err) => {
+                let message = keymap::describe(&err);
+                if self.keymap_error.as_ref() != Some(&message) {
+                    cx.emit(PromptEvent::KeymapError(message.clone()));
+                    self.keymap_error = Some(message);
+                }
+                keymap::Keymap::fallback(&config)
+            }
+        };
+        self.keymap_config = Some(config);
+        if self
+            .modal
+            .as_ref()
+            .is_some_and(|modal| modal.keymap().same_as(&keymap))
+        {
+            return;
+        }
+        self.modal = Some(modal::Modal::new(Rc::new(keymap)));
+        cx.emit(PromptEvent::ModeChanged);
     }
 
     /// Works out Signature Help and the parse error for the text and caret,
@@ -341,7 +405,10 @@ impl PromptEditor {
     /// The state the vi or helix keymap is in, or `None` when the config
     /// asks for neither.
     pub fn modal_state(&self) -> Option<ModalState> {
-        self.modal.as_ref().map(modal::Modal::state)
+        self.modal
+            .as_ref()
+            .filter(|modal| modal.kind() != modal::Kind::Emacs)
+            .map(modal::Modal::state)
     }
 
     /// Replaces the text and puts the caret at its end.
@@ -661,7 +728,7 @@ impl PromptEditor {
     /// so cmd-z brings the text back.
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         // In vi and helix Esc leaves insert state, and never clears.
-        if self.modal.is_some() {
+        if self.modal_state().is_some() {
             cx.stop_propagation();
             self.modal_key(KeyCode::Esc, KeyModifiers::NONE, window, cx);
             return;
@@ -711,6 +778,11 @@ impl PromptEditor {
     /// Gives the vi or helix keymap the keys no binding took: letters in
     /// normal state, and chords such as ctrl-w.
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // GPUI still hands the first key listener a key an interceptor
+        // stopped, and the keymap has read this one already.
+        if std::mem::take(&mut self.intercepted) {
+            return;
+        }
         let Some(state) = self.modal_state() else {
             return;
         };
@@ -733,7 +805,34 @@ impl PromptEditor {
         }
     }
 
-    /// Reads a key with the vi or helix keymap and does what it says.
+    /// Gives the keymap a key the config binds, before jake's and the text
+    /// field's own keys see it, while the editor has the keyboard. jake's
+    /// shortcuts, such as ctrl-l, stay jake's, and so does a key typed
+    /// while an input method composes text.
+    fn intercept(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.intercepted = false;
+        let Some((code, modifiers)) = modal::reedline_key(&event.keystroke) else {
+            return;
+        };
+        if !self
+            .modal
+            .as_ref()
+            .is_some_and(|modal| modal.configured(code, modifiers))
+            || !self.state.read(cx).focus_handle(cx).is_focused(window)
+            || jakes_shortcut(event, cx)
+        {
+            return;
+        }
+        let composing = self.state.update(cx, |state, cx| {
+            state.marked_text_range(window, cx).is_some()
+        });
+        if !composing && self.modal_key(code, modifiers, window, cx) {
+            self.intercepted = true;
+            cx.stop_propagation();
+        }
+    }
+
+    /// Reads a key with the keymap and does what it says.
     ///
     /// # Returns
     ///
@@ -774,11 +873,24 @@ impl PromptEditor {
         if !outcome.consumed {
             return false;
         }
+        let changed = outcome.buffer.is_some();
         if let Some(after) = outcome.buffer {
             self.show_modal_buffer(&before, &after, window, cx);
         }
-        for request in outcome.requests {
-            self.modal_request(request, window, cx);
+        if changed && !outcome.requests.is_empty() {
+            // A change of text closes the completion menu once the editor
+            // hears of it, after this key; a menu the key opens comes later.
+            let requests = outcome.requests;
+            cx.defer_in(window, move |this, window, cx| {
+                for request in requests {
+                    this.modal_request(request, window, cx);
+                }
+                cx.notify();
+            });
+        } else {
+            for request in outcome.requests {
+                self.modal_request(request, window, cx);
+            }
         }
         // A command brought back from history leaves the caret past its
         // end, where normal state can't rest it.
@@ -860,6 +972,25 @@ impl PromptEditor {
             }
             modal::Request::AcceptHint { whole } => {
                 self.accept_hint(whole, window, cx);
+            }
+            modal::Request::HostCommand(command) => {
+                let state = self.state.read(cx);
+                let commandline = Commandline {
+                    text: state.value().to_string(),
+                    caret: state.cursor(),
+                    accept: false,
+                };
+                cx.emit(PromptEvent::HostCommand {
+                    command,
+                    commandline,
+                });
+            }
+            modal::Request::SearchHistory => window.dispatch_action(Box::new(SearchHistory), cx),
+            modal::Request::SearchCommands => {
+                window.dispatch_action(Box::new(SearchCommands), cx);
+            }
+            modal::Request::ClearTranscript => {
+                window.dispatch_action(Box::new(ClearTranscript), cx);
             }
         }
     }
@@ -1080,6 +1211,18 @@ fn floating(popup: AnyElement) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
+}
+
+/// Whether jake binds `event`'s key to one of its own actions where it was
+/// pressed, such as ctrl-l to clear the Transcript.
+fn jakes_shortcut(event: &KeystrokeEvent, cx: &gpui::App) -> bool {
+    let keymap = cx.key_bindings();
+    let (bindings, _) = keymap
+        .borrow()
+        .bindings_for_input(std::slice::from_ref(&event.keystroke), &event.context_stack);
+    bindings
+        .iter()
+        .any(|binding| binding.action().name().starts_with("jake::"))
 }
 
 /// The bytes of `before` that `after` replaces, and what replaces them,

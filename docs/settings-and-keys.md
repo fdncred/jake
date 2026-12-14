@@ -180,10 +180,45 @@ helix's select mode uses the visual indicator.
 In normal mode, `k` and `j` walk history from the first or last line, as Up
 and Down do, and `u` undoes through the same history as cmd-z. Esc never
 clears the prompt; in vi, `dd` or `cc` does. Keys that jake binds keep
-jake's meaning in every mode: ctrl-r searches history, Tab completes, and the cmd shortcuts
-and arrows do what the table above says.
+jake's meaning in every mode: ctrl-r searches history, and the cmd shortcuts
+do what the table above says. Tab and the arrows do too, unless your
+keybindings bind them; see [Your keybindings](#your-keybindings).
 
-jake doesn't read `$env.config.keybindings` or `$env.config.menus` yet.
+### Your keybindings
+
+jake reads `$env.config.keybindings` with nushell's own reader, in every
+edit mode. A key your config adds, or binds to something other than
+nushell's default, does what the config says in the Prompt Editor. Keys
+left at nushell's defaults behave as the sections above say. jake's own
+shortcuts, such as ctrl-r, ctrl-l and the cmd keys, win over the config.
+
+A binding's events run as they do in `nu`:
+
+- `edit` events change the line, and `until` moves on to its next event
+  when one can't run. `until [{send: menu name: completion_menu} {send:
+  menunext}]` opens the menu on the first press and moves through it after.
+- `executehostcommand` runs its command on the Session with the prompt's
+  line and caret. `commandline` reads them, and `commandline edit` and
+  `commandline set-cursor` change them, so a key can put `sudo ` in front of
+  the line. The command isn't added to history. It shows in the Transcript
+  only when it prints something or fails. Events after it in a `multiple`
+  don't run.
+- `menu` opens the completion menu for `completion_menu` and
+  `ide_completion_menu`, History Search for `history_menu`, and Search
+  Commands for `help_menu`. `menunext` and `menuprevious` move through the
+  open menu.
+- `searchhistory` opens History Search. `clearscreen` and `clearscrollback`
+  clear the Transcript.
+
+A change to the keybindings takes effect at the next prompt, so a key bound
+to `source` your config picks up a binding you just edited. If nushell can't
+read a binding, a notification says what is wrong, and the Prompt Editor
+uses nushell's default keys until you fix it.
+
+Two things don't work yet. A menu from `$env.config.menus` with a `source`
+closure, such as a commands or variables menu, doesn't open. A binding with
+`event: null`, which removes a default key in `nu`, leaves that key as it
+was.
 
 While a Terminal Block has focus, keys go to its program instead. See
 [Programs in a terminal](terminals.md#while-it-runs).
