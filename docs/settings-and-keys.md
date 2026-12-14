@@ -161,7 +161,7 @@ deletes a word in the Prompt Editor.
 | cmd-shift-g | Open the Pipeline Designer |
 | cmd-shift-p | Search commands |
 | cmd-, | Open the Settings dialog |
-| Esc | Close the completion menu, or else clear the prompt. cmd-z brings the text back. In an Entry you are editing, let the edit go. In vi or helix, leave insert mode instead; see [vi and helix](#vi-and-helix) |
+| Esc | Close the completion menu, in every edit mode and whatever your keybindings bind Esc to. With no menu open, clear the prompt; cmd-z brings the text back. In an Entry you are editing, let the edit go. In vi or helix, leave insert mode instead; see [vi and helix](#vi-and-helix) |
 | cmd-shift-d | Toggle light and dark |
 | cmd-=, cmd--, cmd-0 | Bigger, smaller, actual-size text |
 | cmd-l (ctrl-shift-l off macOS) | Focus the Prompt Editor |
@@ -191,6 +191,8 @@ edit mode. A key your config adds, or binds to something other than
 nushell's default, does what the config says in the Prompt Editor. Keys
 left at nushell's defaults behave as the sections above say. jake's own
 shortcuts, such as ctrl-r, ctrl-l and the cmd keys, win over the config.
+So does Esc while a menu is open: it closes the menu and does nothing else.
+A binding for Esc, such as `{edit: clear}`, runs when no menu is open.
 
 A binding's events run as they do in `nu`:
 

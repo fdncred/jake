@@ -824,10 +824,22 @@ impl PromptEditor {
     /// Gives the keymap a key the config binds, before jake's and the text
     /// field's own keys see it, while the editor has the keyboard. jake's
     /// shortcuts, such as ctrl-l, stay jake's, and so does a key typed
-    /// while an input method composes text.
+    /// while an input method composes text. Esc with a menu open only
+    /// closes the menu.
     fn intercept(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.intercepted = false;
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
+        let key = modal::reedline_key(&event.keystroke);
+        // Esc closes an open menu and does nothing else, whatever the
+        // keymap binds it to, so a binding such as `edit: clear` can neither
+        // keep the menu open nor clear the line under it.
+        if focused && self.menu.is_some() && key == Some((KeyCode::Esc, KeyModifiers::NONE)) {
+            self.menu = None;
+            self.intercepted = true;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if focused
             && let Some(held) = &mut self.held
             && !jakes_shortcut(event, cx)
@@ -837,7 +849,7 @@ impl PromptEditor {
             cx.stop_propagation();
             return;
         }
-        let Some((code, modifiers)) = modal::reedline_key(&event.keystroke) else {
+        let Some((code, modifiers)) = key else {
             return;
         };
         if !focused
