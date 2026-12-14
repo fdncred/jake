@@ -30,6 +30,9 @@ a window beside jake, or [read them here](docs/tutorial.md).
   [conversion](docs/tables.md#converting-a-column) or an
   [edited cell](docs/tables.md#inspecting-a-cell) writes its code the same
   way.
+- A polars [dataframe](docs/tables.md#dataframes) shows its first 100 rows
+  with its size and column types, and the menus, the Pivot Builder and the
+  Join Builder write polars commands for it, so the work runs in polars.
 - The [String Builder](docs/tables.md#working-with-text) writes `str`,
   `split`, `parse` and `detect columns` steps for a column of text, a list
   of strings or a program's output, and shows each step on the first few

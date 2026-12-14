@@ -14,6 +14,8 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 - jake watches its settings file, so a save takes effect in every window at once. That save can be `open settings.json | upsert theme light | save -f settings.json` in the Transcript, or one from an editor. A save that isn't valid JSON leaves the settings as they were, and a notification says what is wrong. See [Settings](https://github.com/fdncred/jake/blob/main/docs/settings-and-keys.md#settings).
 
+- Polars dataframes in the builders. A dataframe shows its first 100 rows, with its size and column types in the footer and its polars type in each column's profile, instead of the first and last ten rows. The right-click menus, Value Checklists, the Pivot Builder and the Join Builder write polars commands for it, such as `polars filter`, `polars group-by` and `polars join`, so the work runs in polars on every row. A lazyframe shows its plan, and **Collect** writes `polars collect`. **Export Result As** saves a dataframe whole with `polars save`. See [Dataframes](https://github.com/fdncred/jake/blob/main/docs/tables.md#dataframes).
+
 ### Changed
 
 - Large results show sooner. jake formats a result's rows on every core, makes one filesize formatter per result instead of looking up the system locale for every cell, reads the clock for "3 hours ago" without looking up the time zone each time, and leaves text with no escapes as it is. Color closures in `color_config` still run once a cell, now on every core. The footer no longer reads every row on every frame to decide whether to offer **Strings**.

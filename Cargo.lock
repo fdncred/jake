@@ -4882,6 +4882,7 @@ dependencies = [
  "similar 3.2.1",
  "sysinfo 0.40.5",
  "thiserror 2.0.21",
+ "typetag",
  "unicode-segmentation",
  "unicode-width 0.2.3",
  "vte 0.15.0",

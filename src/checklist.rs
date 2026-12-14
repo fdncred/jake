@@ -159,18 +159,25 @@ pub fn distinct(items: &[Value], column: Option<&str>) -> Distinct {
 
 /// The `where` that keeps the checked values: `in` the checked ones, or
 /// `not-in` the unchecked ones when those are fewer, so the code stays
-/// short.
+/// short. Values counted from only some of the rows always give `not-in`,
+/// so rows holding a value the count never saw are kept.
 ///
 /// # Arguments
 ///
 /// * `column` - The column, or `None` for a list of plain values.
 /// * `distinct` - The column's values.
 /// * `checked` - Whether each of `distinct.choices` is checked.
+/// * `every_row` - Whether `distinct` was counted from every row.
 ///
 /// # Returns
 ///
 /// `None` when every value is checked, which keeps every row, or none is.
-pub fn among(column: Option<&str>, distinct: &Distinct, checked: &[bool]) -> Option<Refinement> {
+pub fn among(
+    column: Option<&str>,
+    distinct: &Distinct,
+    checked: &[bool],
+    every_row: bool,
+) -> Option<Refinement> {
     let picked = |want: bool| -> Vec<String> {
         distinct
             .choices
@@ -184,7 +191,7 @@ pub fn among(column: Option<&str>, distinct: &Distinct, checked: &[bool]) -> Opt
     if kept.is_empty() || dropped.is_empty() {
         return None;
     }
-    let keep = kept.len() <= dropped.len();
+    let keep = every_row && kept.len() <= dropped.len();
     Some(Refinement::Among {
         column: column.map(str::to_string),
         optional: distinct.missing > 0,
@@ -278,8 +285,8 @@ mod tests {
     fn the_shorter_list_is_written() {
         let found = distinct(&files(), Some("type"));
 
-        let keep_one = among(Some("type"), &found, &[false, true, false]);
-        let drop_one = among(Some("type"), &found, &[true, true, false]);
+        let keep_one = among(Some("type"), &found, &[false, true, false], true);
+        let drop_one = among(Some("type"), &found, &[true, true, false], true);
 
         assert_eq!(
             keep_one,
@@ -294,7 +301,20 @@ mod tests {
             drop_one,
             Some(Refinement::Among { keep: false, ref literals, .. }) if literals == &["symlink"]
         ));
-        assert_eq!(among(Some("type"), &found, &[true; 3]), None);
-        assert_eq!(among(Some("type"), &found, &[false; 3]), None);
+        assert_eq!(among(Some("type"), &found, &[true; 3], true), None);
+        assert_eq!(among(Some("type"), &found, &[false; 3], true), None);
+    }
+
+    #[test]
+    fn values_from_some_rows_drop_only_the_unchecked() {
+        let found = distinct(&files(), Some("type"));
+
+        let keep_one = among(Some("type"), &found, &[false, true, false], false);
+
+        assert!(matches!(
+            keep_one,
+            Some(Refinement::Among { keep: false, ref literals, .. })
+                if literals == &["file", "symlink"]
+        ));
     }
 }

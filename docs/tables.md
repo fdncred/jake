@@ -368,3 +368,59 @@ A list of plain values converts with `each { detect type }` or `into int`.
 `update cells { detect type }` to read every column at once. A value that
 can't be converted, or a row without the column, stops the pipeline with
 an error when it runs.
+
+## Dataframes
+
+A polars dataframe shows its first 100 rows, read with
+`polars into-nu --rows 100`, instead of the first and last ten rows `nu`
+prints. The footer gives its size, as in
+**dataframe · 100000 rows · 4 columns · first 100 shown**. A column's
+profile names its polars type, such as `polars type f64`. When only some
+rows are shown, the profile's counts and the Value Checklist cover those
+rows and say so, and **Chart** is left out. Unchecking a value in that
+checklist drops the rows that hold it, and keeps rows whose values the
+first 100 rows don't hold. Its range starts empty, since the ends of those
+rows aren't the column's.
+
+The menus and builders write polars commands for a dataframe, so the work
+stays in polars and runs on every row:
+
+```nu
+$df | polars sort-by total --reverse [true]
+$df | polars filter ((polars col total) > 1000)
+$df | polars filter ((polars col region) | polars is-in [north south])
+$df | polars get region | polars value-counts | polars sort-by count --reverse [true]
+$df | polars cast i64 qty
+```
+
+**Hide** and **Keep only** write `polars drop` and `polars select`, and
+**Convert to** offers string, int and float, the types `polars cast` makes
+from text. Dropping rows equal to a value keeps the empty cells, as `where`
+does. jake writes `polars is-in [...] | polars expr-not` for it, because
+polars' `!=` drops nulls too. A date is compared as the column's own type,
+with `polars lit 2024-01-01 | polars cast 'datetime<us, *>'`. **Get**,
+**Strings** and **Work on text** have no polars form, so they are left out.
+
+The Pivot Builder writes `polars group-by customer | polars agg [...]`, or
+`polars pivot` when a column is spread across, sorted by the grouped
+columns. It needs a column to group by, and can't count distinct values
+across a column. The Join Builder writes `polars join`, makes the second
+table a dataframe with `polars into-df` when it isn't one, and offers
+**Inner**, **Left** and **Outer**, the joins `polars join` has.
+
+A lazyframe shows its plan, and the footer counts its columns, which polars
+reads from the plan without running it. **Collect** writes `polars collect`
+to run it. The menus write nothing else for a lazyframe.
+
+**File > Export Result As** saves a dataframe whole with `polars save`, as
+Parquet, CSV, Arrow, NDJSON or Avro, from the name's extension. It suggests
+`result.parquet`. Copy As copies the rows shown, and says so when
+those are only the first 100. A Block keeps its dataframe in the plugin's
+memory while its Entry is in the Transcript, so Export can save every row.
+
+jake runs the polars plugin added with `plugin add`, and sends it the
+config as its own Nushell has it. A plugin built from a Nushell whose
+config differs fails with an error such as
+`Plugin failed to decode: missing field ...`. `nu_plugin_polars` 0.117.0
+fails this way with Nushell main, where a config field has moved. A plugin
+built from the same Nushell commit as jake reads the config.

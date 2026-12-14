@@ -112,19 +112,6 @@ impl Join {
         };
         format!("join {flag}{} {keys}", self.right)
     }
-
-    /// What the refinement says it does, such as `Left join on id`.
-    pub fn label(&self) -> String {
-        let keys = if self.left_key == self.right_key {
-            self.left_key.clone()
-        } else {
-            format!("{} = {}", self.left_key, self.right_key)
-        };
-        match self.kind {
-            Kind::Anti => format!("Rows with no match on {keys}"),
-            kind => format!("{} join on {keys}", kind.name()),
-        }
-    }
 }
 
 /// How many rows of each side find a partner on the other, as

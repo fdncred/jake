@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::SharedString;
 use nu_protocol::{FromValue, IntoValue, PipelineMetadata, Value};
 
+use crate::frame::Frame;
+
 /// One submitted pipeline in the transcript.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntryId(pub u64);
@@ -505,6 +507,9 @@ pub struct Table {
     /// Items or fields of its value left out after the last row, which a
     /// table drawn inside a cell shows as an "N more" line.
     pub omitted: usize,
+    /// The polars frame its rows come from: a dataframe's first rows, or a
+    /// lazyframe's plan.
+    pub frame: Option<Arc<Frame>>,
 }
 
 /// One step of a cell path, from the value a table draws to one of its
@@ -536,6 +541,7 @@ impl Table {
             text: None,
             metadata: self.metadata.clone(),
             omitted: self.omitted,
+            frame: self.frame.clone(),
         }
     }
 
@@ -897,6 +903,7 @@ mod tests {
             text: None,
             metadata: None,
             omitted: 0,
+            frame: None,
         }
     }
 
@@ -1084,6 +1091,7 @@ mod tests {
             text: None,
             metadata: None,
             omitted: 0,
+            frame: None,
             rows: vec![Row {
                 index: Some("0".into()),
                 cells: vec![cell("Cargo.toml"), cell("1.2 kB")],

@@ -14,7 +14,7 @@ use gpui::{
 };
 use nu_protocol::Value;
 
-use crate::pivot::{self, Column, Op, Pivot};
+use crate::pivot::{self, Column, NotReady, Op, Pivot};
 use crate::refine::Refinement;
 use crate::ui::chips::{chip, chip_row};
 use crate::ui::{Look, close_button, panel};
@@ -63,6 +63,9 @@ pub struct PivotView {
     spread: Option<usize>,
     measures: Vec<usize>,
     ops: Vec<Op>,
+    /// Whether the table is a dataframe's, so the grouping is written as
+    /// polars commands.
+    polars: bool,
     _read: Task<()>,
 }
 
@@ -76,11 +79,13 @@ impl PivotView {
     /// * `value` - The list the table draws.
     /// * `first` - A column to group by from the start, such as the header
     ///   the builder was opened from.
+    /// * `polars` - Whether the table is a dataframe's.
     /// * `window` - The window the builder shows in.
     /// * `cx` - The builder's context.
     pub fn new(
         value: Arc<Value>,
         first: Option<String>,
+        polars: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -103,8 +108,18 @@ impl PivotView {
             spread: None,
             measures: Vec::new(),
             ops: Vec::new(),
+            polars,
             _read: read,
         }
+    }
+
+    /// Why the grouping can't be written yet, if it can't, which for a
+    /// dataframe includes groupings polars has no commands for.
+    fn not_ready(&self, pivot: &Pivot) -> Option<NotReady> {
+        pivot.not_ready().or_else(|| match self.polars {
+            true => crate::polars::grouping(pivot).err().map(NotReady::Polars),
+            false => None,
+        })
     }
 
     /// The grouping as picked so far.
@@ -160,7 +175,7 @@ impl PivotView {
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
-        let Some(pivot) = self.pivot().filter(|pivot| pivot.not_ready().is_none()) else {
+        let Some(pivot) = self.pivot().filter(|pivot| self.not_ready(pivot).is_none()) else {
             return;
         };
         cx.emit(PivotEvent::Refine(Refinement::Pivot(pivot)));
@@ -211,7 +226,7 @@ impl Render for PivotView {
         let look = cx.global::<Look>().clone();
         let palette = &look.palette;
         let pivot = self.pivot();
-        let not_ready = pivot.as_ref().and_then(Pivot::not_ready);
+        let not_ready = pivot.as_ref().and_then(|pivot| self.not_ready(pivot));
         let summary = match (&pivot, &not_ready) {
             (None, _) => "Reading columns...".to_string(),
             (Some(_), Some(not_ready)) => not_ready.to_string(),

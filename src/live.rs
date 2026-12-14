@@ -15,7 +15,8 @@ use nu_protocol::engine::{EngineState, Stack, StateWorkingSet};
 use nu_protocol::{PipelineData, PipelineMetadata, Signals, Span, Value};
 
 use crate::engine::{self, Snapshot};
-use crate::format::{Formatter, base_value};
+use crate::format::Formatter;
+use crate::frame;
 use crate::model::Body;
 use crate::stages::StageError;
 
@@ -144,9 +145,15 @@ impl Rerun {
             if let Value::Error { error, .. } = value {
                 return Err(StageError::Shell(*error));
             }
-            let value = base_value(&value)?.unwrap_or(value);
-            let body = Formatter::new(&self.engine_state, &stack, metadata.or(own.as_ref()))
+            let (value, frame) = match frame::shown(&self.engine_state, &mut stack, &value)? {
+                Some((base, frame)) => (base, frame),
+                None => (value, None),
+            };
+            let mut body = Formatter::new(&self.engine_state, &stack, metadata.or(own.as_ref()))
                 .result(&value);
+            if let Some(body) = body.as_mut() {
+                frame::attach(body, frame);
+            }
             Ok(Ran {
                 value: Arc::new(value),
                 body,

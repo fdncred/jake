@@ -29,6 +29,7 @@ use crate::chart::Extent;
 use crate::diff::{Mark, Marks};
 use crate::engine::Snapshot;
 use crate::format::Formatter;
+use crate::frame::{Frame, FrameKind};
 use crate::model::{
     Align, BlockId, Cell, CellRange, Column, PathStep, Row, Table, TableKind, ValueKind,
 };
@@ -705,8 +706,10 @@ impl TableView {
 
     /// Works out in the background what each column of text in a result's
     /// list reads as, once its value is whole, so its header can flag it.
+    /// A dataframe's columns already have types, and `detect type` has no
+    /// polars form.
     fn read_columns(&mut self, cx: &mut Context<Self>) {
-        if self.reading.is_some() || !self.listed() {
+        if self.reading.is_some() || !self.listed() || self.frame().is_some() {
             return;
         }
         let (Some(value), Some(snapshot)) = (self.value.clone(), self.snapshot.clone()) else {
@@ -938,7 +941,14 @@ impl TableView {
             return;
         };
         let name = self.column_name(column);
-        let view = cx.new(|cx| ChecklistView::new(value, name, window, cx));
+        let first_rows = self.partial_frame().then_some(self.table.rows.len());
+        let view = cx.new(|cx| {
+            let view = ChecklistView::new(value, name, window, cx);
+            match first_rows {
+                Some(rows) => view.of_first(rows),
+                None => view,
+            }
+        });
         cx.subscribe(&view, |this, _, event: &ChecklistEvent, cx| {
             this.close_checklist(cx);
             if let ChecklistEvent::Refine(refinement) = event {
@@ -967,7 +977,8 @@ impl TableView {
         let Some(value) = self.value.clone() else {
             return;
         };
-        let view = cx.new(|cx| PivotView::new(value, first, window, cx));
+        let polars = self.frame().is_some();
+        let view = cx.new(|cx| PivotView::new(value, first, polars, window, cx));
         cx.subscribe(&view, |this, _, event: &PivotEvent, cx| match event {
             PivotEvent::Close => this.close_pivot(cx),
             PivotEvent::Refine(refinement) => cx.emit(TableEvent::Refine(refinement.clone())),
@@ -1054,6 +1065,19 @@ impl TableView {
             .unwrap_or_else(|| self.table.display_text(row, column).to_string())
     }
 
+    /// Whether the menus offer `refinement`: on a polars frame's rows, only
+    /// when polars has commands for it.
+    fn offers(&self, refinement: &Refinement) -> bool {
+        match (self.frame(), &self.snapshot) {
+            (None, _) => true,
+            (Some(frame), Some(snapshot)) => matches!(
+                crate::polars::code(refinement, frame, &snapshot.engine_state),
+                Ok(Some(_))
+            ),
+            (Some(_), None) => false,
+        }
+    }
+
     /// What the menu at the last right click offers, in groups.
     fn refinements(&self) -> Vec<Vec<Refinement>> {
         let Some(target) = self.menu_target else {
@@ -1132,10 +1156,23 @@ impl TableView {
             (TableKind::List, MenuTarget::Header(_) | MenuTarget::Cell(..))
             | (TableKind::Record, MenuTarget::Header(_)) => return None,
         };
+        let to: Vec<Conversion> = refine::conversions(&kinds)
+            .into_iter()
+            .filter(|&to| {
+                self.offers(&Refinement::Convert {
+                    column: column.clone(),
+                    to,
+                })
+            })
+            .collect();
+        let every = every.filter(|every| self.offers(every));
+        if to.is_empty() && every.is_none() {
+            return None;
+        }
         Some(Conversions {
             title: format!("Convert {} to", column.as_deref().unwrap_or("values")),
             column,
-            to: refine::conversions(&kinds),
+            to,
             every,
             reads_as,
         })
@@ -1252,7 +1289,10 @@ impl TableView {
             }
             Some(MenuTarget::Header(column)) if view.checkable(column) => {
                 let name = view.column_name(column);
-                let text = view.column_has_text(column).then(|| name.clone());
+                // The String Builder writes Nushell's string commands,
+                // which polars frames don't take.
+                let text =
+                    (view.column_has_text(column) && view.frame().is_none()).then(|| name.clone());
                 let (checklist, pivot, strings) = (this.clone(), this.clone(), this.clone());
                 let menu = menu
                     .item(
@@ -1310,6 +1350,12 @@ impl TableView {
         let groups: Vec<Vec<Refinement>> = view
             .refinements()
             .into_iter()
+            .map(|group| {
+                group
+                    .into_iter()
+                    .filter(|refinement| view.offers(refinement))
+                    .collect::<Vec<_>>()
+            })
             .filter(|group| !group.is_empty())
             .collect();
         let conversions = view.conversions();
@@ -1350,6 +1396,17 @@ impl TableView {
     /// The table as drawn.
     pub fn table(&self) -> &Table {
         &self.table
+    }
+
+    /// The polars frame its rows come from, if any.
+    pub fn frame(&self) -> Option<&Arc<Frame>> {
+        self.table.frame.as_ref()
+    }
+
+    /// Whether its rows are the first of a dataframe that holds more.
+    fn partial_frame(&self) -> bool {
+        self.frame()
+            .is_some_and(|frame| frame.partial(self.table.rows.len()))
     }
 
     /// The value it shows, once known.
@@ -1960,6 +2017,30 @@ impl TableView {
 
     fn summary(&self) -> String {
         let rows = self.table.rows.len();
+        let count = |count: usize, one: &str, many: &str| {
+            format!("{count} {}", if count == 1 { one } else { many })
+        };
+        match self.frame() {
+            Some(frame) if frame.kind == FrameKind::Lazyframe => {
+                return format!(
+                    "lazyframe \u{00b7} {}",
+                    count(frame.dtypes.len(), "column", "columns")
+                );
+            }
+            Some(frame) => {
+                let all = frame.rows.unwrap_or(rows);
+                let shown = match all > rows {
+                    true => format!(" \u{00b7} first {rows} shown"),
+                    false => String::new(),
+                };
+                return format!(
+                    "dataframe \u{00b7} {} \u{00b7} {}{shown}",
+                    count(all, "row", "rows"),
+                    count(self.table.columns.len(), "column", "columns")
+                );
+            }
+            None => {}
+        }
         match self.table.kind {
             TableKind::List => format!(
                 "{rows} {} \u{00b7} {} {}",
@@ -2157,13 +2238,20 @@ fn profile_card(
     name: &SharedString,
     cx: &mut gpui::App,
 ) -> AnyElement {
-    let Some((profile, reads_as, column_name)) = table.upgrade().map(|table| {
+    let Some((profile, reads_as, column_name, partial, dtype)) = table.upgrade().map(|table| {
         table.update(cx, |table, _| {
             let index = usize::from(table.table.index);
+            let column_name = table.column_name(column + index);
+            let dtype = table.frame().and_then(|frame| {
+                let dtype = frame.dtype(column_name.as_deref()?)?;
+                Some(format!("polars type {dtype}"))
+            });
             (
                 table.profile(column),
                 table.column_reads_as(column),
-                table.column_name(column + index),
+                column_name,
+                table.partial_frame(),
+                dtype,
             )
         })
     }) else {
@@ -2172,12 +2260,15 @@ fn profile_card(
     let look = cx.global::<Look>();
     let palette = &look.palette;
     let tallest = profile.bins.iter().copied().max().unwrap_or(0).max(1);
+    // A dataframe's profile counts only the rows its Block shows.
+    let rows = match (partial, profile.rows == 1) {
+        (true, _) => format!("first {} rows", profile.rows),
+        (false, true) => "1 row".to_string(),
+        (false, false) => format!("{} rows", profile.rows),
+    };
     let counts = format!(
-        "{} {} \u{00b7} {} distinct \u{00b7} {} empty",
-        profile.rows,
-        if profile.rows == 1 { "row" } else { "rows" },
-        profile.unique,
-        profile.empty,
+        "{rows} \u{00b7} {} distinct \u{00b7} {} empty",
+        profile.unique, profile.empty,
     );
     div()
         .w(px(240.))
@@ -2193,6 +2284,7 @@ fn profile_card(
         )
         .child(div().text_color(palette.muted).child(counts))
         .child(div().text_color(palette.muted).child(profile.kinds_line()))
+        .children(dtype.map(|dtype| div().text_color(palette.muted).child(dtype)))
         .children(
             profile
                 .extremes
@@ -2713,6 +2805,9 @@ impl Render for TableView {
                     .child(title)
             }),
         };
+        let lazy = self
+            .frame()
+            .is_some_and(|frame| frame.kind == FrameKind::Lazyframe);
         let footer = (!self.picture).then(|| {
             div()
                 .flex()
@@ -2747,11 +2842,25 @@ impl Render for TableView {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowText))),
                     )
                 })
-                .child(
-                    icon_button(("chart", self.id.0), IconName::ChartColumn)
-                        .label("Chart")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowChart))),
-                )
+                .when(lazy && self.refinable, |this| {
+                    this.child(
+                        icon_button(("collect", self.id.0), IconName::Play)
+                            .label("Collect")
+                            .tooltip("Run the plan with polars collect, to see its rows")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(TableEvent::Refine(Refinement::Collect))
+                            })),
+                    )
+                })
+                // A chart of a dataframe's first rows would pass for one of
+                // them all, and a lazyframe's Block holds only its plan.
+                .when(!self.partial_frame() && !lazy, |this| {
+                    this.child(
+                        icon_button(("chart", self.id.0), IconName::ChartColumn)
+                            .label("Chart")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::ShowChart))),
+                    )
+                })
                 .when(self.pivotable(), |this| {
                     this.child(
                         icon_button(("pivot", self.id.0), IconName::Sigma)
@@ -2762,7 +2871,7 @@ impl Render for TableView {
                             })),
                     )
                 })
-                .when(self.has_text(), |this| {
+                .when(self.has_text() && self.frame().is_none(), |this| {
                     this.child(
                         icon_button(("strings", self.id.0), IconName::ALargeSmall)
                             .label("Strings")
@@ -2847,6 +2956,7 @@ mod tests {
             text: None,
             metadata: None,
             omitted: 0,
+            frame: None,
             rows: (0..rows)
                 .map(|row| Row {
                     index: Some(row.to_string().into()),

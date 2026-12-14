@@ -138,12 +138,15 @@ pub enum NotReady {
     /// `sum` or `avg` of a column that holds more than numbers.
     #[error("{0} holds more than numbers")]
     NotNumbers(String),
+    /// A grouping of a dataframe that polars has no commands for.
+    #[error("{0}")]
+    Polars(&'static str),
 }
 
 impl Pivot {
     /// The measured columns and operations that make columns: neither
     /// counts without the other.
-    fn measured(&self) -> (&[Column], &[Op]) {
+    pub(crate) fn measured(&self) -> (&[Column], &[Op]) {
         if self.measures.is_empty() || self.ops.is_empty() {
             (&[], &[])
         } else {

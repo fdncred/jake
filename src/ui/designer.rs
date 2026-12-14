@@ -203,16 +203,21 @@ pub(super) fn preview<V: 'static>(
     let shown = cx.background_spawn(async move {
         // The Stage after it still gets the custom value itself; one that
         // can't convert shows as `table` would leave it, as its name.
-        let value = match crate::format::base_value(&output.value) {
-            Ok(Some(base)) => Arc::new(base),
-            Ok(None) | Err(_) => output.value,
-        };
-        let body = crate::format::Formatter::new(
+        let mut stack = snapshot.stack.as_ref().clone();
+        let (value, frame) =
+            match crate::frame::shown(&snapshot.engine_state, &mut stack, &output.value) {
+                Ok(Some((base, frame))) => (Arc::new(base), frame),
+                Ok(None) | Err(_) => (output.value, None),
+            };
+        let mut body = crate::format::Formatter::new(
             &snapshot.engine_state,
             &snapshot.stack,
             output.metadata.as_deref(),
         )
         .body(&value);
+        if let Some(body) = body.as_mut() {
+            crate::frame::attach(body, frame);
+        }
         (body, value)
     });
     cx.spawn(async move |this, cx| {

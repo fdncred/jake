@@ -416,6 +416,7 @@ mod tests {
             text: None,
             metadata: None,
             omitted: 0,
+            frame: None,
             rows: vec![
                 Row {
                     index: Some("0".into()),

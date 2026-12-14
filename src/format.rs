@@ -12,8 +12,7 @@ use lscolors::LsColors;
 use nu_color_config::StyleComputer;
 use nu_protocol::engine::{EngineState, Stack};
 use nu_protocol::{
-    Config, DateTime, FilesizeFormatter, HumanTime, PipelineMetadata, ShellError, TableIndexMode,
-    Value,
+    Config, DateTime, FilesizeFormatter, HumanTime, PipelineMetadata, TableIndexMode, Value,
 };
 // `par_iter` on slices, for formatting rows on every core.
 use rayon::prelude::*;
@@ -89,7 +88,7 @@ impl<'a> Formatter<'a> {
     }
 
     /// The block body for a whole value; a custom value should go through
-    /// [`base_value`] first.
+    /// [`crate::frame::shown`] first.
     ///
     /// # Arguments
     ///
@@ -160,6 +159,7 @@ impl<'a> Formatter<'a> {
             text: None,
             metadata: self.metadata.clone(),
             omitted: 0,
+            frame: None,
         }
     }
 
@@ -327,6 +327,7 @@ impl<'a> Formatter<'a> {
             text: None,
             metadata: self.metadata.clone(),
             omitted: 0,
+            frame: None,
         }
     }
 
@@ -458,31 +459,6 @@ impl<'a> Formatter<'a> {
             TableIndexMode::Never => false,
             TableIndexMode::Auto => has_index_column,
         }
-    }
-}
-
-/// What `table` shows for a custom value, such as the SQLite database
-/// `open` and `stor open` give: its base value, here a record of tables,
-/// as `nu` prints it.
-///
-/// # Arguments
-///
-/// * `value` - A value about to be shown.
-///
-/// # Returns
-///
-/// `None` for any value that isn't custom, which shows as itself.
-///
-/// # Errors
-///
-/// Returns the custom value's own error when it can't be converted, as
-/// `table` would.
-pub fn base_value(value: &Value) -> Result<Option<Value>, ShellError> {
-    match value {
-        Value::Custom {
-            val, internal_span, ..
-        } => val.to_base_value(*internal_span).map(Some),
-        _ => Ok(None),
     }
 }
 

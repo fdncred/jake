@@ -30,7 +30,8 @@ use super::{
     wraps_nushell,
 };
 use crate::ansi;
-use crate::format::{ColumnSet, Formatter, base_value};
+use crate::format::{ColumnSet, Formatter};
+use crate::frame;
 use crate::model::{Block, BlockId, Body, EntryId, TableRequest};
 
 /// Items a streaming table collects before it shows them.
@@ -320,15 +321,18 @@ impl Session {
                 if let Value::Error { error, .. } = value {
                     return Err(*error);
                 }
-                // The Block shows a custom value's base value, while `$ans`
-                // keeps the custom value, so `$ans | query db` still works.
-                let (shown, custom) = match base_value(&value)? {
-                    Some(base) => (Arc::new(base), Some(value)),
-                    None => (Arc::new(value), None),
-                };
+                // The Block shows a custom value's base value, or a
+                // dataframe's first rows, while `$ans` keeps the custom
+                // value, so `$ans | query db` still works.
+                let (shown, custom, frame) =
+                    match frame::shown(&self.engine_state, &mut self.stack, &value)? {
+                        Some((base, frame)) => (Arc::new(base), Some(value), frame),
+                        None => (Arc::new(value), None, None),
+                    };
                 let body = Formatter::new(&self.engine_state, &self.stack, metadata.as_ref())
                     .result(&shown);
                 if let Some(mut body) = body {
+                    frame::attach(&mut body, frame);
                     add_table_text(
                         &self.bridge,
                         &self.engine_state,

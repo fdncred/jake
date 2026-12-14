@@ -279,6 +279,12 @@ key column on each side and which rows to keep. Apply writes a Refinement:
 the rows with no match.
 _Avoid_: merge, lookup, VLOOKUP
 
+**Frame**:
+A polars dataframe or lazyframe that a result comes from. jake shows a
+dataframe's first 100 rows, and its Refinements are polars commands, such
+as `polars filter`, so they run on every row.
+_Avoid_: DataFrame view, preview
+
 **String Builder**:
 A panel below a result that holds text, in columns of nothing but strings,
 a list of strings, one string or a program's output, with steps in rows:

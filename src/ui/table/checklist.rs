@@ -50,6 +50,8 @@ struct Counted {
 pub struct ChecklistView {
     /// The column, or `None` for a list of plain values.
     column: Option<String>,
+    /// How many rows it counts when they are a dataframe's first, of more.
+    first_rows: Option<usize>,
     counted: Option<Counted>,
     search: Entity<InputState>,
     low: Entity<InputState>,
@@ -61,6 +63,12 @@ pub struct ChecklistView {
 impl EventEmitter<ChecklistEvent> for ChecklistView {}
 
 impl ChecklistView {
+    /// The checklist, saying it counts only a dataframe's first `rows`.
+    pub fn of_first(mut self, rows: usize) -> Self {
+        self.first_rows = Some(rows);
+        self
+    }
+
     /// A checklist that counts a column's values off the UI thread.
     ///
     /// # Arguments
@@ -84,16 +92,8 @@ impl ChecklistView {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&low, |this, _, event: &InputEvent, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.keep_range(cx);
-                }
-            }),
-            cx.subscribe(&high, |this, _, event: &InputEvent, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.keep_range(cx);
-                }
-            }),
+            cx.subscribe(&low, Self::on_range_input),
+            cx.subscribe(&high, Self::on_range_input),
         ];
         let counting = {
             let column = column.clone();
@@ -107,6 +107,7 @@ impl ChecklistView {
         });
         Self {
             column,
+            first_rows: None,
             counted: None,
             search,
             low,
@@ -131,7 +132,10 @@ impl ChecklistView {
     }
 
     fn show(&mut self, distinct: Distinct, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((low, high)) = &distinct.range {
+        // Ends read from only some of the rows would leave the others out,
+        // so the range then starts open.
+        let seen_every_row = self.first_rows.is_none();
+        if let Some((low, high)) = distinct.range.as_ref().filter(|_| seen_every_row) {
             let (low, high) = (low.clone(), high.clone());
             self.low
                 .update(cx, |input, cx| input.set_value(low, window, cx));
@@ -189,22 +193,52 @@ impl ChecklistView {
     /// The `where` the checked values make, if they leave any row out.
     fn among(&self) -> Option<Refinement> {
         let counted = self.counted.as_ref()?;
-        checklist::among(self.column.as_deref(), &counted.distinct, &counted.checked)
+        checklist::among(
+            self.column.as_deref(),
+            &counted.distinct,
+            &counted.checked,
+            self.first_rows.is_none(),
+        )
+    }
+
+    /// Enter in either end keeps the range, and typing redraws **Keep**,
+    /// which needs an end.
+    fn on_range_input(
+        &mut self,
+        _input: Entity<InputState>,
+        event: &InputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::PressEnter { .. } => self.keep_range(cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        }
+    }
+
+    /// The range's ends as typed; an empty end is open.
+    fn range_ends(&self, cx: &App) -> (Option<String>, Option<String>) {
+        let end = |input: &Entity<InputState>| {
+            Some(input.read(cx).value().trim().to_string()).filter(|text| !text.is_empty())
+        };
+        (end(&self.low), end(&self.high))
     }
 
     /// Asks for `where` between the range's ends; an empty end is open.
+    /// A range open at both ends keeps every row, so it writes nothing.
     fn keep_range(&mut self, cx: &mut Context<Self>) {
         let Some(counted) = &self.counted else {
             return;
         };
-        let end = |input: &Entity<InputState>| {
-            Some(input.read(cx).value().trim().to_string()).filter(|text| !text.is_empty())
-        };
+        let (low, high) = self.range_ends(cx);
+        if low.is_none() && high.is_none() {
+            return;
+        }
         cx.emit(ChecklistEvent::Refine(Refinement::Between {
             column: self.column.clone(),
             optional: counted.distinct.missing > 0,
-            low: end(&self.low),
-            high: end(&self.high),
+            low,
+            high,
         }));
     }
 
@@ -244,6 +278,7 @@ impl ChecklistView {
 
     /// The range's ends, either left empty for no limit.
     fn render_range(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.range_ends(cx) == (None, None);
         div()
             .flex()
             .items_center()
@@ -266,6 +301,7 @@ impl ChecklistView {
                     .ghost()
                     .xsmall()
                     .label("Keep")
+                    .disabled(open)
                     .tooltip("Write `where` that keeps values in this range")
                     .on_click(cx.listener(|this, _, _, cx| this.keep_range(cx))),
             )
@@ -415,6 +451,11 @@ impl Render for ChecklistView {
                     .child(self.render_range(cx))
                     .child(rule())
             })
+            .children(self.first_rows.map(|rows| {
+                div()
+                    .text_color(palette.muted)
+                    .child(format!("Values in the first {rows} rows; others are kept"))
+            }))
             .child(Input::new(&self.search).xsmall())
             .child(self.render_values(&matching, &look, cx))
             .child(rule())

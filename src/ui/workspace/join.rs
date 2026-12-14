@@ -10,9 +10,9 @@ use gpui::{AnyElement, App, AppContext as _, Context, IntoElement, Window};
 
 use super::compare::PickBar;
 use super::{EntryState, Workspace};
-use crate::join::{self, Join};
+use crate::join;
 use crate::model::EntryId;
-use crate::refine::{self, Refinement};
+use crate::refine;
 use crate::ui::icon_button;
 use crate::ui::join::{JoinEvent, JoinRequest, JoinSide, JoinView};
 
@@ -23,7 +23,8 @@ pub(super) struct PendingJoin {
     pub(super) prepare: Option<EntryId>,
     /// The Entry whose pipeline the join follows.
     left: EntryId,
-    join: Join,
+    /// The code the join adds to it.
+    code: String,
 }
 
 impl PendingJoin {
@@ -49,6 +50,7 @@ impl Workspace {
         Some(JoinSide {
             source: shown.source_text.clone(),
             value: table.value()?.clone(),
+            frame: table.frame().cloned(),
         })
     }
 
@@ -124,12 +126,12 @@ impl Workspace {
                         this.entries[index].join = None;
                     }
                 }
-                JoinEvent::Apply { join, prepare } => {
+                JoinEvent::Apply { code, prepare } => {
                     let ran = prepare.clone().and_then(|prepare| this.run(prepare, cx));
                     let pending = PendingJoin {
                         prepare: ran,
                         left,
-                        join: join.clone(),
+                        code: code.clone(),
                     };
                     match ran {
                         Some(_) => this.pending_join = Some(pending),
@@ -151,12 +153,7 @@ impl Workspace {
             .position(pending.left)
             .and_then(|index| self.entries[index].result);
         if let Some(block) = block {
-            self.refine(
-                pending.left,
-                block,
-                &Refinement::Join(pending.join.clone()),
-                cx,
-            );
+            self.add_step(pending.left, block, &pending.code, cx);
         }
     }
 

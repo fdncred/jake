@@ -135,6 +135,8 @@ embed-resource = "3.0.12"
 [dev-dependencies]
 # `cargo bench` times what a large result costs before it is drawn.
 criterion = "0.8.2"
+# Registers the stand-in custom values tests build, as Nushell's trait requires.
+typetag = "0.2.23"
 
 [[bench]]
 name = "large_data"

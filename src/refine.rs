@@ -8,7 +8,6 @@ use nu_protocol::engine::EngineState;
 use nu_protocol::{ShellError, Value};
 use nuon::{ToNuonConfig, ToStyle};
 
-use crate::join::Join;
 use crate::model::{PathStep, ValueKind};
 use crate::pivot::{self, Pivot};
 use crate::stages::Pipeline;
@@ -87,7 +86,7 @@ pub enum Comparison {
 }
 
 impl Comparison {
-    fn operator(self) -> &'static str {
+    pub(crate) fn operator(self) -> &'static str {
         match self {
             Self::Equal => "==",
             Self::NotEqual => "!=",
@@ -252,8 +251,6 @@ pub enum Refinement {
     },
     /// Rows grouped, counted and measured, built in the Pivot Builder.
     Pivot(Pivot),
-    /// Rows paired with another Entry's, built in the Join Builder.
-    Join(Join),
     /// `into int column`, or `update cells { detect type } column`: a
     /// column's values, or a record field's value, made into another type.
     Convert {
@@ -265,6 +262,8 @@ pub enum Refinement {
     /// `update cells { detect type }`: every column's text read as the
     /// type it reads as.
     DetectAll,
+    /// `polars collect`: runs a lazyframe's plan, for its rows.
+    Collect,
     /// A step built in the String Builder, already written.
     Strings {
         /// What it does, such as trimming.
@@ -347,7 +346,6 @@ impl Refinement {
                 format!("Frequency of {}", column.as_deref().unwrap_or("values"))
             }
             Self::Pivot(pivot) => pivot.label(),
-            Self::Join(join) => join.label(),
             Self::Convert {
                 column,
                 to: Conversion::Detected,
@@ -361,6 +359,7 @@ impl Refinement {
                 to.label()
             ),
             Self::DetectAll => "Detect every column's type".to_string(),
+            Self::Collect => "Collect the lazyframe's rows".to_string(),
             Self::Strings { step, .. } => step.label().to_string(),
             Self::Where {
                 comparison, shown, ..
@@ -433,9 +432,9 @@ impl Refinement {
             }
             Self::Frequency { column } => pivot::frequency(column.as_deref()),
             Self::Pivot(pivot) => pivot.code(has_aggregate(engine_state)),
-            Self::Join(join) => join.code(),
             Self::Convert { column, to } => convert(column.as_deref(), *to),
             Self::DetectAll => "update cells { detect type }".to_string(),
+            Self::Collect => "polars collect".to_string(),
             Self::Strings { code, .. } => code.clone(),
             Self::Where {
                 column,

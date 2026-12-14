@@ -44,6 +44,7 @@ use crate::copy::{self, Conversion};
 use crate::engine::{
     self, BootOptions, EngineEvent, EngineHandle, Finished, Prompt, Ready, Snapshot, Status,
 };
+use crate::frame::Frame;
 use crate::live::Trigger;
 use crate::model::{
     Block, BlockId, Body, EntryId, ExploreRequest, Line, Span, Table, TableRequest, TextStyle,
@@ -117,6 +118,15 @@ impl BlockView {
             Self::Text(view) => view.read(cx).value().cloned(),
             Self::Chart(view) => view.read(cx).table().read(cx).value().cloned(),
             Self::Terminal(_) | Self::Ask(_) | Self::Note(_) => None,
+        }
+    }
+
+    /// The polars frame the Block's rows come from, if any.
+    fn frame(&self, cx: &App) -> Option<Arc<Frame>> {
+        match self {
+            Self::Table(view) => view.read(cx).frame().cloned(),
+            Self::Chart(view) => view.read(cx).table().read(cx).frame().cloned(),
+            Self::Text(_) | Self::Terminal(_) | Self::Ask(_) | Self::Note(_) => None,
         }
     }
 }
@@ -1215,16 +1225,20 @@ impl Workspace {
         Some(ViewChoice::new(asked, shown))
     }
 
-    /// The value of the Block that shows an Entry's result.
+    /// The value an Entry's result is, as its last Stage passed it on: a
+    /// polars frame itself rather than the rows its Block shows.
     fn result_value(&self, index: usize, cx: &App) -> Option<Arc<Value>> {
         let entry = &self.entries[index];
         let result = entry.result?;
-        entry
+        let view = entry
             .blocks
             .iter()
             .chain(&entry.alternates)
-            .find(|view| view_id(view, cx) == Some(result))
-            .and_then(|view| view.value(cx))
+            .find(|view| view_id(view, cx) == Some(result))?;
+        match view.frame(cx) {
+            Some(frame) => Some(Arc::new(frame.value.clone())),
+            None => view.value(cx),
+        }
     }
 
     /// Opens or closes an Entry's Stage strip.
@@ -1542,19 +1556,42 @@ impl Workspace {
     }
 
     /// Puts an Entry's pipeline, with `refinement` added, in the Prompt
-    /// Editor. It adds to what the editor holds when that already builds on
-    /// the same pipeline.
+    /// Editor. A refinement of a polars frame's rows is written as polars
+    /// commands, when polars has them.
     fn refine(
         &mut self,
         entry: EntryId,
         block: BlockId,
         refinement: &Refinement,
+        frame: Option<&Frame>,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.position(entry) else {
+        let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };
-        let Some(snapshot) = self.snapshot.as_ref() else {
+        let code = match frame {
+            Some(frame) => crate::polars::code(refinement, frame, &snapshot.engine_state),
+            None => refinement.code(&snapshot.engine_state).map(Some),
+        };
+        let code = match code {
+            Ok(Some(code)) => code,
+            Ok(None) => {
+                log::error!("polars has no command for {}", refinement.label());
+                return;
+            }
+            Err(err) => {
+                log::error!("writing the refinement failed: {err}");
+                return;
+            }
+        };
+        self.add_step(entry, block, &code, cx);
+    }
+
+    /// Puts an Entry's pipeline, up to what `block` shows, with `code`
+    /// added, in the Prompt Editor. It adds to what the editor holds when
+    /// that already builds on the same pipeline.
+    fn add_step(&mut self, entry: EntryId, block: BlockId, code: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.position(entry) else {
             return;
         };
         let refinable = self.refinable_block(index, cx);
@@ -1564,15 +1601,8 @@ impl Workspace {
             Some(_) | None if refinable == Some(block) => None,
             Some(_) | None => return,
         };
-        let code = match refinement.code(&snapshot.engine_state) {
-            Ok(code) => code,
-            Err(err) => {
-                log::error!("writing the refinement failed: {err}");
-                return;
-            }
-        };
         let base = refine::base(&entry.source_text, entry.pipeline.as_deref(), through);
-        let text = refine::compose(&self.editor.read(cx).text(cx), base, &code);
+        let text = refine::compose(&self.editor.read(cx).text(cx), base, code);
         self.editor
             .update(cx, |editor, cx| editor.request_text(text, cx));
     }
@@ -1630,7 +1660,11 @@ impl Workspace {
                 TableEvent::ShowText => this.show_text(entry, view.read(cx).id(), cx),
                 TableEvent::ShowChart => this.show_chart(entry, view.read(cx).id(), cx),
                 TableEvent::Refine(refinement) => {
-                    this.refine(entry, view.read(cx).id(), refinement, cx)
+                    let (id, frame) = {
+                        let view = view.read(cx);
+                        (view.id(), view.frame().cloned())
+                    };
+                    this.refine(entry, id, refinement, frame.as_deref(), cx)
                 }
                 TableEvent::TraceRow(row) => this.trace_row(entry, &view, *row, cx),
                 TableEvent::Origin(span) => this.show_origin(entry, view.read(cx).id(), *span, cx),
@@ -1667,7 +1701,7 @@ impl Workspace {
             let id = view.read(cx).id();
             match event {
                 TextEvent::ShowDrawn => this.show_drawn(entry, id, cx),
-                TextEvent::Refine(refinement) => this.refine(entry, id, refinement, cx),
+                TextEvent::Refine(refinement) => this.refine(entry, id, refinement, None, cx),
             }
         })
         .detach();
@@ -2361,10 +2395,39 @@ impl Workspace {
         })
     }
 
+    /// The polars frame Export saves whole: the last value's, unless cells
+    /// are selected.
+    fn target_frame(&self, cx: &App) -> Option<Arc<Frame>> {
+        if let Some(table) = &self.selected_table
+            && table.read(cx).selection().is_some()
+        {
+            return None;
+        }
+        self.entries.iter().rev().find_map(|entry| {
+            entry
+                .shown_blocks(cx)
+                .rev()
+                .find(|block| block.value(cx).is_some())
+                .map(|block| block.frame(cx))
+        })?
+    }
+
     fn copy_as(&mut self, conversion: Conversion, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(value), Some(snapshot)) = (self.target_value(cx), self.snapshot.clone()) else {
             window.push_notification(Notification::warning("There is no result to copy yet"), cx);
             return;
+        };
+        // Copy As copies a dataframe's rows as its Block shows them.
+        let copied = match self
+            .target_frame(cx)
+            .filter(|frame| frame.partial(crate::frame::PREVIEW_ROWS))
+        {
+            Some(_) => format!(
+                "Copied the first {} rows as {}",
+                crate::frame::PREVIEW_ROWS,
+                conversion.label()
+            ),
+            None => format!("Copied as {}", conversion.label()),
         };
         let text = cx.background_spawn(async move { copy::convert(&snapshot, value, conversion) });
         cx.spawn_in(window, async move |_, cx| {
@@ -2372,10 +2435,7 @@ impl Workspace {
             let _ = cx.update(|window, cx| match result {
                 Ok(text) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    window.push_notification(
-                        Notification::success(format!("Copied as {}", conversion.label())),
-                        cx,
-                    );
+                    window.push_notification(Notification::success(copied), cx);
                 }
                 Err(err) => window.push_notification(Notification::error(err.to_string()), cx),
             });
@@ -2411,8 +2471,12 @@ impl Workspace {
             );
             return;
         };
+        // A polars frame is saved whole by polars, not as the rows shown.
+        let frame = self.target_frame(cx);
         let suggested = if self.picture_is_chart(cx) {
             "result.png"
+        } else if frame.is_some() {
+            "result.parquet"
         } else if copy::is_tabular(&value) {
             "result.csv"
         } else {
@@ -2431,7 +2495,11 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| this.save_png_to(path, window, cx));
                 return;
             }
-            let pipeline = format!("save --force {}", crate::refine::nu_quote(&path));
+            let quoted = crate::refine::nu_quote(&path);
+            let (value, pipeline) = match frame {
+                Some(frame) => (frame.value.clone(), format!("polars save {quoted}")),
+                None => (value, format!("save --force {quoted}")),
+            };
             let saved = cx
                 .background_spawn(async move { copy::run_pipeline(&snapshot, value, &pipeline) })
                 .await;
