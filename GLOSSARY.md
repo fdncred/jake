@@ -210,7 +210,8 @@ _Avoid_: Breadcrumbs, path
 **Table View**:
 How a table Block shows its value: Drawn, as a Card or in Lines, or Text,
 exactly as `table` prints it. Every table Block can switch between the two,
-and a setting picks which one it opens as.
+and a setting picks which one it opens as. A switch on an Entry's result or a
+Stage's output holds for every Stage picked after it.
 _Avoid_: mode, render
 
 **Table Width**:

@@ -52,10 +52,13 @@ exercise turns green. **Show Answer** shows the answer, which a click puts
 in the prompt like any lesson code.
 
 The tutorial opens at the lesson you were on last. A lesson counts as
-finished once you turn past it with **Next** or solve its exercises, and
-the menu at the top left marks it. The last lesson counts once you reach
-it. jake keeps this in `tutorial.json`, beside its settings file, and
-each window's tutorial adds to what the others wrote there.
+finished once you turn past it with **Next** or solve its exercises. The
+last lesson counts once you reach it. The menu at the top left marks each
+lesson: a check when it is finished, a dot when you have opened it but not
+finished it, and an empty circle when you haven't opened it yet. The lesson
+you are on is in bold. jake keeps this in `tutorial.json`, beside its
+settings file, and each window's tutorial adds to what the others wrote
+there.
 
 ## The Transcript
 

@@ -30,6 +30,8 @@ gpui::assets::icon_assets!(
         Bot,
         Braces,
         ChartColumn,
+        Circle,
+        CircleDot,
         CodeXml,
         Combine,
         Database,

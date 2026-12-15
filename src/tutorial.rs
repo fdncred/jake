@@ -9,7 +9,7 @@ use gpui::SharedString;
 
 use crate::engine::Snapshot;
 
-pub use progress::Progress;
+pub use progress::{LessonState, Progress};
 
 /// The tutorial as written, with a `##` heading for each lesson.
 const TEXT: &str = include_str!("../docs/tutorial.md");

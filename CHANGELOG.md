@@ -17,7 +17,7 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 - A card under an Entry that failed as bash gives the Nushell for it, such as `ls ; pwd` for `ls && pwd`, `$env.HOME` for `$HOME`, `$env.NAME = 'value'` for `export NAME=value`, and `for f in (ls *.md | get name) { print $f }` for a one-line `for` loop. **Put in Prompt** puts it in the prompt to run. jake offers only code that parses. See [Bash](https://github.com/fdncred/jake/blob/main/docs/help-while-typing.md#bash).
 - Tutorial lessons for people coming from bash, for big files, and for dataframes with polars, with measured figures for what holding and showing a large table costs.
-- Tutorial exercises. Some lessons end with a task; jake checks what you run against the exercise's answer, on the same Session, and marks it solved. **Show Answer** shows one way to do it. The tutorial opens at the lesson you were on, and its menu marks the lessons you finished. See [The tutorial](https://github.com/fdncred/jake/blob/main/docs/the-window.md#the-tutorial).
+- Tutorial exercises. Some lessons end with a task; jake checks what you run against the exercise's answer, on the same Session, and marks it solved. **Show Answer** shows one way to do it. The tutorial opens at the lesson you were on, and its menu marks each lesson finished, in progress or not started. See [The tutorial](https://github.com/fdncred/jake/blob/main/docs/the-window.md#the-tutorial).
 - Polars dataframes in the builders. A dataframe shows its first 100 rows, with its size and column types in the footer and its polars type in each column's profile, instead of the first and last ten rows. The right-click menus, Value Checklists, the Pivot Builder and the Join Builder write polars commands for it, such as `polars filter`, `polars group-by` and `polars join`, so the work runs in polars on every row. A lazyframe shows its plan, and **Collect** writes `polars collect`. **Export Result As** saves a dataframe whole with `polars save`. See [Dataframes](https://github.com/fdncred/jake/blob/main/docs/tables.md#dataframes).
 - `commandline edit` and `commandline set-cursor` work in an Entry: the Prompt Editor starts with the line and caret they leave, and `commandline edit --accept` runs the line, as in `nu`. See [Running an Entry](https://github.com/fdncred/jake/blob/main/docs/how-jake-runs-nushell.md#running-an-entry).
 
@@ -29,6 +29,8 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 ### Fixed
 
+- A long pipeline at the top of an Entry wraps onto more lines. Before, it ran past the edge of the window and was cut off.
+- Clicking from Stage to Stage keeps the Table View. A Stage's output used to open Drawn every time, even with **Show Tables** set to Text or after you switched the last one to Text. Now it opens the way you last switched the Entry's result or a Stage's output, or as the setting says until you switch one. The result follows that pick too, so the last Stage shows it the same way.
 - Opening the settings file while it held edits that weren't valid JSON wrote jake's settings over those edits. jake now leaves the file alone and says what is wrong with it.
 
 ## [0.4.0] - 2026-12-12

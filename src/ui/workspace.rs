@@ -266,6 +266,9 @@ struct Entry {
     /// Whether its tables show nested values inside their cells, once the
     /// user has chosen with Nested; the choice holds as Stages are picked.
     nesting: Option<bool>,
+    /// Whether its result and Stage outputs show Drawn or as Text, once
+    /// the user has switched one; the choice holds as Stages are picked.
+    table_view: Option<TableViewChoice>,
     /// How its result was shown, drawn, as text or as a chart, when it
     /// last ran again, for the first table of the run to be shown the same
     /// way. A run with no table leaves it for the next.
@@ -323,6 +326,7 @@ impl Entry {
             broken_by: None,
             from_agent: false,
             nesting: None,
+            table_view: None,
             view_choice: None,
             text_wanted: None,
             stages_open: None,
@@ -396,6 +400,26 @@ fn stage_slot(
         }
     }
     StageSlot::Insert(after_result.unwrap_or(0))
+}
+
+/// Whether a table a Stage passed on opens as Text.
+///
+/// # Arguments
+///
+/// * `picked` - How the user last switched the Entry's tables, if ever.
+/// * `setting` - How the setting says tables open.
+/// * `request` - The table's flags, some of which only Text can show.
+///
+/// # Returns
+///
+/// `true` when its flags need Text, else when the user's pick, or
+/// without one the setting, is Text.
+fn stage_opens_as_text(
+    picked: Option<TableViewChoice>,
+    setting: TableViewChoice,
+    request: &TableRequest,
+) -> bool {
+    request.text_only() || picked.unwrap_or(setting) == TableViewChoice::Text
 }
 
 /// What the engine is doing.
@@ -1404,15 +1428,35 @@ impl Workspace {
         .into();
         let value = output.value.clone();
         let traceable = stage + 1 < pipeline.stages.len();
+        let picked = asked.table_view;
+        let setting = self.settings.table_view;
+        let width = engine::table_width(self.settings.table_width);
         // The metadata names the columns that hold paths, which LS_COLORS
-        // colors, as it does in the result.
+        // colors, as it does in the result. A table that opens as Text gets
+        // its text here too, so it never shows Drawn first.
         let body = cx.background_spawn(async move {
-            crate::format::Formatter::new(
+            let mut body = crate::format::Formatter::new(
                 &snapshot.engine_state,
                 &snapshot.stack,
                 output.metadata.as_deref(),
             )
-            .body(&output.value)
+            .body(&output.value);
+            if let Some(Body::Table(table)) = &mut body
+                && stage_opens_as_text(picked, setting, &table.request)
+            {
+                let metadata = table.metadata.as_deref().cloned();
+                match copy::table_text(
+                    &snapshot,
+                    Value::clone(&output.value),
+                    metadata,
+                    &table.request,
+                    width,
+                ) {
+                    Ok(lines) => table.text = Some(lines),
+                    Err(err) => log::error!("drawing the Stage output as text failed: {err}"),
+                }
+            }
+            body
         });
         cx.spawn(async move |this, cx| {
             let body = body.await;
@@ -1750,7 +1794,9 @@ impl Workspace {
                 TableEvent::Open { title, value } => {
                     this.open_nested(entry, &view, title.clone(), value.clone(), cx)
                 }
-                TableEvent::ShowText => this.show_text(entry, view.read(cx).id(), cx),
+                TableEvent::ShowText => {
+                    this.pick_table_view(entry, view.read(cx).id(), TableViewChoice::Text, cx)
+                }
                 TableEvent::ShowChart => this.show_chart(entry, view.read(cx).id(), cx),
                 TableEvent::Refine(refinement) => {
                     let (id, frame) = {
@@ -1793,7 +1839,7 @@ impl Workspace {
         cx.subscribe(view, move |this, view, event: &TextEvent, cx| {
             let id = view.read(cx).id();
             match event {
-                TextEvent::ShowDrawn => this.show_drawn(entry, id, cx),
+                TextEvent::ShowDrawn => this.pick_table_view(entry, id, TableViewChoice::Drawn, cx),
                 TextEvent::Refine(refinement) => this.refine(entry, id, refinement, None, cx),
             }
         })
@@ -1947,9 +1993,72 @@ impl Workspace {
             })
         });
         match last {
-            Some((entry, block, true)) => self.show_drawn(entry, block, cx),
-            Some((entry, block, false)) => self.show_text(entry, block, cx),
+            Some((entry, block, true)) => {
+                self.pick_table_view(entry, block, TableViewChoice::Drawn, cx)
+            }
+            Some((entry, block, false)) => {
+                self.pick_table_view(entry, block, TableViewChoice::Text, cx)
+            }
             None => {}
+        }
+    }
+
+    /// Switches a table Block to `view`, as the user asked. On the result
+    /// or a Stage's output the pick holds for every Stage picked after it,
+    /// and a result shown as a table follows it, out of sight, so picking
+    /// the last Stage shows the result the same way.
+    fn pick_table_view(
+        &mut self,
+        entry: EntryId,
+        block: BlockId,
+        view: TableViewChoice,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_table_view(entry, block, view, cx);
+        let Some(index) = self.position(entry) else {
+            return;
+        };
+        let picked = &mut self.entries[index];
+        let stage = picked.stage_output.as_ref().map(|output| output.block);
+        // A nested table opened from a cell keeps its own view.
+        if picked.result != Some(block) && stage != Some(block) {
+            return;
+        }
+        picked.table_view = Some(view);
+        let Some(result) = picked.result.filter(|result| *result != block) else {
+            return;
+        };
+        let shown = picked
+            .blocks
+            .iter()
+            .find(|shown| view_id(shown, cx) == Some(result))
+            .and_then(|shown| match shown {
+                BlockView::Table(_) => Some(TableViewChoice::Drawn),
+                BlockView::Text(text) if text.read(cx).table_request().is_some() => {
+                    Some(TableViewChoice::Text)
+                }
+                BlockView::Text(_)
+                | BlockView::Chart(_)
+                | BlockView::Terminal(_)
+                | BlockView::Ask(_)
+                | BlockView::Note(_) => None,
+            });
+        if shown.is_some_and(|shown| shown != view) {
+            self.show_table_view(entry, result, view, cx);
+        }
+    }
+
+    /// Shows a table Block Drawn or as Text.
+    fn show_table_view(
+        &mut self,
+        entry: EntryId,
+        block: BlockId,
+        view: TableViewChoice,
+        cx: &mut Context<Self>,
+    ) {
+        match view {
+            TableViewChoice::Drawn => self.show_drawn(entry, block, cx),
+            TableViewChoice::Text => self.show_text(entry, block, cx),
         }
     }
 
@@ -2946,9 +3055,17 @@ impl Workspace {
                                 })
                                 .child(match editing {
                                     Some(editing) => editing.editor(),
-                                    None => {
-                                        self.render_lines(format!("s{entry_id}"), &source, &look)
-                                    }
+                                    // `min_w_0` lets the row narrow it below
+                                    // its text's width, so long source wraps.
+                                    None => div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(super::wrapped_lines_element(
+                                            format!("s{entry_id}"),
+                                            &source,
+                                            &look,
+                                        ))
+                                        .into_any_element(),
                                 }),
                         )
                     })
@@ -3721,6 +3838,22 @@ mod tests {
         let slot = stage_slot(ids.into_iter(), None, Some(BlockId(2)));
 
         assert_eq!(slot, StageSlot::Insert(2));
+    }
+
+    #[test]
+    fn a_stage_output_opens_as_the_user_last_switched_its_tables() {
+        let plain = TableRequest::default();
+        let narrow = TableRequest {
+            width: Some(40),
+            ..TableRequest::default()
+        };
+        let (drawn, text) = (TableViewChoice::Drawn, TableViewChoice::Text);
+
+        assert!(!stage_opens_as_text(None, drawn, &plain));
+        assert!(stage_opens_as_text(None, text, &plain));
+        assert!(stage_opens_as_text(Some(text), drawn, &plain));
+        assert!(!stage_opens_as_text(Some(drawn), text, &plain));
+        assert!(stage_opens_as_text(Some(drawn), drawn, &narrow));
     }
 
     #[test]
