@@ -17,6 +17,10 @@ An Entry you edit or run again keeps the view its result had. A table you
 switched to Text stays Text, and one whose `table --width` you switched to
 **Drawn** stays Drawn, until the source asks for something else.
 
+Clicking from Stage to Stage keeps the view too. Each Stage's output opens
+the way you last switched the Entry's result or a Stage's output, and the
+result follows, so the last Stage shows it the same way.
+
 <img src="images/table-views.png" width="604" alt="The same table Drawn as a Card, then as Text">
 
 The Drawn view has three styles, picked under **Settings > Table Style**.

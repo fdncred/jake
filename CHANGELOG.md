@@ -30,6 +30,7 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 ### Fixed
 
 - A long pipeline at the top of an Entry wraps onto more lines. Before, it ran past the edge of the window and was cut off.
+- Clicking from Stage to Stage keeps the Table View. A Stage's output used to open Drawn every time, even with **Show Tables** set to Text or after you switched the last one to Text. Now it opens the way you last switched the Entry's result or a Stage's output, or as the setting says until you switch one. The result follows that pick too, so the last Stage shows it the same way.
 - Opening the settings file while it held edits that weren't valid JSON wrote jake's settings over those edits. jake now leaves the file alone and says what is wrong with it.
 
 ## [0.4.0] - 2026-12-12
