@@ -753,17 +753,18 @@ polars open big.csv | polars filter ((polars col total) > 1000) | polars collect
 ```
 
 Polars works out each column's type as it reads, so `total` is already a
-number. A dataframe shows its first 100 rows, and the footer says how many
-it has. Keep one in a variable:
+number. A dataframe shows only its first 100 rows. The gray line under the
+table says how many it has: `dataframe · 33000 rows · 3 columns · first 100
+shown`. Keep one in a variable:
 
 ```nu
 let orders = polars open big.csv --eager
 $orders
 ```
 
-Right-click a header of it, and the menus write polars commands, such as
-`polars sort-by`. The Pivot Builder writes `polars group-by`, so this adds
-up each customer's orders in polars:
+Right-click a column header of the `$orders` table, such as `total`, and the
+menus write polars commands, such as `polars sort-by`. The Pivot Builder
+writes `polars group-by`, so this adds up each customer's orders in polars:
 
 ```nu
 $orders | polars group-by customer | polars agg [(polars col total | polars sum)] | polars sort-by customer | polars collect
