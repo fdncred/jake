@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::Lesson;
 use crate::settings::Settings;
 
-/// Lessons the person has finished and exercises they have solved, by
-/// title, so a lesson added or moved leaves the rest in place.
+/// Lessons the person has opened and finished and exercises they have
+/// solved, by title, so a lesson added or moved leaves the rest in place.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     /// The lesson open last.
@@ -20,6 +20,9 @@ pub struct Progress {
     /// Lessons turned past with Next, or whose exercises are all solved.
     #[serde(default)]
     finished: BTreeSet<String>,
+    /// Lessons opened, so one not finished yet reads as in progress.
+    #[serde(default)]
+    started: BTreeSet<String>,
     /// Exercises solved, each as its lesson's title, `#` and its number in
     /// the lesson, from 1.
     #[serde(default)]
@@ -74,6 +77,7 @@ impl Progress {
     pub fn write(&mut self, path: &Path) -> anyhow::Result<()> {
         let kept = Self::read(path);
         self.finished.extend(kept.finished);
+        self.started.extend(kept.started);
         self.solved.extend(kept.solved);
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)
@@ -96,9 +100,11 @@ impl Progress {
             .unwrap_or(0)
     }
 
-    /// Notes the lesson the tutorial turned to.
+    /// Notes the lesson the tutorial turned to, as the one open and as
+    /// started.
     pub fn open(&mut self, lesson: &Lesson) {
         self.lesson = Some(lesson.title.to_string());
+        self.started.insert(lesson.title.to_string());
     }
 
     /// Notes a lesson as finished.
@@ -111,12 +117,19 @@ impl Progress {
         self.finished.contains(lesson.title.as_ref())
     }
 
-    /// How many of `lessons` are finished.
-    pub fn finished_of(&self, lessons: &[Lesson]) -> usize {
-        lessons
-            .iter()
-            .filter(|lesson| self.is_finished(lesson))
-            .count()
+    /// How far the person has come in a lesson. One with an exercise
+    /// solved is in progress even if it was opened before jake noted
+    /// lessons opened.
+    pub fn state(&self, lesson: &Lesson) -> LessonState {
+        if self.is_finished(lesson) {
+            return LessonState::Finished;
+        }
+        let solved_one =
+            (1..=lesson.answers().count()).any(|number| self.is_solved(lesson, number));
+        match solved_one || self.started.contains(lesson.title.as_ref()) {
+            true => LessonState::InProgress,
+            false => LessonState::NotStarted,
+        }
     }
 
     /// Notes exercise `number` of a lesson, from 1, as solved, and the
@@ -132,6 +145,17 @@ impl Progress {
     pub fn is_solved(&self, lesson: &Lesson, number: usize) -> bool {
         self.solved.contains(&key(lesson, number))
     }
+}
+
+/// How far the person has come in one lesson.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LessonState {
+    /// Never opened.
+    NotStarted,
+    /// Opened, or with an exercise solved, but not finished.
+    InProgress,
+    /// Turned past with Next, or with every exercise solved.
+    Finished,
 }
 
 /// How `solved` names exercise `number` of a lesson.
@@ -177,7 +201,23 @@ mod tests {
 
         assert!(!after_one);
         assert!(progress.is_finished(&two));
-        assert_eq!(progress.finished_of(&[lesson("One", 0), two]), 1);
+        assert!(!progress.is_finished(&lesson("One", 0)));
+    }
+
+    #[test]
+    fn a_lesson_is_started_once_opened_or_an_exercise_is_solved() {
+        let (opened, practised, untouched) =
+            (lesson("One", 0), lesson("Two", 2), lesson("Three", 0));
+        let mut progress = Progress::default();
+
+        progress.open(&opened);
+        progress.solve(&practised, 1);
+
+        assert_eq!(progress.state(&opened), LessonState::InProgress);
+        assert_eq!(progress.state(&practised), LessonState::InProgress);
+        assert_eq!(progress.state(&untouched), LessonState::NotStarted);
+        progress.finish(&opened);
+        assert_eq!(progress.state(&opened), LessonState::Finished);
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -198,7 +238,7 @@ mod tests {
         let kept = Progress::read(&path);
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(kept.finished_of(&[one, two.clone()]), 2);
+        assert!(kept.is_finished(&one) && kept.is_finished(&two));
         assert_eq!(kept.start(&[lesson("One", 0), two]), 1);
     }
 

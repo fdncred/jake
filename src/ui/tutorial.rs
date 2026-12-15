@@ -6,12 +6,13 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui::component::scroll::Scrollbar;
 use gpui::component::text::TextView as RichText;
 use gpui::component::tooltip::Tooltip;
-use gpui::component::{Disableable as _, Sizable as _};
+use gpui::component::{Disableable as _, Icon, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, EventEmitter,
@@ -21,10 +22,10 @@ use gpui::{
 };
 
 use super::editor::highlight_lines;
-use super::{Look, MonoText as _};
+use super::{Look, MonoText as _, Palette};
 use crate::engine::Snapshot;
 use crate::model::{Line, TextStyle};
-use crate::tutorial::{self, Ending, Lesson, Part, Progress};
+use crate::tutorial::{self, Ending, Lesson, LessonState, Part, Progress};
 
 /// How wide the window opens.
 const WIDTH: f32 = 500.;
@@ -208,12 +209,12 @@ impl TutorialView {
     /// The line over the lesson: which one it is, as a menu of them all, and
     /// the button that sets up the practice folder.
     fn render_header(&self, look: &Look, cx: &mut Context<Self>) -> impl IntoElement {
-        let titles: Vec<(SharedString, bool)> = self
+        let titles: Vec<(SharedString, LessonState)> = self
             .lessons
             .iter()
-            .map(|lesson| (lesson.title.clone(), self.progress.is_finished(lesson)))
+            .map(|lesson| (lesson.title.clone(), self.progress.state(lesson)))
             .collect();
-        let finished = self.progress.finished_of(&self.lessons);
+        let palette = look.palette.clone();
         let current = self.current;
         let this = cx.weak_entity();
         div()
@@ -228,30 +229,34 @@ impl TutorialView {
                 Button::new("lessons")
                     .ghost()
                     .small()
-                    .label(format!(
-                        "Lesson {} of {} · {finished} finished",
-                        current + 1,
-                        titles.len()
-                    ))
+                    .label(format!("Lesson {} of {}", current + 1, titles.len()))
                     .dropdown_caret(true)
                     .tooltip("Go to another lesson")
                     .dropdown_menu(move |menu: PopupMenu, _, _| {
                         titles.iter().enumerate().fold(
                             menu.scrollable(true),
-                            |menu, (index, (title, finished))| {
+                            |menu, (index, (title, state))| {
                                 let this = this.clone();
-                                let label = match finished {
-                                    true => format!("{}. {title} (finished)", index + 1),
-                                    false => format!("{}. {title}", index + 1),
-                                };
+                                let label: SharedString = format!("{}. {title}", index + 1).into();
+                                let here = index == current;
+                                // The status icon takes the place of the
+                                // check, so the lesson open shows in bold;
+                                // `checked` still scrolls the menu to it.
                                 menu.item(
-                                    PopupMenuItem::new(label)
-                                        .checked(index == current)
-                                        .on_click(move |_, _, cx| {
+                                    PopupMenuItem::element(move |_, _| {
+                                        div()
+                                            .when(here, |this| this.font_weight(FontWeight::BOLD))
+                                            .child(label.clone())
+                                    })
+                                    .icon(status_icon(*state, &palette))
+                                    .checked(here)
+                                    .on_click(
+                                        move |_, _, cx| {
                                             let _ = this.update(cx, |this, cx| {
                                                 this.show(index, cx);
                                             });
-                                        }),
+                                        },
+                                    ),
                                 )
                             },
                         )
@@ -475,6 +480,18 @@ impl TutorialView {
                     }))
             }))
     }
+}
+
+/// The icon the lesson menu marks a lesson with: a check once it is
+/// finished, a dot while it is in progress, and an empty circle before it
+/// is opened.
+fn status_icon(state: LessonState, palette: &Palette) -> Icon {
+    let (name, color) = match state {
+        LessonState::Finished => (IconName::CircleCheck, palette.success),
+        LessonState::InProgress => (IconName::CircleDot, palette.accent),
+        LessonState::NotStarted => (IconName::Circle, palette.muted),
+    };
+    Icon::new(name).text_color(color)
 }
 
 /// What an exercise's card shows.
