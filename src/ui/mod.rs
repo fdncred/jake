@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{Icon, Sizable as _};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Bounds, Div, ElementId, EntityId, Font, FontFallbacks, FontFeatures, Global, Hsla,
     InteractiveElement, IntoElement, ListOffset, ListState, ParentElement, Pixels, Point,
@@ -125,15 +126,38 @@ pub(crate) fn lines_element(
     lines: &[Line],
     look: &Look,
 ) -> gpui::AnyElement {
-    let id: SharedString = id.into();
+    lines_column(id.into(), lines, look, false)
+}
+
+/// Lines of styled text, one under another, each wrapping at the width it
+/// is given rather than running past it, as a long pipeline does.
+///
+/// # Arguments
+///
+/// * `id` - Prefix for each line's element id.
+/// * `lines` - The lines to show.
+/// * `look` - The colors and fonts to draw with.
+pub(crate) fn wrapped_lines_element(
+    id: impl Into<SharedString>,
+    lines: &[Line],
+    look: &Look,
+) -> gpui::AnyElement {
+    lines_column(id.into(), lines, look, true)
+}
+
+/// The column [`lines_element`] and [`wrapped_lines_element`] build.
+fn lines_column(id: SharedString, lines: &[Line], look: &Look, wrap: bool) -> gpui::AnyElement {
     gpui::div()
         .flex()
         .flex_col()
         .children(lines.iter().enumerate().map(|(index, line)| {
             let (text, highlights) = text::styled_line(line, look);
-            gpui::div().whitespace_nowrap().child(
-                gpui::base::SelectableText::new((id.clone(), index), text).highlights(highlights),
-            )
+            gpui::div()
+                .when(!wrap, |line| line.whitespace_nowrap())
+                .child(
+                    gpui::base::SelectableText::new((id.clone(), index), text)
+                        .highlights(highlights),
+                )
         }))
         .into_any_element()
 }

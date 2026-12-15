@@ -29,6 +29,7 @@ Notable changes to jake, newest first. Version numbers follow [Semantic Versioni
 
 ### Fixed
 
+- A long pipeline at the top of an Entry wraps onto more lines. Before, it ran past the edge of the window and was cut off.
 - Opening the settings file while it held edits that weren't valid JSON wrote jake's settings over those edits. jake now leaves the file alone and says what is wrong with it.
 
 ## [0.4.0] - 2026-12-12

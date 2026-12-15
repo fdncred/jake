@@ -2946,9 +2946,17 @@ impl Workspace {
                                 })
                                 .child(match editing {
                                     Some(editing) => editing.editor(),
-                                    None => {
-                                        self.render_lines(format!("s{entry_id}"), &source, &look)
-                                    }
+                                    // `min_w_0` lets the row narrow it below
+                                    // its text's width, so long source wraps.
+                                    None => div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(super::wrapped_lines_element(
+                                            format!("s{entry_id}"),
+                                            &source,
+                                            &look,
+                                        ))
+                                        .into_any_element(),
                                 }),
                         )
                     })
